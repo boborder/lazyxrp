@@ -3,7 +3,7 @@ use std::time::Duration;
 use reqwest::Url;
 use tracing::debug;
 
-use super::nft_image::{client_for_url, fetch_via};
+use super::safe_http::{client_for_url, fetch_via};
 use super::types::XrplTomlData;
 
 /// Real `xrp-ledger.toml` files are a few KiB.

@@ -8,6 +8,7 @@ mod format;
 mod nft_image;
 mod parse;
 mod poll;
+mod safe_http;
 mod submit;
 pub mod toml;
 pub mod txspec;

@@ -968,7 +968,7 @@ async fn run_command(
             run_fxrp_direct_mint_payment(params, network, ctx, rpc_cell, action_tx).await;
         }
         PollCommand::SmartAccountInstruction(params) => {
-            run_smart_account_instruction(params, network, ctx, rpc_cell, action_tx).await;
+            poll_smart_account_instruction(params, network, ctx, rpc_cell, action_tx).await;
         }
         PollCommand::FxrpExecuteDirectMint(params) => {
             submit_fxrp_execute_direct_mint(
@@ -1066,7 +1066,7 @@ async fn run_fxrp_direct_mint_payment(
 }
 
 /// Smart Account instruction: re-verify the pinned terms on Flare, then sign and submit on XRPL.
-async fn run_smart_account_instruction(
+async fn poll_smart_account_instruction(
     params: crate::xrpl::SmartAccountInstructionParams,
     network: Network,
     ctx: &PollContext,
