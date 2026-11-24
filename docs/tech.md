@@ -16,9 +16,9 @@
 
 ### UI / CLI
 
-- `ratatui` (`0.30` in `Cargo.toml`, `0.30.2` in `Cargo.lock`; `serde`, `macros`)
+- `ratatui` (`0.30` in `Cargo.toml`, `0.30.2` in `Cargo.lock`; `serde`, `macros`, `unstable-rendered-line-info`)
 - `crossterm` (`0.29` in `Cargo.toml`, `0.29.0` in `Cargo.lock`; `serde`, `event-stream`)
-- `clap` (`4` in `Cargo.toml`, `4.6.7` in `Cargo.lock`; `derive`, `cargo`, `wrap_help`, `unicode`, `string`)
+- `clap` (`4` in `Cargo.toml`, `4.6.9` in `Cargo.lock`; `derive`, `cargo`, `wrap_help`, `unicode`, `string`)
 - `ratatui-image` (`11` in `Cargo.toml`, `default-features = false`; `crossterm`. `image-defaults` is not used because it pulls in `image/default` (the AVIF encoder `ravif`, rayon, bmp/tiff, etc.) and slows the build) — Kitty / Sixel / iTerm2 / halfblocks image preview.
 - `image` (`0.25` in `Cargo.toml`, `default-features = false`; PNG/JPEG/GIF/WebP only) — NFT image decode.
 
@@ -45,7 +45,7 @@
 
 - `toml` (the user `config.toml` is read with `std::fs` + `toml::from_str`, and the same crate parses the embedded `config.default.toml`; the old `config` crate was removed in 0.6.1)
 - `directories` (`6` in `Cargo.toml`, `6.0.0` in `Cargo.lock` — `ProjectDirs`)
-- `serde` (`1` in `Cargo.toml`, `1.0.229` in `Cargo.lock`, `derive`)
+- `serde` (`1` in `Cargo.toml`, `1.0.229` in `Cargo.lock`, `derive`, `rc`)
 - `serde_json` (`1` in `Cargo.toml`, `1.0.154` in `Cargo.lock`)
 
 ### Observability / failure handling
@@ -70,7 +70,7 @@
 
 - Build script: `build.rs`
 - build-dependencies:
-  - `vergen-gix` (`10` in `Cargo.toml`, `10.0.3` in `Cargo.lock`; `build`)
+  - `vergen-gix` (`10` in `Cargo.toml`, `10.0.4` in `Cargo.lock`; `build`)
 - Release profile:
   - `codegen-units = 1`
   - `lto = "fat"`

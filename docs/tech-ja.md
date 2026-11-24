@@ -16,9 +16,9 @@
 
 ### UI / CLI
 
-- `ratatui`（`Cargo.toml` `0.30`、`Cargo.lock` `0.30.2`; `serde`, `macros`）
+- `ratatui`（`Cargo.toml` `0.30`、`Cargo.lock` `0.30.2`; `serde`, `macros`, `unstable-rendered-line-info`）
 - `crossterm`（`Cargo.toml` `0.29`、`Cargo.lock` `0.29.0`; `serde`, `event-stream`）
-- `clap`（`Cargo.toml` `4`、`Cargo.lock` `4.6.7`; `derive`, `cargo`, `wrap_help`, `unicode`, `string`）
+- `clap`（`Cargo.toml` `4`、`Cargo.lock` `4.6.9`; `derive`, `cargo`, `wrap_help`, `unicode`, `string`）
 - `ratatui-image`（`Cargo.toml` `11`、`default-features = false`; `crossterm`。`image-defaults` は `image/default`（AVIF エンコーダ `ravif`・rayon・bmp/tiff 等）を引き込み、ビルドが遅くなるため使わない）— Kitty / Sixel / iTerm2 / halfblocks 画像プレビュー。
 - `image`（`Cargo.toml` `0.25`、`default-features = false`; PNG/JPEG/GIF/WebP のみ）— NFT 画像デコード。
 
@@ -45,7 +45,7 @@
 
 - `toml`（ユーザー `config.toml` を `std::fs` + `toml::from_str` で読み、同じ crate が埋め込み `config.default.toml` もパースする。旧 `config` crate は 0.6.1 で削除）
 - `directories`（`Cargo.toml` `6`、`Cargo.lock` `6.0.0` — `ProjectDirs`）
-- `serde`（`Cargo.toml` `1`、`Cargo.lock` `1.0.229`、`derive`）
+- `serde`（`Cargo.toml` `1`、`Cargo.lock` `1.0.229`、`derive`, `rc`）
 - `serde_json`（`Cargo.toml` `1`、`Cargo.lock` `1.0.154`）
 
 ### 監視性・障害対応
@@ -70,7 +70,7 @@
 
 - ビルドスクリプト: `build.rs`
 - build-dependencies:
-  - `vergen-gix`（`Cargo.toml` `10`、`Cargo.lock` `10.0.3`; `build`）
+  - `vergen-gix`（`Cargo.toml` `10`、`Cargo.lock` `10.0.4`; `build`）
 - Release profile:
   - `codegen-units = 1`
   - `lto = "fat"`
