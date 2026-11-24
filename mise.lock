@@ -14,7 +14,7 @@ url_api = "https://api.github.com/repos/charmbracelet/vhs/releases/assets/585610
 provenance = "cosign"
 
 [[tools."cargo:cargo-audit"]]
-version = "0.22.2"
+version = "0.23.0"
 backend = "cargo:cargo-audit"
 specifiers = ["latest"]
 
