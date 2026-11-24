@@ -12,7 +12,7 @@ use crate::{
         shared::{
             selectable_table::{SelectableTableState, render_selectable_table},
             theme,
-            widgets::{render_loading, titled_block_with_count},
+            widgets::{render_loading_inline, titled_block_with_count},
         },
     },
     xrpl::FlareFeedPrice,
@@ -70,23 +70,18 @@ impl FlareFtsoPanel {
 
     pub(crate) fn render_content(&mut self, frame: &mut Frame, area: Rect) {
         if self.prices.is_empty() {
-            render_loading(
-                frame,
-                area,
-                "FTSO",
-                self.tick,
-                "loading feeds...",
-                self.is_focused,
-            );
-            frame.render_widget(
-                Paragraph::new("set FLARE_FEEDS to customize pairs"),
-                Rect {
-                    x: area.x,
-                    y: area.y.saturating_add(area.height.saturating_sub(1)),
-                    width: area.width,
-                    height: 1,
-                },
-            );
+            render_loading_inline(frame, area, self.tick, "loading feeds...");
+            if area.height >= 2 {
+                frame.render_widget(
+                    Paragraph::new("set FLARE_FEEDS to customize pairs"),
+                    Rect {
+                        x: area.x,
+                        y: area.y.saturating_add(area.height.saturating_sub(1)),
+                        width: area.width,
+                        height: 1,
+                    },
+                );
+            }
             return;
         }
 
@@ -139,10 +134,6 @@ impl Component for FlareFtsoPanel {
     }
 
     fn draw(&mut self, frame: &mut Frame, area: Rect) -> color_eyre::Result<()> {
-        if self.prices.is_empty() {
-            self.render_content(frame, area);
-            return Ok(());
-        }
         let block = titled_block_with_count(
             "FTSOv2",
             self.table_state.selected(),

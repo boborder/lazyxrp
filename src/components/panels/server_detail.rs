@@ -16,10 +16,6 @@ pub(super) struct ValidatorDetail {
     pub(super) scroll: usize,
     pub(super) lines: Vec<Line<'static>>,
     cached_paragraph: Option<Paragraph<'static>>,
-    pub(super) toml: Option<Result<XrplTomlData, String>>,
-    pub(super) toml_raw: Option<String>,
-    pub(super) status: u16,
-    pub(super) content_type: Option<String>,
 }
 
 /// The outcome of one `xrp-ledger.toml` fetch, as carried by `Action::XrplTomlFetched`.
@@ -35,25 +31,14 @@ impl ValidatorDetail {
         self.visible = true;
         self.scroll = 0;
         self.cached_paragraph = None;
-        self.toml_raw = None;
-        self.status = 0;
-        self.content_type = None;
-        self.toml = if row.domain.is_some() {
+        let toml = if row.domain.is_some() {
             None
         } else {
             Some(Err(
                 "no domain in manifest — cannot fetch xrp-ledger.toml".to_string()
             ))
         };
-        self.lines = validator_detail_lines(
-            row,
-            index,
-            dunl,
-            &self.toml,
-            self.toml_raw.as_deref(),
-            self.status,
-            self.content_type.as_deref(),
-        );
+        self.lines = validator_detail_lines(row, index, dunl, &toml, None, 0, None);
     }
 
     pub(super) fn set_toml(
@@ -64,18 +49,15 @@ impl ValidatorDetail {
         fetch: TomlFetch,
     ) {
         self.cached_paragraph = None;
-        self.toml = Some(fetch.result);
-        self.toml_raw = fetch.raw;
-        self.status = fetch.status;
-        self.content_type = fetch.content_type;
+        let toml = Some(fetch.result);
         self.lines = validator_detail_lines(
             row,
             index,
             dunl,
-            &self.toml,
-            self.toml_raw.as_deref(),
-            self.status,
-            self.content_type.as_deref(),
+            &toml,
+            fetch.raw.as_deref(),
+            fetch.status,
+            fetch.content_type.as_deref(),
         );
     }
 
@@ -84,8 +66,6 @@ impl ValidatorDetail {
         self.scroll = 0;
         self.lines.clear();
         self.cached_paragraph = None;
-        self.toml = None;
-        self.toml_raw = None;
     }
 }
 
@@ -320,7 +300,10 @@ pub(super) fn render_validator_detail(frame: &mut Frame, area: Rect, state: &mut
         return;
     }
 
-    let height = (state.lines.len() as u16 + 2).clamp(14, 24);
+    let height = u16::try_from(state.lines.len())
+        .unwrap_or(u16::MAX)
+        .saturating_add(2)
+        .clamp(14, 24);
     let popup = centered_popup_rect(area, 44, height);
 
     frame.render_widget(Clear, popup);

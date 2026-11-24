@@ -9,7 +9,7 @@ use crate::{
     action::Action,
     components::{
         Component,
-        shared::{fmt, theme, widgets::render_loading},
+        shared::{fmt, theme, widgets::render_loading_inline},
     },
     flare::{bips_to_percent_display, format_token_units, uba_to_xrp_display},
     xrpl::{FxrpDirectMintInfo, MintLimits, SmartAccountInfo, sanitize_text},
@@ -78,14 +78,7 @@ impl FxrpDirectMintPanel {
 
     pub(crate) fn render_content(&mut self, frame: &mut Frame, area: Rect) {
         let Some(info) = &self.info else {
-            render_loading(
-                frame,
-                area,
-                "FXRP",
-                self.tick,
-                "loading AssetManager…",
-                self.is_focused,
-            );
+            render_loading_inline(frame, area, self.tick, "loading AssetManager…");
             return;
         };
 

@@ -1,4 +1,4 @@
-//! Display formatters: thousands separators, drops/XRP conversion.
+//! Display formatters: digit grouping, XRP formatting, text truncation, and local timestamps.
 
 /// Thousands-separated decimal for an unsigned integer (single `String` allocation).
 pub fn group_digits_u64(mut n: u64) -> String {
@@ -72,6 +72,19 @@ pub fn truncate_middle(s: &str, max_chars: usize) -> String {
         .chain(['…'])
         .chain(s.chars().skip(char_count - keep))
         .collect()
+}
+
+/// Truncate `s` to at most `max_chars` characters, appending `…` when shortened.
+pub fn truncate_end(s: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    if s.chars().nth(max_chars).is_none() {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max_chars - 1).collect();
+    out.push('…');
+    out
 }
 
 /// Middle-ellipsis for long hex strings (e.g. validator pubkeys).
@@ -182,5 +195,13 @@ mod tests {
         assert_eq!(truncate_middle("short", 20), "short");
         assert_eq!(truncate_middle(s, 3), s); // max_chars <= 3 keeps original
         assert_eq!(truncate_middle("あいうえおかきくけこ", 7), "あいう…くけこ");
+
+        // truncate end shortens with trailing ellipsis on char boundary
+        assert_eq!(truncate_end("short", 10), "short");
+        assert_eq!(truncate_end("exact", 5), "exact");
+        assert_eq!(truncate_end("abcdef", 5), "abcd…");
+        assert_eq!(truncate_end("あいうえお", 4), "あいう…");
+        assert_eq!(truncate_end("abc", 1), "…");
+        assert_eq!(truncate_end("abc", 0), "");
     }
 }

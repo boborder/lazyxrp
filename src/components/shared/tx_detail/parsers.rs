@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use crate::components::shared::theme;
 use crate::components::shared::tx_detail::format::{
-    fmt_xrpl_amount_from_value, push_common_lines_from_value,
+    format_xrpl_amount_from_value, push_common_lines_from_value,
 };
 use ratatui::text::{Line, Span};
 use serde_json::Value;
@@ -40,139 +40,148 @@ fn typed_detail<'a>(
 }
 
 /// Payment detail lines parsed directly from Value (no clone).
-pub(crate) fn payment_detail_lines<'a>(_tx: &'a Value) -> Option<Vec<Line<'a>>> {
-    typed_detail(_tx, "Payment", |lines| {
-        if let Some(dest) = _tx.get("Destination").and_then(Value::as_str) {
+fn payment_detail_lines<'a>(tx: &'a Value) -> Option<Vec<Line<'a>>> {
+    typed_detail(tx, "Payment", |lines| {
+        if let Some(dest) = tx.get("Destination").and_then(Value::as_str) {
             lines.push(detail_line("Destination", dest.to_string()));
         }
 
-        if let Some(amount) = _tx.get("Amount") {
-            lines.push(detail_line("Amount", fmt_xrpl_amount_from_value(amount)));
+        if let Some(amount) = tx.get("Amount") {
+            lines.push(detail_line("Amount", format_xrpl_amount_from_value(amount)));
         }
 
-        if let Some(tag) = _tx.get("DestinationTag").and_then(Value::as_u64) {
+        if let Some(tag) = tx.get("DestinationTag").and_then(Value::as_u64) {
             lines.push(detail_line("DestinationTag", tag.to_string()));
         }
     })
 }
 
 /// AccountSet detail lines parsed directly from Value.
-pub(crate) fn account_set_detail_lines<'a>(_tx: &'a Value) -> Option<Vec<Line<'a>>> {
-    typed_detail(_tx, "AccountSet", |lines| {
-        if let Some(set) = _tx.get("SetFlag").and_then(Value::as_u64) {
+fn account_set_detail_lines<'a>(tx: &'a Value) -> Option<Vec<Line<'a>>> {
+    typed_detail(tx, "AccountSet", |lines| {
+        if let Some(set) = tx.get("SetFlag").and_then(Value::as_u64) {
             lines.push(detail_line("SetFlag", set.to_string()));
         }
-        if let Some(clear) = _tx.get("ClearFlag").and_then(Value::as_u64) {
+        if let Some(clear) = tx.get("ClearFlag").and_then(Value::as_u64) {
             lines.push(detail_line("ClearFlag", clear.to_string()));
         }
-        if let Some(domain) = _tx.get("Domain").and_then(Value::as_str) {
+        if let Some(domain) = tx.get("Domain").and_then(Value::as_str) {
             lines.push(detail_line("Domain", domain.to_string()));
         }
-        if let Some(tick) = _tx.get("TickSize").and_then(Value::as_u64) {
+        if let Some(tick) = tx.get("TickSize").and_then(Value::as_u64) {
             lines.push(detail_line("TickSize", tick.to_string()));
         }
-        if let Some(rate) = _tx.get("TransferRate").and_then(Value::as_u64) {
+        if let Some(rate) = tx.get("TransferRate").and_then(Value::as_u64) {
             lines.push(detail_line("TransferRate", rate.to_string()));
         }
     })
 }
 
 /// TrustSet detail lines parsed directly from Value.
-pub(crate) fn trust_set_detail_lines<'a>(_tx: &'a Value) -> Option<Vec<Line<'a>>> {
-    typed_detail(_tx, "TrustSet", |lines| {
-        if let Some(limit) = _tx.get("LimitAmount") {
+fn trust_set_detail_lines<'a>(tx: &'a Value) -> Option<Vec<Line<'a>>> {
+    typed_detail(tx, "TrustSet", |lines| {
+        if let Some(limit) = tx.get("LimitAmount") {
             lines.push(detail_line(
                 "LimitAmount",
-                fmt_xrpl_amount_from_value(limit),
+                format_xrpl_amount_from_value(limit),
             ));
         }
 
-        if let Some(q_in) = _tx.get("QualityIn").and_then(Value::as_u64) {
+        if let Some(q_in) = tx.get("QualityIn").and_then(Value::as_u64) {
             lines.push(detail_line("QualityIn", q_in.to_string()));
         }
-        if let Some(q_out) = _tx.get("QualityOut").and_then(Value::as_u64) {
+        if let Some(q_out) = tx.get("QualityOut").and_then(Value::as_u64) {
             lines.push(detail_line("QualityOut", q_out.to_string()));
         }
     })
 }
 
 /// OfferCreate detail lines parsed directly from Value.
-pub(crate) fn offer_create_detail_lines<'a>(_tx: &'a Value) -> Option<Vec<Line<'a>>> {
-    typed_detail(_tx, "OfferCreate", |lines| {
-        if let Some(gets) = _tx.get("TakerGets") {
-            lines.push(detail_line("TakerGets", fmt_xrpl_amount_from_value(gets)));
+fn offer_create_detail_lines<'a>(tx: &'a Value) -> Option<Vec<Line<'a>>> {
+    typed_detail(tx, "OfferCreate", |lines| {
+        if let Some(gets) = tx.get("TakerGets") {
+            lines.push(detail_line(
+                "TakerGets",
+                format_xrpl_amount_from_value(gets),
+            ));
         }
-        if let Some(pays) = _tx.get("TakerPays") {
-            lines.push(detail_line("TakerPays", fmt_xrpl_amount_from_value(pays)));
+        if let Some(pays) = tx.get("TakerPays") {
+            lines.push(detail_line(
+                "TakerPays",
+                format_xrpl_amount_from_value(pays),
+            ));
         }
 
-        if let Some(exp) = _tx.get("Expiration").and_then(Value::as_u64) {
+        if let Some(exp) = tx.get("Expiration").and_then(Value::as_u64) {
             lines.push(ripple_time_line("Expiration", exp));
         }
-        if let Some(seq) = _tx.get("OfferSequence").and_then(Value::as_u64) {
+        if let Some(seq) = tx.get("OfferSequence").and_then(Value::as_u64) {
             lines.push(detail_line("OfferSequence", seq.to_string()));
         }
     })
 }
 
 /// NFTokenMint detail lines parsed directly from Value.
-pub(crate) fn nftoken_mint_detail_lines<'a>(_tx: &'a Value) -> Option<Vec<Line<'a>>> {
-    typed_detail(_tx, "NFTokenMint", |lines| {
-        if let Some(taxon) = _tx.get("NFTokenTaxon").and_then(Value::as_u64) {
+fn nftoken_mint_detail_lines<'a>(tx: &'a Value) -> Option<Vec<Line<'a>>> {
+    typed_detail(tx, "NFTokenMint", |lines| {
+        if let Some(taxon) = tx.get("NFTokenTaxon").and_then(Value::as_u64) {
             lines.push(detail_line("NFTokenTaxon", taxon.to_string()));
         }
 
-        if let Some(issuer) = _tx.get("Issuer").and_then(Value::as_str) {
+        if let Some(issuer) = tx.get("Issuer").and_then(Value::as_str) {
             lines.push(detail_line("Issuer", issuer.to_string()));
         }
-        if let Some(fee) = _tx.get("TransferFee").and_then(Value::as_u64) {
+        if let Some(fee) = tx.get("TransferFee").and_then(Value::as_u64) {
             lines.push(detail_line(
                 "TransferFee",
                 format!("{:.3}%", fee as f64 / 1000.0),
             ));
         }
-        if let Some(uri) = _tx.get("URI").and_then(Value::as_str) {
+        if let Some(uri) = tx.get("URI").and_then(Value::as_str) {
             lines.push(detail_line("URI", uri.to_string()));
         }
     })
 }
 
 /// OfferCancel detail lines parsed directly from Value.
-pub(crate) fn offer_cancel_detail_lines<'a>(_tx: &'a Value) -> Option<Vec<Line<'a>>> {
-    typed_detail(_tx, "OfferCancel", |lines| {
-        if let Some(seq) = _tx.get("OfferSequence").and_then(Value::as_u64) {
+fn offer_cancel_detail_lines<'a>(tx: &'a Value) -> Option<Vec<Line<'a>>> {
+    typed_detail(tx, "OfferCancel", |lines| {
+        if let Some(seq) = tx.get("OfferSequence").and_then(Value::as_u64) {
             lines.push(detail_line("OfferSequence", seq.to_string()));
         }
     })
 }
 
 /// CheckCreate detail lines parsed directly from Value.
-pub(crate) fn check_create_detail_lines<'a>(_tx: &'a Value) -> Option<Vec<Line<'a>>> {
-    typed_detail(_tx, "CheckCreate", |lines| {
-        if let Some(dest) = _tx.get("Destination").and_then(Value::as_str) {
+fn check_create_detail_lines<'a>(tx: &'a Value) -> Option<Vec<Line<'a>>> {
+    typed_detail(tx, "CheckCreate", |lines| {
+        if let Some(dest) = tx.get("Destination").and_then(Value::as_str) {
             lines.push(detail_line("Destination", dest.to_string()));
         }
-        if let Some(send_max) = _tx.get("SendMax") {
-            lines.push(detail_line("SendMax", fmt_xrpl_amount_from_value(send_max)));
+        if let Some(send_max) = tx.get("SendMax") {
+            lines.push(detail_line(
+                "SendMax",
+                format_xrpl_amount_from_value(send_max),
+            ));
         }
 
-        if let Some(tag) = _tx.get("DestinationTag").and_then(Value::as_u64) {
+        if let Some(tag) = tx.get("DestinationTag").and_then(Value::as_u64) {
             lines.push(detail_line("DestinationTag", tag.to_string()));
         }
-        if let Some(exp) = _tx.get("Expiration").and_then(Value::as_u64) {
+        if let Some(exp) = tx.get("Expiration").and_then(Value::as_u64) {
             lines.push(ripple_time_line("Expiration", exp));
         }
     })
 }
 
 /// SignerListSet detail lines parsed directly from Value.
-pub(crate) fn signer_list_set_detail_lines<'a>(_tx: &'a Value) -> Option<Vec<Line<'a>>> {
-    typed_detail(_tx, "SignerListSet", |lines| {
-        if let Some(quorum) = _tx.get("SignerQuorum").and_then(Value::as_u64) {
+fn signer_list_set_detail_lines<'a>(tx: &'a Value) -> Option<Vec<Line<'a>>> {
+    typed_detail(tx, "SignerListSet", |lines| {
+        if let Some(quorum) = tx.get("SignerQuorum").and_then(Value::as_u64) {
             lines.push(detail_line("SignerQuorum", quorum.to_string()));
         }
 
-        if let Some(entries) = _tx.get("SignerEntries").and_then(Value::as_array) {
+        if let Some(entries) = tx.get("SignerEntries").and_then(Value::as_array) {
             for (i, entry) in entries.iter().enumerate() {
                 let account = entry
                     .get("SignerEntry")
@@ -194,165 +203,171 @@ pub(crate) fn signer_list_set_detail_lines<'a>(_tx: &'a Value) -> Option<Vec<Lin
 }
 
 /// EscrowCreate detail lines parsed directly from Value.
-pub(crate) fn escrow_create_detail_lines<'a>(_tx: &'a Value) -> Option<Vec<Line<'a>>> {
-    typed_detail(_tx, "EscrowCreate", |lines| {
-        if let Some(dest) = _tx.get("Destination").and_then(Value::as_str) {
+fn escrow_create_detail_lines<'a>(tx: &'a Value) -> Option<Vec<Line<'a>>> {
+    typed_detail(tx, "EscrowCreate", |lines| {
+        if let Some(dest) = tx.get("Destination").and_then(Value::as_str) {
             lines.push(detail_line("Destination", dest.to_string()));
         }
-        if let Some(amount) = _tx.get("Amount") {
-            lines.push(detail_line("Amount", fmt_xrpl_amount_from_value(amount)));
+        if let Some(amount) = tx.get("Amount") {
+            lines.push(detail_line("Amount", format_xrpl_amount_from_value(amount)));
         }
 
-        if let Some(tag) = _tx.get("DestinationTag").and_then(Value::as_u64) {
+        if let Some(tag) = tx.get("DestinationTag").and_then(Value::as_u64) {
             lines.push(detail_line("DestinationTag", tag.to_string()));
         }
-        if let Some(finish) = _tx.get("FinishAfter").and_then(Value::as_u64) {
+        if let Some(finish) = tx.get("FinishAfter").and_then(Value::as_u64) {
             lines.push(ripple_time_line("FinishAfter", finish));
         }
-        if let Some(cancel) = _tx.get("CancelAfter").and_then(Value::as_u64) {
+        if let Some(cancel) = tx.get("CancelAfter").and_then(Value::as_u64) {
             lines.push(ripple_time_line("CancelAfter", cancel));
         }
-        if let Some(cond) = _tx.get("Condition").and_then(Value::as_str) {
+        if let Some(cond) = tx.get("Condition").and_then(Value::as_str) {
             lines.push(detail_line("Condition", cond.to_string()));
         }
     })
 }
 
 /// EscrowFinish detail lines parsed directly from Value.
-pub(crate) fn escrow_finish_detail_lines<'a>(_tx: &'a Value) -> Option<Vec<Line<'a>>> {
-    typed_detail(_tx, "EscrowFinish", |lines| {
-        if let Some(owner) = _tx.get("Owner").and_then(Value::as_str) {
+fn escrow_finish_detail_lines<'a>(tx: &'a Value) -> Option<Vec<Line<'a>>> {
+    typed_detail(tx, "EscrowFinish", |lines| {
+        if let Some(owner) = tx.get("Owner").and_then(Value::as_str) {
             lines.push(detail_line("Owner", owner.to_string()));
         }
-        if let Some(seq) = _tx.get("OfferSequence").and_then(Value::as_u64) {
+        if let Some(seq) = tx.get("OfferSequence").and_then(Value::as_u64) {
             lines.push(detail_line("OfferSequence", seq.to_string()));
         }
 
-        if let Some(cond) = _tx.get("Condition").and_then(Value::as_str) {
+        if let Some(cond) = tx.get("Condition").and_then(Value::as_str) {
             lines.push(detail_line("Condition", cond.to_string()));
         }
-        if let Some(ful) = _tx.get("Fulfillment").and_then(Value::as_str) {
+        if let Some(ful) = tx.get("Fulfillment").and_then(Value::as_str) {
             lines.push(detail_line("Fulfillment", ful.to_string()));
         }
     })
 }
 
 /// EscrowCancel detail lines parsed directly from Value.
-pub(crate) fn escrow_cancel_detail_lines<'a>(_tx: &'a Value) -> Option<Vec<Line<'a>>> {
-    typed_detail(_tx, "EscrowCancel", |lines| {
-        if let Some(owner) = _tx.get("Owner").and_then(Value::as_str) {
+fn escrow_cancel_detail_lines<'a>(tx: &'a Value) -> Option<Vec<Line<'a>>> {
+    typed_detail(tx, "EscrowCancel", |lines| {
+        if let Some(owner) = tx.get("Owner").and_then(Value::as_str) {
             lines.push(detail_line("Owner", owner.to_string()));
         }
-        if let Some(seq) = _tx.get("OfferSequence").and_then(Value::as_u64) {
+        if let Some(seq) = tx.get("OfferSequence").and_then(Value::as_u64) {
             lines.push(detail_line("OfferSequence", seq.to_string()));
         }
     })
 }
 
 /// PaymentChannelCreate detail lines parsed directly from Value.
-pub(crate) fn payment_channel_create_detail_lines<'a>(_tx: &'a Value) -> Option<Vec<Line<'a>>> {
-    typed_detail(_tx, "PaymentChannelCreate", |lines| {
-        if let Some(dest) = _tx.get("Destination").and_then(Value::as_str) {
+fn payment_channel_create_detail_lines<'a>(tx: &'a Value) -> Option<Vec<Line<'a>>> {
+    typed_detail(tx, "PaymentChannelCreate", |lines| {
+        if let Some(dest) = tx.get("Destination").and_then(Value::as_str) {
             lines.push(detail_line("Destination", dest.to_string()));
         }
-        if let Some(amount) = _tx.get("Amount") {
-            lines.push(detail_line("Amount", fmt_xrpl_amount_from_value(amount)));
+        if let Some(amount) = tx.get("Amount") {
+            lines.push(detail_line("Amount", format_xrpl_amount_from_value(amount)));
         }
-        if let Some(delay) = _tx.get("SettleDelay").and_then(Value::as_u64) {
+        if let Some(delay) = tx.get("SettleDelay").and_then(Value::as_u64) {
             lines.push(detail_line("SettleDelay", format!("{}s", delay)));
         }
-        if let Some(pk) = _tx.get("PublicKey").and_then(Value::as_str) {
+        if let Some(pk) = tx.get("PublicKey").and_then(Value::as_str) {
             lines.push(detail_line("PublicKey", pk.to_string()));
         }
 
-        if let Some(tag) = _tx.get("DestinationTag").and_then(Value::as_u64) {
+        if let Some(tag) = tx.get("DestinationTag").and_then(Value::as_u64) {
             lines.push(detail_line("DestinationTag", tag.to_string()));
         }
-        if let Some(cancel) = _tx.get("CancelAfter").and_then(Value::as_u64) {
+        if let Some(cancel) = tx.get("CancelAfter").and_then(Value::as_u64) {
             lines.push(ripple_time_line("CancelAfter", cancel));
         }
     })
 }
 
 /// PaymentChannelFund detail lines parsed directly from Value.
-pub(crate) fn payment_channel_fund_detail_lines<'a>(_tx: &'a Value) -> Option<Vec<Line<'a>>> {
-    typed_detail(_tx, "PaymentChannelFund", |lines| {
-        if let Some(channel) = _tx.get("Channel").and_then(Value::as_str) {
+fn payment_channel_fund_detail_lines<'a>(tx: &'a Value) -> Option<Vec<Line<'a>>> {
+    typed_detail(tx, "PaymentChannelFund", |lines| {
+        if let Some(channel) = tx.get("Channel").and_then(Value::as_str) {
             lines.push(detail_line("Channel", channel.to_string()));
         }
-        if let Some(amount) = _tx.get("Amount") {
-            lines.push(detail_line("Amount", fmt_xrpl_amount_from_value(amount)));
+        if let Some(amount) = tx.get("Amount") {
+            lines.push(detail_line("Amount", format_xrpl_amount_from_value(amount)));
         }
 
-        if let Some(exp) = _tx.get("Expiration").and_then(Value::as_u64) {
+        if let Some(exp) = tx.get("Expiration").and_then(Value::as_u64) {
             lines.push(ripple_time_line("Expiration", exp));
         }
     })
 }
 
 /// PaymentChannelClaim detail lines parsed directly from Value.
-pub(crate) fn payment_channel_claim_detail_lines<'a>(_tx: &'a Value) -> Option<Vec<Line<'a>>> {
-    typed_detail(_tx, "PaymentChannelClaim", |lines| {
-        if let Some(channel) = _tx.get("Channel").and_then(Value::as_str) {
+fn payment_channel_claim_detail_lines<'a>(tx: &'a Value) -> Option<Vec<Line<'a>>> {
+    typed_detail(tx, "PaymentChannelClaim", |lines| {
+        if let Some(channel) = tx.get("Channel").and_then(Value::as_str) {
             lines.push(detail_line("Channel", channel.to_string()));
         }
 
-        if let Some(balance) = _tx.get("Balance") {
-            lines.push(detail_line("Balance", fmt_xrpl_amount_from_value(balance)));
+        if let Some(balance) = tx.get("Balance") {
+            lines.push(detail_line(
+                "Balance",
+                format_xrpl_amount_from_value(balance),
+            ));
         }
-        if let Some(amount) = _tx.get("Amount") {
-            lines.push(detail_line("Amount", fmt_xrpl_amount_from_value(amount)));
+        if let Some(amount) = tx.get("Amount") {
+            lines.push(detail_line("Amount", format_xrpl_amount_from_value(amount)));
         }
-        if let Some(sig) = _tx.get("Signature").and_then(Value::as_str) {
+        if let Some(sig) = tx.get("Signature").and_then(Value::as_str) {
             lines.push(detail_line("Signature", sig.to_string()));
         }
-        if let Some(pk) = _tx.get("PublicKey").and_then(Value::as_str) {
+        if let Some(pk) = tx.get("PublicKey").and_then(Value::as_str) {
             lines.push(detail_line("PublicKey", pk.to_string()));
         }
     })
 }
 
 /// CheckCash detail lines parsed directly from Value.
-pub(crate) fn check_cash_detail_lines<'a>(_tx: &'a Value) -> Option<Vec<Line<'a>>> {
-    typed_detail(_tx, "CheckCash", |lines| {
-        if let Some(check_id) = _tx.get("CheckID").and_then(Value::as_str) {
+fn check_cash_detail_lines<'a>(tx: &'a Value) -> Option<Vec<Line<'a>>> {
+    typed_detail(tx, "CheckCash", |lines| {
+        if let Some(check_id) = tx.get("CheckID").and_then(Value::as_str) {
             lines.push(detail_line("CheckID", check_id.to_string()));
         }
 
-        if let Some(amount) = _tx.get("Amount") {
-            lines.push(detail_line("Amount", fmt_xrpl_amount_from_value(amount)));
+        if let Some(amount) = tx.get("Amount") {
+            lines.push(detail_line("Amount", format_xrpl_amount_from_value(amount)));
         }
-        if let Some(min) = _tx.get("DeliverMin") {
-            lines.push(detail_line("DeliverMin", fmt_xrpl_amount_from_value(min)));
+        if let Some(min) = tx.get("DeliverMin") {
+            lines.push(detail_line(
+                "DeliverMin",
+                format_xrpl_amount_from_value(min),
+            ));
         }
     })
 }
 
 /// CheckCancel detail lines parsed directly from Value.
-pub(crate) fn check_cancel_detail_lines<'a>(_tx: &'a Value) -> Option<Vec<Line<'a>>> {
-    typed_detail(_tx, "CheckCancel", |lines| {
-        if let Some(check_id) = _tx.get("CheckID").and_then(Value::as_str) {
+fn check_cancel_detail_lines<'a>(tx: &'a Value) -> Option<Vec<Line<'a>>> {
+    typed_detail(tx, "CheckCancel", |lines| {
+        if let Some(check_id) = tx.get("CheckID").and_then(Value::as_str) {
             lines.push(detail_line("CheckID", check_id.to_string()));
         }
     })
 }
 
 /// DepositPreauth detail lines parsed directly from Value.
-pub(crate) fn deposit_preauth_detail_lines<'a>(_tx: &'a Value) -> Option<Vec<Line<'a>>> {
-    typed_detail(_tx, "DepositPreauth", |lines| {
-        if let Some(auth) = _tx.get("Authorize").and_then(Value::as_str) {
+fn deposit_preauth_detail_lines<'a>(tx: &'a Value) -> Option<Vec<Line<'a>>> {
+    typed_detail(tx, "DepositPreauth", |lines| {
+        if let Some(auth) = tx.get("Authorize").and_then(Value::as_str) {
             lines.push(detail_line("Authorize", auth.to_string()));
         }
-        if let Some(unauth) = _tx.get("Unauthorize").and_then(Value::as_str) {
+        if let Some(unauth) = tx.get("Unauthorize").and_then(Value::as_str) {
             lines.push(detail_line("Unauthorize", unauth.to_string()));
         }
     })
 }
 
 /// SetRegularKey detail lines parsed directly from Value.
-pub(crate) fn set_regular_key_detail_lines<'a>(_tx: &'a Value) -> Option<Vec<Line<'a>>> {
-    typed_detail(_tx, "SetRegularKey", |lines| {
-        if let Some(key) = _tx.get("RegularKey").and_then(Value::as_str) {
+fn set_regular_key_detail_lines<'a>(tx: &'a Value) -> Option<Vec<Line<'a>>> {
+    typed_detail(tx, "SetRegularKey", |lines| {
+        if let Some(key) = tx.get("RegularKey").and_then(Value::as_str) {
             lines.push(detail_line("RegularKey", key.to_string()));
         } else {
             lines.push(Line::from(vec![
@@ -365,62 +380,62 @@ pub(crate) fn set_regular_key_detail_lines<'a>(_tx: &'a Value) -> Option<Vec<Lin
 }
 
 /// NFTokenBurn detail lines parsed directly from Value.
-pub(crate) fn nftoken_burn_detail_lines<'a>(_tx: &'a Value) -> Option<Vec<Line<'a>>> {
-    typed_detail(_tx, "NFTokenBurn", |lines| {
-        if let Some(id) = _tx.get("NFTokenID").and_then(Value::as_str) {
+fn nftoken_burn_detail_lines<'a>(tx: &'a Value) -> Option<Vec<Line<'a>>> {
+    typed_detail(tx, "NFTokenBurn", |lines| {
+        if let Some(id) = tx.get("NFTokenID").and_then(Value::as_str) {
             lines.push(detail_line("NFTokenID", id.to_string()));
         }
 
-        if let Some(owner) = _tx.get("Owner").and_then(Value::as_str) {
+        if let Some(owner) = tx.get("Owner").and_then(Value::as_str) {
             lines.push(detail_line("Owner", owner.to_string()));
         }
     })
 }
 
 /// NFTokenCreateOffer detail lines parsed directly from Value.
-pub(crate) fn nftoken_create_offer_detail_lines<'a>(_tx: &'a Value) -> Option<Vec<Line<'a>>> {
-    typed_detail(_tx, "NFTokenCreateOffer", |lines| {
-        if let Some(id) = _tx.get("NFTokenID").and_then(Value::as_str) {
+fn nftoken_create_offer_detail_lines<'a>(tx: &'a Value) -> Option<Vec<Line<'a>>> {
+    typed_detail(tx, "NFTokenCreateOffer", |lines| {
+        if let Some(id) = tx.get("NFTokenID").and_then(Value::as_str) {
             lines.push(detail_line("NFTokenID", id.to_string()));
         }
-        if let Some(amount) = _tx.get("Amount") {
-            lines.push(detail_line("Amount", fmt_xrpl_amount_from_value(amount)));
+        if let Some(amount) = tx.get("Amount") {
+            lines.push(detail_line("Amount", format_xrpl_amount_from_value(amount)));
         }
 
-        if let Some(owner) = _tx.get("Owner").and_then(Value::as_str) {
+        if let Some(owner) = tx.get("Owner").and_then(Value::as_str) {
             lines.push(detail_line("Owner", owner.to_string()));
         }
-        if let Some(exp) = _tx.get("Expiration").and_then(Value::as_u64) {
+        if let Some(exp) = tx.get("Expiration").and_then(Value::as_u64) {
             lines.push(ripple_time_line("Expiration", exp));
         }
-        if let Some(dest) = _tx.get("Destination").and_then(Value::as_str) {
+        if let Some(dest) = tx.get("Destination").and_then(Value::as_str) {
             lines.push(detail_line("Destination", dest.to_string()));
         }
     })
 }
 
 /// NFTokenAcceptOffer detail lines parsed directly from Value.
-pub(crate) fn nftoken_accept_offer_detail_lines<'a>(_tx: &'a Value) -> Option<Vec<Line<'a>>> {
-    typed_detail(_tx, "NFTokenAcceptOffer", |lines| {
-        if let Some(sell) = _tx.get("NFTokenSellOffer").and_then(Value::as_str) {
+fn nftoken_accept_offer_detail_lines<'a>(tx: &'a Value) -> Option<Vec<Line<'a>>> {
+    typed_detail(tx, "NFTokenAcceptOffer", |lines| {
+        if let Some(sell) = tx.get("NFTokenSellOffer").and_then(Value::as_str) {
             lines.push(detail_line("NFTokenSellOffer", sell.to_string()));
         }
-        if let Some(buy) = _tx.get("NFTokenBuyOffer").and_then(Value::as_str) {
+        if let Some(buy) = tx.get("NFTokenBuyOffer").and_then(Value::as_str) {
             lines.push(detail_line("NFTokenBuyOffer", buy.to_string()));
         }
-        if let Some(fee) = _tx.get("NFTokenBrokerFee") {
+        if let Some(fee) = tx.get("NFTokenBrokerFee") {
             lines.push(detail_line(
                 "NFTokenBrokerFee",
-                fmt_xrpl_amount_from_value(fee),
+                format_xrpl_amount_from_value(fee),
             ));
         }
     })
 }
 
 /// NFTokenCancelOffer detail lines parsed directly from Value.
-pub(crate) fn nftoken_cancel_offer_detail_lines<'a>(_tx: &'a Value) -> Option<Vec<Line<'a>>> {
-    typed_detail(_tx, "NFTokenCancelOffer", |lines| {
-        if let Some(offers) = _tx.get("NFTokenOffers").and_then(Value::as_array) {
+fn nftoken_cancel_offer_detail_lines<'a>(tx: &'a Value) -> Option<Vec<Line<'a>>> {
+    typed_detail(tx, "NFTokenCancelOffer", |lines| {
+        if let Some(offers) = tx.get("NFTokenOffers").and_then(Value::as_array) {
             for (i, offer) in offers.iter().enumerate() {
                 let val_str = offer.as_str().unwrap_or("?");
                 lines.push(detail_line(format!("Offer {}", i + 1), val_str.to_string()));
@@ -430,9 +445,9 @@ pub(crate) fn nftoken_cancel_offer_detail_lines<'a>(_tx: &'a Value) -> Option<Ve
 }
 
 /// TicketCreate detail lines parsed directly from Value.
-pub(crate) fn ticket_create_detail_lines<'a>(_tx: &'a Value) -> Option<Vec<Line<'a>>> {
-    typed_detail(_tx, "TicketCreate", |lines| {
-        if let Some(count) = _tx.get("TicketCount").and_then(Value::as_u64) {
+fn ticket_create_detail_lines<'a>(tx: &'a Value) -> Option<Vec<Line<'a>>> {
+    typed_detail(tx, "TicketCreate", |lines| {
+        if let Some(count) = tx.get("TicketCount").and_then(Value::as_u64) {
             lines.push(detail_line("TicketCount", count.to_string()));
         }
     })
@@ -484,7 +499,7 @@ fn xchain_detail_lines(tx: &Value) -> Option<Vec<Line<'_>>> {
     }
     for field in ["Amount", "SignatureReward", "MinAccountCreateAmount"] {
         if let Some(v) = tx.get(field) {
-            lines.push(detail_line(field, fmt_xrpl_amount_from_value(v)));
+            lines.push(detail_line(field, format_xrpl_amount_from_value(v)));
         }
     }
     Some(lines)
@@ -519,7 +534,7 @@ fn amm_detail_lines(tx: &Value) -> Option<Vec<Line<'_>>> {
     push_common_lines_from_value(&mut lines, tx);
     for &field in amount_fields {
         if let Some(value) = tx.get(field) {
-            lines.push(detail_line(field, fmt_xrpl_amount_from_value(value)));
+            lines.push(detail_line(field, format_xrpl_amount_from_value(value)));
         }
     }
     if matches!(tx_type, "AMMCreate" | "AMMVote")
@@ -569,9 +584,9 @@ fn misc_detail_lines(tx: &Value) -> Option<Vec<Line<'_>>> {
     for &field in fields {
         let Some(value) = tx.get(field) else { continue };
         let text = match value {
+            _ if field == "Amount" => format_xrpl_amount_from_value(value),
             Value::String(s) => s.clone(),
             Value::Number(n) => n.to_string(),
-            _ if field == "Amount" => fmt_xrpl_amount_from_value(value),
             other => other.to_string(),
         };
         lines.push(detail_line(field, text));
@@ -582,7 +597,7 @@ fn misc_detail_lines(tx: &Value) -> Option<Vec<Line<'_>>> {
 /// Parser for one `TransactionType` (see [`TX_DETAIL_PARSERS`]).
 pub(crate) type TxDetailParserFn = for<'a> fn(&'a Value) -> Option<Vec<Line<'a>>>;
 
-/// Single registration table for typed TX detail parsers (29 types).
+/// Single registration table for typed TX detail parsers (49 types).
 /// Adding a type: write a `*_detail_lines` fn here, add a row to this table.
 /// Six AMM types share `amm_detail_lines` (ordered fields, explicit `null`,
 /// TradingFee formatting on AMMCreate/AMMVote). Shared label/value row:

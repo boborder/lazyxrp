@@ -1,8 +1,9 @@
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    widgets::Table,
+    text::{Line, Span},
+    widgets::{Paragraph, Table},
 };
 
 use crate::{
@@ -11,6 +12,7 @@ use crate::{
         Component,
         shared::{
             selectable_table::{SelectableTableState, render_selectable_table},
+            theme,
             tx_detail::{TxDetailState, render_tx_detail},
             widgets::{render_empty, render_loading, titled_block_with_count, tx_table},
         },
@@ -138,7 +140,11 @@ impl Component for TxHistoryPanel {
                     self.reapply_filter();
                     return Ok(Some(Action::SetKeymapSuppression(false)));
                 }
-                KeyCode::Char(c) => {
+                KeyCode::Char(c)
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
                     self.filter_input.push(c);
                     self.reapply_filter();
                 }
@@ -176,19 +182,8 @@ impl Component for TxHistoryPanel {
             return Ok(());
         }
         let row_count = self.row_count();
-        if row_count == 0 {
-            let empty_history_label = if self.filter_input.is_empty() {
-                "None"
-            } else {
-                "no matches"
-            };
-            render_empty(
-                frame,
-                area,
-                "Tx History",
-                empty_history_label,
-                self.is_focused,
-            );
+        if row_count == 0 && !self.is_filter_mode && self.filter_input.is_empty() {
+            render_empty(frame, area, "Tx History", "None", self.is_focused);
             return Ok(());
         }
         let title = if self.filter_input.is_empty() {
@@ -218,21 +213,23 @@ impl Component for TxHistoryPanel {
         let [table_area, hint_area] =
             Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(inner);
 
-        self.table = render_selectable_table(
-            frame,
-            table_area,
-            std::mem::take(&mut self.table),
-            &mut self.table_state,
-            self.is_focused,
-        );
+        if row_count == 0 {
+            frame.render_widget(
+                Paragraph::new(Span::styled("no matches", theme::dim_style())),
+                table_area,
+            );
+        } else {
+            self.table = render_selectable_table(
+                frame,
+                table_area,
+                std::mem::take(&mut self.table),
+                &mut self.table_state,
+                self.is_focused,
+            );
+        }
 
-        use ratatui::text::Line;
-        use ratatui::widgets::Paragraph;
         frame.render_widget(
-            Paragraph::new(Line::from(ratatui::text::Span::styled(
-                hint,
-                crate::components::shared::theme::dim_style(),
-            ))),
+            Paragraph::new(Line::from(Span::styled(hint, theme::dim_style()))),
             hint_area,
         );
 
@@ -268,7 +265,6 @@ mod tests {
     ///
     /// TC-153: filter input renders matching rows only
     #[test]
-    #[allow(clippy::type_complexity)]
     fn history_filter() {
         // history filter matches by field and empty shows all
         /// Rows = expected displayed hashes in order; NoFilter = filtered cache stays empty
@@ -276,32 +272,42 @@ mod tests {
             Rows(&'static [&'static str]),
             NoFilter,
         }
-        let cases: [(&str, Vec<(&str, &str)>, Expected); 3] = [
-            (
-                "pay",
-                vec![
+        struct FilterCase {
+            filter: &'static str,
+            rows: &'static [(&'static str, &'static str)],
+            expected: Expected,
+        }
+        let cases = [
+            FilterCase {
+                filter: "pay",
+                rows: &[
                     ("aaa", "Payment"),
                     ("bbb", "OfferCreate"),
                     ("ccc", "Payment"),
                 ],
-                Expected::Rows(&["aaa", "ccc"]),
-            ),
-            (
-                "cafe",
-                vec![("deadbeef", "Payment"), ("cafebabe", "AccountSet")],
-                Expected::Rows(&["cafebabe"]),
-            ),
-            (
-                "",
-                vec![("aaa", "Payment"), ("bbb", "TrustSet")],
-                Expected::NoFilter,
-            ),
+                expected: Expected::Rows(&["aaa", "ccc"]),
+            },
+            FilterCase {
+                filter: "cafe",
+                rows: &[("deadbeef", "Payment"), ("cafebabe", "AccountSet")],
+                expected: Expected::Rows(&["cafebabe"]),
+            },
+            FilterCase {
+                filter: "",
+                rows: &[("aaa", "Payment"), ("bbb", "TrustSet")],
+                expected: Expected::NoFilter,
+            },
         ];
-        for (filter_input, rows, expected) in cases {
+        for FilterCase {
+            filter: filter_input,
+            rows,
+            expected,
+        } in cases
+        {
             let mut panel = TxHistoryPanel {
                 txs: rows
-                    .into_iter()
-                    .map(|(hash, tx_type)| fixture_tx_row(hash, tx_type))
+                    .iter()
+                    .map(|&(hash, tx_type)| fixture_tx_row(hash, tx_type))
                     .collect(),
                 filter_input: filter_input.to_string(),
                 ..Default::default()
@@ -432,5 +438,35 @@ mod tests {
         panel.update(&Action::SelectNext).unwrap();
         panel.update(&Action::TxDetailToggle).unwrap();
         assert_eq!(panel.detail.tx_json.0["hash"], "second");
+    }
+
+    #[test]
+    fn filter_ignores_ctrl_alt_and_keeps_bar_visible_on_no_matches() {
+        let mut panel = panel_with_payment_rows();
+        panel
+            .on_key_event(KeyEvent::from(KeyCode::Char('f')))
+            .unwrap();
+        panel
+            .on_key_event(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+            .unwrap();
+        panel
+            .on_key_event(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT))
+            .unwrap();
+        assert!(panel.filter_input.is_empty());
+
+        for c in "zzz".chars() {
+            panel
+                .on_key_event(KeyEvent::from(KeyCode::Char(c)))
+                .unwrap();
+        }
+        let rendered = render_tx_history_panel(&mut panel);
+        assert!(rendered.contains("[filter: zzz]"), "{rendered}");
+        assert!(rendered.contains("no matches"), "{rendered}");
+        assert!(rendered.contains("Filter: zzz_"), "{rendered}");
+
+        panel.on_key_event(KeyEvent::from(KeyCode::Enter)).unwrap();
+        let after_enter = render_tx_history_panel(&mut panel);
+        assert!(after_enter.contains("[filter: zzz]"), "{after_enter}");
+        assert!(after_enter.contains("no matches"), "{after_enter}");
     }
 }

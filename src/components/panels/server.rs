@@ -40,9 +40,9 @@ fn dunl_expiry_tag(dunl: &DunlSummary) -> String {
         .unwrap_or_default()
 }
 
-fn quorum_match_tag(quorum: Option<u32>, dunl_count: u32) -> Option<&'static str> {
-    quorum.map(|q| {
-        if q == dunl_count {
+fn unl_count_match_tag(dunl_count: Option<u32>, node_unl_count: u32) -> Option<&'static str> {
+    dunl_count.map(|d| {
+        if d == node_unl_count {
             "matches dUNL"
         } else {
             "≠ dUNL size"
@@ -157,7 +157,9 @@ impl ServerPanel {
                 Span::styled("  ", label_style),
                 Span::styled(
                     dunl_exp.clone(),
-                    if dunl_exp.contains('!') {
+                    if dunl_exp == "expired" {
+                        theme::error_style()
+                    } else if dunl_exp.contains('!') {
                         theme::warning_style()
                     } else {
                         theme::dim_style()
@@ -168,7 +170,7 @@ impl ServerPanel {
 
         if let Some(vl) = server_info.and_then(|s| s.validator_list.as_ref()) {
             let match_note =
-                quorum_match_tag(server_info.and_then(|s| s.validation_quorum), vl.count);
+                unl_count_match_tag(self.dunl.as_ref().map(|d| d.validator_count), vl.count);
             let mut spans = vec![
                 Span::styled("Node UNL:", label_style),
                 Span::raw(" "),
@@ -227,17 +229,18 @@ impl Component for ServerPanel {
                 }
                 Action::Quit => return Ok(None),
                 Action::XrplTomlFetched {
+                    domain,
                     status,
                     content_type,
                     raw,
                     result,
-                    ..
                 } => {
                     if let Some(idx) = self.dunl_table.selected()
                         && let (Some(d), Some(row)) = (
                             self.dunl.as_ref(),
                             self.dunl.as_ref().and_then(|d| d.validators.get(idx)),
                         )
+                        && row.domain.as_deref() == Some(domain.as_str())
                     {
                         self.detail.set_toml(
                             row,
@@ -398,5 +401,77 @@ mod tests {
             .find(|l| l.contains("Quorum:"))
             .expect("quorum line");
         assert!(quorum.contains("28"), "{quorum}");
+    }
+
+    #[test]
+    fn unl_count_match_tag_compares_dunl_against_node_unl() {
+        assert_eq!(unl_count_match_tag(Some(35), 35), Some("matches dUNL"));
+        assert_eq!(unl_count_match_tag(Some(35), 34), Some("≠ dUNL size"));
+        assert_eq!(unl_count_match_tag(None, 35), None);
+    }
+
+    #[test]
+    fn stale_toml_fetch_for_other_domain_does_not_overwrite_detail() {
+        use crate::xrpl::{DunlValidatorRow, XrplTomlData};
+        use std::time::SystemTime;
+
+        let mut panel = ServerPanel::new("http://local-rpc".into());
+        panel.is_focused = true;
+        panel
+            .update(&Action::XrplDunl(DunlSummary {
+                validator_count: 1,
+                sequence: 1,
+                expiration_ripple: 0,
+                expiration_utc: "2026-01-01T00:00:00Z".into(),
+                fetched_at: SystemTime::now(),
+                validators: vec![DunlValidatorRow {
+                    validation_public_key: "EDAA".into(),
+                    has_manifest: true,
+                    domain: Some("alpha.example".into()),
+                    sequence: Some(1),
+                    master_public_key: None,
+                }],
+            }))
+            .unwrap();
+        panel.update(&Action::TxDetailToggle).unwrap();
+        assert!(panel.detail.visible);
+
+        // Stale response for a different validator domain must be ignored.
+        panel
+            .update(&Action::XrplTomlFetched {
+                domain: "other.example".into(),
+                status: 200,
+                content_type: Some("text/plain".into()),
+                raw: Some("STALE_TOML".into()),
+                result: Ok(XrplTomlData {
+                    domain: "other.example".into(),
+                    validator_found: true,
+                    ..Default::default()
+                }),
+            })
+            .unwrap();
+        let rendered = |p: &mut ServerPanel| {
+            crate::test_support::render_to_string(110, 26, |f| p.draw(f, f.area()).unwrap())
+        };
+        let after_stale = rendered(&mut panel);
+        assert!(after_stale.contains("fetching..."), "{after_stale}");
+        assert!(!after_stale.contains("STALE_TOML"), "{after_stale}");
+
+        // Matching domain updates the open detail view.
+        panel
+            .update(&Action::XrplTomlFetched {
+                domain: "alpha.example".into(),
+                status: 200,
+                content_type: Some("text/plain".into()),
+                raw: Some("FRESH_TOML".into()),
+                result: Ok(XrplTomlData {
+                    domain: "alpha.example".into(),
+                    validator_found: true,
+                    ..Default::default()
+                }),
+            })
+            .unwrap();
+        let after_fresh = rendered(&mut panel);
+        assert!(after_fresh.contains("FRESH_TOML"), "{after_fresh}");
     }
 }

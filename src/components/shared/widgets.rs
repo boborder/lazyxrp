@@ -22,12 +22,7 @@ fn tx_table_row(t: &TxRow) -> Row<'static> {
         "▲" => theme::success_style(),
         _ => theme::dim_style(),
     };
-    let hash_cell = if t.hash.chars().count() > 16 {
-        let head: String = t.hash.chars().take(16).collect();
-        Cell::from(format!("{head}…")).style(theme::secondary_style())
-    } else {
-        Cell::from(t.hash.clone()).style(theme::secondary_style())
-    };
+    let hash_cell = Cell::from(fmt::truncate_end(&t.hash, 17)).style(theme::secondary_style());
     Row::new(vec![
         hash_cell,
         Cell::from(t.direction.clone()).style(dir_style),
@@ -91,6 +86,18 @@ fn render_state<'a>(
     );
 }
 
+fn loading_line(tick: usize, msg: &str) -> Line<'_> {
+    Line::from(vec![
+        Span::styled(spinner(tick), theme::accent_style()),
+        Span::raw(" "),
+        Span::styled(msg, theme::dim_style()),
+    ])
+}
+
+pub fn render_loading_inline(frame: &mut Frame, area: Rect, tick: usize, msg: &str) {
+    frame.render_widget(Paragraph::new(loading_line(tick, msg)), area);
+}
+
 pub fn render_loading(
     frame: &mut Frame,
     area: Rect,
@@ -99,12 +106,7 @@ pub fn render_loading(
     msg: &str,
     is_focused: bool,
 ) {
-    let line = Line::from(vec![
-        Span::styled(spinner(tick), theme::accent_style()),
-        Span::raw(" "),
-        Span::styled(msg, theme::dim_style()),
-    ]);
-    render_state(frame, area, title, line, is_focused);
+    render_state(frame, area, title, loading_line(tick, msg), is_focused);
 }
 
 pub fn render_empty(frame: &mut Frame, area: Rect, title: &str, msg: &str, is_focused: bool) {

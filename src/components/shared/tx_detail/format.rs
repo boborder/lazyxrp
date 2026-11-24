@@ -1,4 +1,4 @@
-use crate::components::shared::theme;
+use crate::components::shared::{fmt, theme};
 use crate::xrpl::{JsonAmount, drops_to_xrp, hex_to_ascii, json_amount};
 use ratatui::text::{Line, Span};
 use serde_json::Value;
@@ -30,7 +30,7 @@ pub(crate) fn push_common_lines_from_value(lines: &mut Vec<Line>, tx: &Value) {
 }
 
 /// Format a transaction Amount field directly from serde_json::Value (no clone).
-pub(crate) fn fmt_xrpl_amount_from_value(value: &Value) -> String {
+pub(crate) fn format_xrpl_amount_from_value(value: &Value) -> String {
     match json_amount(value) {
         Some(JsonAmount::XrpDrops(s)) => drops_to_xrp(s),
         Some(JsonAmount::Issued {
@@ -62,10 +62,10 @@ pub(crate) fn format_value(key: &str, value: &Value) -> String {
             return s.to_string();
         }
         if value.as_str().is_some() || value.as_u64().is_some() {
-            return format!("{} XRP", fmt_xrpl_amount_from_value(value));
+            return format!("{} XRP", format_xrpl_amount_from_value(value));
         }
         if value.is_object() {
-            return fmt_xrpl_amount_from_value(value);
+            return format_xrpl_amount_from_value(value);
         }
     }
 
@@ -78,15 +78,9 @@ pub(crate) fn format_value(key: &str, value: &Value) -> String {
         }
         Value::Object(_) => {
             if json_amount(value).is_some() {
-                return fmt_xrpl_amount_from_value(value);
+                return format_xrpl_amount_from_value(value);
             }
-            let s = value.to_string();
-            if s.chars().count() > 80 {
-                let truncated: String = s.chars().take(80).collect();
-                format!("{truncated}…")
-            } else {
-                s
-            }
+            fmt::truncate_end(&value.to_string(), 81)
         }
         Value::Array(arr) => format!("[{} items]", arr.len()),
         _ => value.to_string(),

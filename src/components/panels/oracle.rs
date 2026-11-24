@@ -11,7 +11,7 @@ use crate::{
         shared::{
             selectable_table::{SelectableTableState, render_selectable_table},
             theme,
-            widgets::{render_loading, titled_block_with_count},
+            widgets::{render_loading_inline, titled_block_with_count},
         },
     },
     xrpl::{AggregatePrice, asset_display_name},
@@ -36,14 +36,7 @@ impl OraclePanel {
             return;
         }
         if !has_xrpl {
-            render_loading(
-                frame,
-                area,
-                "Oracle",
-                self.tick,
-                "loading prices...",
-                self.is_focused,
-            );
+            render_loading_inline(frame, area, self.tick, "loading prices...");
             return;
         }
 
@@ -110,11 +103,6 @@ impl Component for OraclePanel {
     }
 
     fn draw(&mut self, frame: &mut Frame, area: Rect) -> color_eyre::Result<()> {
-        if self.prices.is_empty() {
-            // Keep loading / not-configured messaging inside content (owns its own block).
-            self.render_content(frame, area);
-            return Ok(());
-        }
         let block = titled_block_with_count(
             "Oracle",
             self.table_state.selected(),

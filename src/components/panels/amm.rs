@@ -11,7 +11,7 @@ use crate::{
         Component,
         shared::{
             theme,
-            widgets::{render_error, render_loading},
+            widgets::{render_empty, render_error, render_loading},
         },
     },
     xrpl::AmmSummary,
@@ -61,13 +61,12 @@ impl Component for AmmPanel {
             return Ok(());
         }
         let Some(amm) = &self.amm else {
-            frame.render_widget(
-                Paragraph::new(Span::styled(
-                    "no AMM pool for this pair",
-                    theme::dim_style(),
-                ))
-                .block(theme::panel_block("AMM Pool", self.is_focused)),
+            render_empty(
+                frame,
                 area,
+                "AMM Pool",
+                "no AMM pool for this pair",
+                self.is_focused,
             );
             return Ok(());
         };

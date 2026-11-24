@@ -86,7 +86,7 @@ pub trait Component {
         let _ = key; // silence rustc unused-variable in the default impl
         Ok(None)
     }
-    /// Update the state of the component based on a received action. (REQUIRED)
+    /// Update the state of the component based on a received action.
     ///
     /// # Arguments
     ///
@@ -103,7 +103,7 @@ pub trait Component {
     ///
     /// # Arguments
     ///
-    /// * `f` - A frame used for rendering.
+    /// * `frame` - A frame used for rendering.
     /// * `area` - The area in which the component should be drawn.
     ///
     /// # Returns

@@ -63,7 +63,7 @@ enum ComposerPhase {
     PickKind {
         selected: usize,
     },
-    /// Type-to-confirm for destructive AccountSet / SetRegularKey clear / AccountDelete.
+    /// Type-to-confirm for destructive AccountSet / SetRegularKey clear / AccountDelete / Tx.
     DangerConfirm {
         expected: String,
         hint: String,
@@ -312,7 +312,7 @@ pub struct WalletPanel {
     network: Network,
     config: Option<Arc<Config>>,
     composer: Option<ComposerPhase>,
-    /// Suppresses global `h`/`l` while the tx composer modal is open or a field is being edited.
+    /// True while a composer field is in text-input mode (routes typing/paste to the field and disables bare composer hotkeys).
     is_form_editing: bool,
     field_row: usize,
     set_flag_ix: usize,
@@ -392,7 +392,6 @@ impl WalletPanel {
     }
 }
 
-/// Ctrl+S (or bare S outside form editing) submits the open composer.
 /// `Break(action)`: the key is consumed and `action` (if any) is emitted; `Continue`: the next
 /// handler gets the key.
 type KeyFlow = ControlFlow<Option<Action>>;
@@ -402,6 +401,7 @@ fn keymap_suppression(started_edit: bool) -> Option<Action> {
     started_edit.then_some(Action::SetKeymapSuppression(true))
 }
 
+/// Ctrl+S (or bare S outside form editing) submits the open composer.
 fn submit_shortcut(key: &KeyEvent, is_form_editing: bool) -> bool {
     matches!(key.code, KeyCode::Char('s') | KeyCode::Char('S'))
         && (key.modifiers.contains(KeyModifiers::CONTROL) || !is_form_editing)
@@ -501,6 +501,7 @@ impl Component for WalletPanel {
                 if matches!(self.seed_address, Some(Ok(_)))
                     && let Some(spec) = crate::xrpl::txspec::lookup(tx_type)
                 {
+                    self.keygen_result = None;
                     self.open_tx_composer(spec, fields);
                     self.submit_in_composer = false;
                     return Ok(Some(Action::SetKeymapSuppression(true)));
@@ -861,7 +862,6 @@ impl WalletPanel {
                         values,
                     },
                 });
-                self.is_form_editing = false;
                 None
             }
             Some(ComposerPhase::Tx { spec, .. }) => {
@@ -914,8 +914,10 @@ impl WalletPanel {
         }
 
         if self.is_form_editing
-            && let Some(phase) = &mut self.composer
-            && phase.payment_edit_key(key)
+            && let Some(phase @ ComposerPhase::Payment { .. }) = &mut self.composer
+            && (phase.payment_edit_key(key)
+                || (matches!(key.code, KeyCode::Char(_))
+                    && !key.modifiers.contains(KeyModifiers::CONTROL)))
         {
             return KeyFlow::Break(None);
         }
@@ -1233,6 +1235,7 @@ impl WalletPanel {
             && matches!(key.code, KeyCode::Char('t') | KeyCode::Char('T'))
             && !key.modifiers.contains(KeyModifiers::CONTROL)
         {
+            self.keygen_result = None;
             self.is_form_editing = false;
             self.composer = Some(ComposerPhase::PickKind { selected: 0 });
             return Some(Action::SetKeymapSuppression(true));
@@ -3028,33 +3031,37 @@ mod tests {
     /// is drawn as `⟩ [shortcut] title`.
     #[test]
     fn composer_picker_shortcut_enter_esc_and_list_agree_for_every_entry() {
-        // (shortcut, listed title, form it opens)
+        // (shortcut, listed title, opened modal title)
         const ENTRIES: [(char, &str, &str); 15] = [
-            ('1', "Payment", "Payment"),
-            ('2', "AccountSet", "AccountSet"),
-            ('3', "SetRegularKey", "SetRegularKey"),
-            ('4', "OfferCreate", "OfferCreate"),
-            ('5', "TrustSet", "TrustSet"),
-            ('6', "FXRP Mint", "FxrpDirectMint"),
-            ('7', "FXRP Execute", "FxrpExecuteDirectMint"),
-            ('8', "OfferCancel", "OfferCancel"),
-            ('9', "EscrowCreate", "EscrowCreate"),
-            ('0', "Escrows", "Escrows"),
-            ('d', "AMMDeposit", "AmmDeposit"),
-            ('w', "AMMWithdraw", "AmmWithdraw"),
-            ('x', "AccountDelete", "AccountDelete"),
-            ('a', "Smart Account", "SmartAccount"),
-            ('m', "Transaction", "TxPick"),
+            ('1', "Payment", "Payment (XRP)"),
+            ('2', "AccountSet", "Account settings"),
+            ('3', "SetRegularKey", "Regular key"),
+            ('4', "OfferCreate", "Create offer"),
+            ('5', "TrustSet", "Trust line"),
+            ('6', "FXRP Mint", "FXRP Direct Mint"),
+            ('7', "FXRP Execute", "FXRP Execute (C3)"),
+            ('8', "OfferCancel", "Cancel offer"),
+            ('9', "EscrowCreate", "Create escrow"),
+            ('0', "Escrows", "Finish / cancel escrow"),
+            ('d', "AMMDeposit", "AMM deposit (two-asset)"),
+            ('w', "AMMWithdraw", "AMM withdraw"),
+            ('x', "AccountDelete", "Delete account"),
+            ('a', "Smart Account", "Smart Account"),
+            ('m', "Transaction", "Transaction"),
         ];
-        let opened = |panel: &WalletPanel| {
-            let debug = format!("{:?}", panel.composer);
-            // `Some(Payment { .. })` / `Some(AccountSet)` → the variant name.
-            debug
-                .trim_start_matches("Some(")
-                .split([' ', '(', ')'])
-                .next()
-                .unwrap_or_default()
-                .to_string()
+        let area = ratatui::layout::Rect::new(0, 0, 100, 30);
+        let opened_title = |panel: &WalletPanel| {
+            let title = panel.composer.as_ref().map(ComposerPhase::title);
+            let out =
+                crate::test_support::render_to_string(100, 30, |f| panel.render_composer(f, area));
+            if let Some(t) = title {
+                let framed = format!(" {t} ");
+                assert!(
+                    out.contains(&framed),
+                    "rendered modal missing title `{framed}`:\n{out}"
+                );
+            }
+            title.unwrap_or_default().to_string()
         };
 
         let mut panel = smart_account_panel();
@@ -3069,10 +3076,10 @@ mod tests {
             limits: None,
         });
 
-        for (row, (shortcut, _, form)) in ENTRIES.iter().enumerate() {
+        for (row, (shortcut, _, modal_title)) in ENTRIES.iter().enumerate() {
             panel.composer = Some(ComposerPhase::PickKind { selected: 0 });
             panel.on_key_event(key(*shortcut)).expect("shortcut");
-            assert_eq!(opened(&panel), *form, "shortcut {shortcut}");
+            assert_eq!(opened_title(&panel), *modal_title, "shortcut {shortcut}");
             panel
                 .on_key_event(special(KeyCode::Esc))
                 .expect("esc from form");
@@ -3081,17 +3088,16 @@ mod tests {
                     panel.composer,
                     Some(ComposerPhase::PickKind { selected }) if selected == row
                 ),
-                "Esc from {form} must return to row {row}: {:?}",
+                "Esc from {modal_title} must return to row {row}: {:?}",
                 panel.composer
             );
 
             panel.on_key_event(special(KeyCode::Enter)).expect("enter");
-            assert_eq!(opened(&panel), *form, "Enter on row {row}");
+            assert_eq!(opened_title(&panel), *modal_title, "Enter on row {row}");
         }
 
         // The popup is shorter than the list and scrolls with the selection, so check each row
         // while it is the selected (marked) one.
-        let area = ratatui::layout::Rect::new(0, 0, 100, 30);
         for (row, (shortcut, title, _)) in ENTRIES.iter().enumerate() {
             panel.composer = Some(ComposerPhase::PickKind { selected: row });
             let out =
@@ -3105,5 +3111,118 @@ mod tests {
 
         panel.on_key_event(special(KeyCode::Esc)).expect("close");
         assert!(panel.composer.is_none(), "Esc on the picker closes it");
+    }
+
+    #[test]
+    fn smart_account_redeem_highlights_lots_row() {
+        use ratatui::style::Modifier;
+
+        let mut panel = smart_account_panel();
+        panel.open_smart_account_composer();
+        panel.on_key_event(key('i')).expect("toggle to redeem");
+
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).expect("backend");
+        terminal
+            .draw(|f| panel.render_composer(f, f.area()))
+            .expect("draw");
+        let cells = &terminal.backend().buffer().content;
+        let lots_start = cells
+            .windows(5)
+            .position(|w| {
+                w.iter()
+                    .map(ratatui::buffer::Cell::symbol)
+                    .eq(["L", "o", "t", "s", " "])
+            })
+            .expect("rendered composer must contain `Lots `");
+        for cell in &cells[lots_start..lots_start + 5] {
+            assert!(
+                cell.style()
+                    .add_modifier
+                    .contains(Modifier::BOLD | Modifier::UNDERLINED),
+                "expected `Lots ` cell `{}` to be highlighted, got {:?}",
+                cell.symbol(),
+                cell.style()
+            );
+        }
+    }
+
+    #[test]
+    fn payment_amount_editing_consumes_rejected_chars_without_bleed_through() {
+        let mut panel = WalletPanel::new(false);
+        panel.is_focused = true;
+        panel.open_payment_composer();
+        // Move to Amount XRP (row 1) and enter edit mode.
+        panel.on_key_event(special(KeyCode::Tab)).expect("tab");
+        panel.on_key_event(key('e')).expect("enter edit");
+        assert!(panel.is_form_editing);
+
+        panel.on_key_event(key('e')).expect("rejected e");
+        panel.on_key_event(key(']')).expect("rejected ]");
+
+        assert!(
+            panel.is_form_editing,
+            "`e` while editing Amount must not exit edit mode"
+        );
+        assert!(
+            matches!(
+                &panel.composer,
+                Some(ComposerPhase::Payment { row: 1, amount, .. }) if amount == "1"
+            ),
+            "`]` while editing Amount must not move rows or mutate amount: {:?}",
+            panel.composer
+        );
+    }
+
+    #[test]
+    fn opening_composer_clears_keygen_popup() {
+        let keygen = || crate::xrpl::GeneratedWalletKeys {
+            account_id: "rKeygenAcct".into(),
+            key_type: "ed25519".into(),
+            master_seed: "sEdSECRETSEED".into(),
+            master_seed_hex: "00".repeat(16),
+            public_key: "ED00".into(),
+        };
+        let mut panel = WalletPanel::new(false);
+        panel.is_focused = true;
+        panel.seed_address = Some(Ok("rOwner".into()));
+        panel.account = Some(AccountSummary {
+            account: "rOwner".into(),
+            balance_xrp: "10".into(),
+            balance_drops: 10_000_000,
+            sequence: 1,
+            flags: 0,
+            owner_count: 0,
+            regular_key: None,
+            domain_hex: None,
+        });
+
+        panel
+            .update(&Action::GenerateWalletKeysOk(keygen()))
+            .expect("keygen ok");
+        assert!(panel.keygen_result.is_some());
+        panel.on_key_event(key('t')).expect("open picker with t");
+        assert!(panel.composer.is_some());
+        assert!(
+            panel.keygen_result.is_none(),
+            "`t` opening composer must clear keygen popup"
+        );
+
+        panel.composer = None;
+        panel
+            .update(&Action::GenerateWalletKeysOk(keygen()))
+            .expect("keygen ok");
+        assert!(panel.keygen_result.is_some());
+        panel
+            .update(&Action::TxComposerOpen {
+                tx_type: "NFTokenBurn".into(),
+                fields: vec![],
+            })
+            .expect("TxComposerOpen");
+        assert!(panel.composer.is_some());
+        assert!(
+            panel.keygen_result.is_none(),
+            "`Action::TxComposerOpen` must clear keygen popup"
+        );
     }
 }

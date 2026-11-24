@@ -3,7 +3,7 @@ use std::sync::mpsc::{self, Receiver};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    widgets::{Block, Paragraph, Row, Table},
+    widgets::{Paragraph, Row, Table},
 };
 use ratatui_image::{
     Resize, StatefulImage,
@@ -17,6 +17,7 @@ use crate::{
     components::{
         Component,
         shared::{
+            fmt,
             selectable_table::{SelectableTableState, render_selectable_table},
             theme,
             tx_detail::{TxDetailState, render_tx_detail},
@@ -142,7 +143,7 @@ impl NftTab {
     }
 
     fn draw_preview(&mut self, frame: &mut Frame, area: Rect) {
-        let block = Block::bordered().title(" Preview ");
+        let block = theme::panel_block("Preview", false);
         let inner = block.inner(area);
         frame.render_widget(block, area);
         if inner.width == 0 || inner.height == 0 {
@@ -191,18 +192,6 @@ impl NftTab {
                 .unwrap_or("select NFT with image URI");
             frame.render_widget(Paragraph::new(message).style(theme::dim_style()), inner);
         }
-    }
-}
-
-/// Truncate to `max` chars with a trailing `…` (by chars, never mid-codepoint).
-fn ellipsize(s: &str, max: usize) -> String {
-    if s.chars().count() > max {
-        format!(
-            "{}…",
-            s.chars().take(max.saturating_sub(1)).collect::<String>()
-        )
-    } else {
-        s.to_owned()
     }
 }
 
@@ -303,13 +292,9 @@ impl Component for NftTab {
         // The URI column is whatever the fixed columns, gaps, highlight symbol and scrollbar leave.
         let uri_width = usize::from(table_area.width.saturating_sub(NFT_TABLE_OVERHEAD)).max(8);
         let rows = self.nfts.iter().map(|n| {
-            let short_id = if n.nft_id.chars().count() > 16 {
-                format!("{}…", n.nft_id.chars().take(16).collect::<String>())
-            } else {
-                n.nft_id.clone()
-            };
+            let short_id = fmt::truncate_end(&n.nft_id, 17);
             // On-chain, issuer-controlled text: strip control / bidi / zero-width characters.
-            let short_uri = ellipsize(
+            let short_uri = fmt::truncate_end(
                 &crate::xrpl::sanitize_text(&crate::xrpl::display_uri(&n.uri), 512),
                 uri_width,
             );

@@ -27,15 +27,15 @@ impl AccountWalletTab {
     /// `wallet`: the signing wallet's address (or why it has none), derived once by the app;
     /// `None` = no wallet configured (`--watch` or no key).
     pub fn new(skip_mainnet_prompt: bool, wallet: Option<Result<String, String>>) -> Self {
-        let mut account = AccountPanel::default();
-        account.is_focused = true;
-        Self {
+        let mut tab = Self {
             wallet: WalletPanel::new(skip_mainnet_prompt).with_seed_address(wallet),
-            account,
+            account: AccountPanel::default(),
             tx: TxHistoryPanel::default(),
             focus_index: 0,
             action_tx: None,
-        }
+        };
+        tab.update_focus();
+        tab
     }
 
     fn focus_len(&self) -> usize {
@@ -119,7 +119,7 @@ impl Component for AccountWalletTab {
         Ok(())
     }
 
-    /// Keys and paste go to the focused pane only (wallet composer / tx history filter).
+    /// Route keys to the wallet when configured and focused, else tx history; forward paste to both (each guards on focus/edit mode).
     fn on_event(&mut self, event: Option<&Event>) -> color_eyre::Result<Option<Action>> {
         match event {
             Some(Event::Key(key)) if self.wallet.has_wallet() && self.wallet.is_focused => {

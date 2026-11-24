@@ -87,7 +87,7 @@ impl ComposerPhase {
         }
     }
 
-    fn title(&self) -> &str {
+    pub(super) fn title(&self) -> &str {
         match self {
             ComposerPhase::PickKind { .. } => "Choose action",
             ComposerPhase::AccountSet => "Account settings",
@@ -846,15 +846,7 @@ impl WalletPanel {
         } else {
             None
         };
-        if let Some((phrase, hint)) = danger
-            && !matches!(
-                &self.composer,
-                Some(ComposerPhase::DangerConfirm {
-                    resume: DangerResume::AccountSet,
-                    ..
-                })
-            )
-        {
+        if let Some((phrase, hint)) = danger {
             self.enter_danger_confirm(phrase, hint, DangerResume::AccountSet);
             return None;
         }
@@ -1309,11 +1301,7 @@ impl WalletPanel {
             send_max,
             is_iou,
         } = fields;
-        let net_note = if self.network.is_production() && !self.skip_mainnet_prompt {
-            " · production sends need --yes"
-        } else {
-            ""
-        };
+        let net_note = self.production_note();
         let (preview_text, preview_st) = Self::payment_preview(
             destination,
             amount,
@@ -1337,7 +1325,7 @@ impl WalletPanel {
         if is_iou {
             lines.push(Line::from(vec![
                 Span::styled(
-                    format!("Currency (3c) [{}]", if row == 1 { "*" } else { " " }),
+                    format!("Currency (3c/40h) [{}]", if row == 1 { "*" } else { " " }),
                     if row == 1 { highlight_style() } else { labels },
                 ),
                 Span::styled(iou_currency.to_string(), value_st),
@@ -1610,7 +1598,7 @@ impl WalletPanel {
             )),
             Line::from(Span::styled(own_note, theme::dim_style())),
             Line::from(Span::styled(
-                format!("e edit · Tab rows · s/Ctrl-S send · Esc back{net_note}"),
+                "e edit · Tab rows · s/Ctrl-S send · Esc back",
                 theme::secondary_style(),
             )),
         ])
@@ -1626,7 +1614,7 @@ impl WalletPanel {
             )),
             Line::from(""),
             Line::from(vec![
-                Span::styled("proof_json ", theme::accent_style()),
+                Span::styled("proof_json ", label_style()),
                 Span::styled(preview, theme::accent_style()),
             ]),
             Line::from(""),
@@ -1635,7 +1623,7 @@ impl WalletPanel {
                 theme::dim_style(),
             )),
             Line::from(Span::styled(
-                format!("e edit · s/Ctrl-S submit · Esc back{net_note}"),
+                "e edit · s/Ctrl-S submit · Esc back",
                 theme::secondary_style(),
             )),
         ])
@@ -1662,7 +1650,8 @@ impl WalletPanel {
             .and_then(|c| c.flare.smart_accounts.expected_operator.as_deref());
         let (operator, fee, balance, pin_note) = match &self.smart_account {
             Some(info) => {
-                let operator = info.operator_wallets.first().map_or_else(
+                let raw_operator = info.operator_wallets.first().map(String::as_str);
+                let operator = raw_operator.map_or_else(
                     || "(none)".to_string(),
                     |o| crate::xrpl::sanitize_text(o, 64),
                 );
@@ -1671,10 +1660,11 @@ impl WalletPanel {
                 } else {
                     info.transfer_fee_drops
                 };
-                let pin_note = match crate::flare::check_operator(&operator, pinned) {
-                    Ok(()) => "pinned ✓",
-                    Err(_) => "NOT pinned — set [flare.smart_accounts] expected_operator",
-                };
+                let pin_note =
+                    match crate::flare::check_operator(raw_operator.unwrap_or(""), pinned) {
+                        Ok(()) => "pinned ✓",
+                        Err(_) => "NOT pinned — set [flare.smart_accounts] expected_operator",
+                    };
                 (
                     operator,
                     crate::flare::uba_to_xrp_display(u128::from(fee)),
@@ -1718,7 +1708,10 @@ impl WalletPanel {
             ]));
         }
         lines.push(Line::from(vec![
-            Span::styled(if redeem { "Lots " } else { "Amount FXRP " }, hi(1)),
+            Span::styled(
+                if redeem { "Lots " } else { "Amount FXRP " },
+                hi(if redeem { 0 } else { 1 }),
+            ),
             Span::styled(amount.to_string(), value_style()),
         ]));
         lines.push(Line::from(""));
@@ -1790,19 +1783,7 @@ impl WalletPanel {
         cancel_after: &str,
     ) -> Paragraph<'static> {
         let net_note = self.production_note();
-        let field = |i: usize, label: &str, value: &str| {
-            Line::from(vec![
-                Span::styled(
-                    format!("{label:<12}[{}] ", if row == i { "*" } else { " " }),
-                    if row == i {
-                        highlight_style()
-                    } else {
-                        label_style()
-                    },
-                ),
-                Span::styled(value.to_string(), value_style()),
-            ])
-        };
+        let field = |i: usize, label: &str, value: &str| form_field(row == i, label, value);
         Paragraph::new(vec![
             Line::from(Span::styled(
                 format!("XRP only · times from now: 90s / 30m / 2h / 7d{net_note}"),
@@ -1894,16 +1875,7 @@ impl WalletPanel {
     }
 
     fn amm_deposit_body(&self, row: usize, amount: &str, amount2: &str) -> Paragraph<'static> {
-        let field = |i: usize, label: &str, value: &str| {
-            form_field(
-                row == i,
-                label,
-                value,
-                highlight_style(),
-                label_style(),
-                value_style(),
-            )
-        };
+        let field = |i: usize, label: &str, value: &str| form_field(row == i, label, value);
         Paragraph::new(vec![
             Line::from(Span::styled(
                 format!(
@@ -1930,16 +1902,7 @@ impl WalletPanel {
         asset2: &str,
         lp_amount: &str,
     ) -> Paragraph<'static> {
-        let field = |i: usize, label: &str, value: &str| {
-            form_field(
-                row == i,
-                label,
-                value,
-                highlight_style(),
-                label_style(),
-                value_style(),
-            )
-        };
+        let field = |i: usize, label: &str, value: &str| form_field(row == i, label, value);
         Paragraph::new(vec![
             Line::from(Span::styled(
                 format!("Pool assets: XRP or CUR:issuer{}", self.production_note()),
@@ -2055,20 +2018,13 @@ pub(super) fn proof_json_preview(proof_json: &str) -> String {
 }
 
 /// `Label       [*] value` row of a composer form.
-fn form_field(
-    on: bool,
-    label: &str,
-    value: &str,
-    highlight: Style,
-    label_style: Style,
-    value_style: Style,
-) -> Line<'static> {
+fn form_field(on: bool, label: &str, value: &str) -> Line<'static> {
     Line::from(vec![
         Span::styled(
             format!("{label:<12}[{}] ", if on { "*" } else { " " }),
-            if on { highlight } else { label_style },
+            if on { highlight_style() } else { label_style() },
         ),
-        Span::styled(value.to_string(), value_style),
+        Span::styled(value.to_string(), value_style()),
     ])
 }
 

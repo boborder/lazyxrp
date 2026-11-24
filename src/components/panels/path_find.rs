@@ -23,7 +23,6 @@ use crate::{
 pub struct PathFindPanel {
     rows: Vec<PathFindRow>,
     dest_summary: String,
-    route_count: usize,
     table_state: SelectableTableState,
     tick: usize,
     received: bool,
@@ -37,16 +36,9 @@ impl PathFindPanel {
         if self.dest_summary.is_empty() {
             return Vec::new();
         }
-        let route_part = if self.route_count == 0 {
-            "no routes".to_string()
-        } else {
-            let word = if self.route_count == 1 {
-                "route"
-            } else {
-                "routes"
-            };
-            format!("{} {word} (cheapest send first)", self.route_count)
-        };
+        let count = self.rows.len();
+        let word = if count == 1 { "route" } else { "routes" };
+        let route_part = format!("{count} {word} (cheapest send first)");
         vec![
             Line::from(vec![
                 Span::styled("Receive ", theme::dim_style()),
@@ -85,7 +77,6 @@ impl Component for PathFindPanel {
             Action::XrplPathFind(snap) => {
                 self.dest_summary = snap.dest_summary.clone();
                 self.rows = snap.rows.clone();
-                self.route_count = self.rows.len();
                 self.table_state.reset_len(self.rows.len());
                 self.received = true;
                 self.error = None;
@@ -93,7 +84,6 @@ impl Component for PathFindPanel {
             Action::XrplError(e) if e.contains("ripple_path_find") => {
                 self.received = true;
                 self.rows.clear();
-                self.route_count = 0;
                 self.table_state.reset_len(0);
                 self.error = Some(e.to_string());
             }

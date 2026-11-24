@@ -15,7 +15,7 @@ use crate::{
         shared::{fmt, theme},
     },
     network::Network,
-    xrpl::{BookMidPrice, DUNL_CACHE_TTL},
+    xrpl::DUNL_CACHE_TTL,
 };
 
 /// XRPL dot degrades to STALE after this long without a server_info update —
@@ -35,12 +35,12 @@ enum ConnectionState {
 }
 
 impl ConnectionState {
-    fn label(self) -> &'static str {
+    fn chip(self) -> &'static str {
         match self {
-            Self::Online => "ONLINE",
-            Self::Offline => "OFFLINE",
-            Self::Connecting => "CONNECTING",
-            Self::Stale => "STALE",
+            Self::Online => " ● ONLINE ",
+            Self::Offline => " ✖ OFFLINE ",
+            Self::Connecting => " ○ CONNECTING ",
+            Self::Stale => " ● STALE ",
         }
     }
 
@@ -75,12 +75,10 @@ pub struct StatusBar {
     server_connectivity_error: bool,
     cached_wall_time: Option<String>,
     cached_wall_for: Option<SystemTime>,
-    last_error: Option<String>,
     cached_error_display: Option<String>,
     refreshing_account: bool,
     refreshing_book: bool,
     tick: usize,
-    price: Option<BookMidPrice>,
     cached_price_spans: Vec<Span<'static>>,
     // freshness caches: (last_elapsed_secs, formatted_string)
     freshness_srv: Option<(u64, String)>,
@@ -90,7 +88,6 @@ pub struct StatusBar {
     /// `SystemTime` of the dUNL manifest data itself (from `DunlSummary`), so
     /// the age label stays truthful while stale-on-error re-serves the cache.
     dunl_data_wall: Option<SystemTime>,
-    cached_state_display: Option<String>,
 }
 
 impl StatusBar {
@@ -113,17 +110,14 @@ impl StatusBar {
             server_connectivity_error: false,
             cached_wall_time: None,
             cached_wall_for: None,
-            last_error: None,
             cached_error_display: None,
             refreshing_account: false,
             refreshing_book: false,
             tick: 0,
-            price: None,
             cached_price_spans: Vec::new(),
             freshness_srv: None,
             freshness_acc: None,
             freshness_book: None,
-            cached_state_display: None,
         }
     }
 
@@ -151,10 +145,6 @@ impl StatusBar {
     }
 
     fn refresh_cached_labels(&mut self) {
-        if self.cached_state_display.is_none() {
-            let state = self.connection_state();
-            self.cached_state_display = Some(format!(" {} {} ", state.icon(), state.label()));
-        }
         let _ = Self::cached_freshness_label(&mut self.freshness_srv, self.last_server_update);
         let _ = Self::cached_freshness_label(&mut self.freshness_acc, self.last_account_update);
         let _ = Self::cached_freshness_label(&mut self.freshness_book, self.last_book_update);
@@ -200,19 +190,12 @@ impl StatusBar {
 impl Component for StatusBar {
     fn update(&mut self, action: &Action) -> color_eyre::Result<Option<Action>> {
         match action {
-            Action::Tick => {
-                self.tick = self.tick.wrapping_add(1);
-                // Staleness transitions (Online→Stale, flare aging) happen
-                // without any action; force the state chip to re-render.
-                self.cached_state_display = None;
-            }
+            Action::Tick => self.tick = self.tick.wrapping_add(1),
             Action::XrplServerInfo(_) => {
                 self.last_server_update = Some(Instant::now());
                 self.last_any_update_wall = Some(SystemTime::now());
                 self.server_connectivity_error = false;
-                self.last_error = None;
                 self.cached_error_display = None;
-                self.cached_state_display = None;
             }
             Action::XrplAccount(_) => {
                 self.last_account_update = Some(Instant::now());
@@ -225,11 +208,8 @@ impl Component for StatusBar {
                 self.refreshing_book = false;
             }
             Action::BookMidPrice(p) => {
-                self.price = Some(p.clone());
                 self.last_any_update_wall = Some(SystemTime::now());
-                self.last_error = None;
                 self.cached_error_display = None;
-                self.cached_state_display = None;
                 self.cached_price_spans = vec![
                     Span::raw("  "),
                     Span::styled("XRP/RLUSD", theme::dim_style()),
@@ -242,15 +222,11 @@ impl Component for StatusBar {
                 ];
             }
             Action::XrplError(msg) => {
-                self.last_error = Some(msg.to_string());
                 self.cached_error_display = Some(format!("err:{msg}"));
-                self.cached_state_display = None;
             }
             Action::XrplServerInfoError(msg) | Action::XrplRpcInitError(msg) => {
                 self.server_connectivity_error = true;
-                self.last_error = Some(msg.to_string());
                 self.cached_error_display = Some(format!("err:{msg}"));
-                self.cached_state_display = None;
             }
             Action::NetworkChange(net) => {
                 self.network = *net;
@@ -268,7 +244,6 @@ impl Component for StatusBar {
             }
             Action::FlareFetchFailed => {
                 self.flare_down = true;
-                self.cached_state_display = None;
             }
             Action::RefreshAccount => self.refreshing_account = true,
             Action::RefreshBook => self.refreshing_book = true,
@@ -283,12 +258,8 @@ impl Component for StatusBar {
         let state_style = Style::new().fg(state.color()).bold().reversed();
         let label_style = theme::dim_style();
         let flr_state = self.flare_state();
-        let state_display = self
-            .cached_state_display
-            .as_deref()
-            .unwrap_or(" ○ CONNECTING ");
         let mut spans = vec![
-            Span::styled(state_display, state_style),
+            Span::styled(state.chip(), state_style),
             Span::raw(" "),
             Span::styled("acct:", label_style),
             Span::styled(self.account_short.as_str(), theme::accent_style()),
@@ -334,7 +305,7 @@ impl Component for StatusBar {
             let age_secs = SystemTime::now()
                 .duration_since(data_wall)
                 .map(|d| d.as_secs())
-                .unwrap_or(u64::MAX);
+                .unwrap_or(0);
             let stale = age_secs > DUNL_CACHE_TTL.as_secs();
             let style = if stale {
                 Style::new().fg(theme::WARNING)
@@ -361,9 +332,9 @@ impl Component for StatusBar {
             spans.extend(self.cached_price_spans.clone());
         }
         if self.refreshing_account || self.refreshing_book {
-            let address = crate::components::shared::widgets::spinner(self.tick);
+            let spin = crate::components::shared::widgets::spinner(self.tick);
             spans.push(Span::raw("  "));
-            spans.push(Span::styled(address, theme::accent_style()));
+            spans.push(Span::styled(spin, theme::accent_style()));
             spans.push(Span::styled(" refreshing", label_style));
         }
         if let Some(err_display) = &self.cached_error_display {
@@ -486,7 +457,10 @@ mod tests {
         ] {
             bar.update(&error).expect("connectivity error");
             assert_eq!(bar.connection_state(), ConnectionState::Offline);
-            assert_eq!(bar.cached_error_display.as_deref(), Some(expected));
+            let rendered = crate::test_support::render_to_string(120, 1, |frame| {
+                bar.draw(frame, frame.area()).expect("draw");
+            });
+            assert!(rendered.contains(expected), "{rendered}");
         }
 
         bar.update(&Action::XrplServerInfo(Box::new(
@@ -500,8 +474,10 @@ mod tests {
         )))
         .expect("server recovery");
         assert_eq!(bar.connection_state(), ConnectionState::Online);
-        assert!(bar.last_error.is_none());
-        assert!(bar.cached_error_display.is_none());
+        let rendered = crate::test_support::render_to_string(120, 1, |frame| {
+            bar.draw(frame, frame.area()).expect("draw");
+        });
+        assert!(!rendered.contains("err:"), "{rendered}");
     }
 
     #[test]

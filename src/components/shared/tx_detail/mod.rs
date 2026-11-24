@@ -3,9 +3,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::Style,
     text::{Line, Span},
-    widgets::{
-        Block, BorderType, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap,
-    },
+    widgets::{Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap},
 };
 
 use serde_json::Value;
@@ -93,7 +91,6 @@ impl TxDetailState {
     }
 }
 
-/// Render a centered popup with parsed transaction details.
 fn to_static_lines(lines: Vec<Line<'_>>) -> Vec<Line<'static>> {
     lines
         .into_iter()
@@ -111,6 +108,7 @@ fn to_static_lines(lines: Vec<Line<'_>>) -> Vec<Line<'static>> {
         .collect()
 }
 
+/// Render a centered popup with parsed transaction details.
 pub fn render_tx_detail(frame: &mut Frame, area: Rect, state: &mut TxDetailState) {
     if !state.visible {
         return;
@@ -126,11 +124,7 @@ pub fn render_tx_detail(frame: &mut Frame, area: Rect, state: &mut TxDetailState
         .get("TransactionType")
         .and_then(Value::as_str)
         .unwrap_or("Transaction");
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(theme::ACCENT))
-        .title_style(Style::new().fg(theme::TITLE).bold())
-        .title(format!(" {tx_type} Detail "));
+    let block = theme::panel_block_owned(format!(" {tx_type} Detail "), true);
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
 
@@ -279,11 +273,10 @@ fn header_lines<'a>(tx: &'a Value, meta: &'a Value) -> Vec<Line<'a>> {
         Span::styled(result, result_style),
     ]));
 
-    if let Some(ledger) = tx.get("ledger_index").and_then(|v| {
-        v.as_u64()
-            .or_else(|| v.as_i64().map(|i| i as u64))
-            .or_else(|| v.as_str()?.parse().ok())
-    }) {
+    if let Some(ledger) = tx
+        .get("ledger_index")
+        .and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()))
+    {
         lines.push(Line::from(vec![
             Span::styled("Ledger", hi_style),
             Span::raw(": "),

@@ -27,7 +27,6 @@ const DEFAULT_RESERVE_BASE_DROPS: u32 = 1_000_000;
 pub struct AccountPanel {
     account: Option<AccountSummary>,
     last_tx_hash: Option<String>,
-    last_quality: Option<String>,
     last_price: Option<String>,
     reserve_base_drops: Option<u32>,
     reserve_inc_drops: Option<u32>,
@@ -193,7 +192,6 @@ impl Component for AccountPanel {
             Action::XrplAccountTx(tx) => self.last_tx_hash = Some(tx.hash.clone()),
             Action::XrplBookOffers(offers) => {
                 if let Some(o) = offers.first() {
-                    self.last_quality = Some(o.quality.clone());
                     self.last_price = Some(o.price.clone());
                 }
             }
