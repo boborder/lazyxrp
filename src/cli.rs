@@ -63,8 +63,8 @@ pub struct Cli {
     #[arg(long, default_value_t = false)]
     pub allow_insecure_rpc: bool,
 
-    /// Read-only: never load the signing key (env, config, `--seed`/`--mnemonic`) or the Flare
-    /// EVM key. The TUI shows the account panel (default: the key's address unless `--account`);
+    /// Read-only: skips key decoding when `--account` or `-x` is given; otherwise derives the
+    /// key's address for the TUI and immediately drops all signing secrets and the Flare EVM key.
     /// `-x` writes are refused.
     #[arg(long, default_value_t = false)]
     pub watch: bool,

@@ -564,10 +564,16 @@ impl Config {
         ) = layer_credentials(file_creds, env_creds);
         config.flare_evm_key = take_secret_env(&config.flare.fassets.evm_key_env, str::trim);
 
-        if let Ok(v) = env::var(XRPL_NETWORK_ENV)
-            && let Ok(n) = <Network as clap::ValueEnum>::from_str(v.trim(), true)
-        {
-            config.xrpl.network = n;
+        if let Ok(v) = env::var(XRPL_NETWORK_ENV) {
+            let t = v.trim();
+            if !t.is_empty() {
+                config.xrpl.network =
+                    <Network as clap::ValueEnum>::from_str(t, true).map_err(|_| {
+                        color_eyre::eyre::eyre!(
+                            "invalid {XRPL_NETWORK_ENV} value '{t}'; expected mainnet, testnet, devnet, xahau, or xahau-test"
+                        )
+                    })?;
+            }
         }
         if let Ok(v) = env::var(XRPL_RPC_SERVER_ENV) {
             let t = v.trim();
@@ -1064,8 +1070,8 @@ network = "mainnet"
 
     /// `[xrpl]` network and server merge from the file and the environment.
     ///
-    /// TC-127/TC-042: file `network = "xahau-test"` loads; `XRPL_NETWORK` overrides it; an
-    /// unparsable value is ignored, keeping the file value.
+    /// TC-127/TC-042: file `network = "xahau-test"` loads; `XRPL_NETWORK` overrides it; a blank
+    /// value keeps the file value, while an unparsable value returns an error.
     ///
     /// `XRPL_WS_SERVER` / `XRPL_RPC_SERVER` override the file (trimmed); blank values do not.
     #[test]
@@ -1087,8 +1093,15 @@ network = "mainnet"
             // not silently select another (production) network.
             _test_env.set(XRPL_NETWORK_ENV, " testnet ");
             assert_eq!(Config::new()?.xrpl.network, Network::Testnet);
-            _test_env.set(XRPL_NETWORK_ENV, "not-a-network");
+            _test_env.set(XRPL_NETWORK_ENV, "");
             assert_eq!(Config::new()?.xrpl.network, Network::XahauTest);
+            _test_env.set(XRPL_NETWORK_ENV, "   ");
+            assert_eq!(Config::new()?.xrpl.network, Network::XahauTest);
+            _test_env.set(XRPL_NETWORK_ENV, "not-a-network");
+            let err = Config::new().expect_err("invalid XRPL_NETWORK must fail");
+            let msg = format!("{err:#}");
+            assert!(msg.contains(XRPL_NETWORK_ENV), "{msg}");
+            assert!(msg.contains("not-a-network"), "{msg}");
         }
 
         // server env merge

@@ -840,7 +840,8 @@ pub fn check_core_vault(fetched: &str, expected: Option<&str>) -> Result<(), Str
 }
 
 /// The minting tag manager is reached through the pinned Flare registry and AssetManager, but its
-/// final address is still RPC-supplied. A payable reservation therefore also requires this pin.
+/// final address is still RPC-supplied. Every tag-manager write (reserve, set, transfer) therefore
+/// requires this `expected_tag_manager` pin.
 pub fn check_tag_manager(fetched: Address, expected: Option<&str>) -> Result<(), String> {
     let expected = expected.map(|pin| pin.trim().to_ascii_lowercase());
     check_pinned(
@@ -946,19 +947,23 @@ pub fn check_tx_fee(gas_limit: u64, max_fee_per_gas: u128) -> Result<(), String>
     Ok(())
 }
 
-/// Simulate (`eth_estimateGas` runs the call, so a revert fails here), cap the fee, then send
-/// with the exact gas / fee fields that were checked.
+fn gas_limit_with_headroom(estimated: u64) -> u64 {
+    estimated.saturating_add(estimated / 5)
+}
+
+/// Simulate (`eth_estimateGas` runs the call, so a revert fails here), add 20% gas headroom,
+/// cap the fee, then send with the exact gas / fee fields that were checked.
 pub(crate) async fn send_capped<P: Provider, D: CallDecoder>(
     call: CallBuilder<P, D>,
     say: impl Fn(&str),
 ) -> color_eyre::Result<PendingTransactionBuilder<Ethereum>> {
-    let gas = call.estimate_gas().await?;
+    let estimated = call.estimate_gas().await?;
+    let gas_limit = gas_limit_with_headroom(estimated);
     let fees = call.provider.estimate_eip1559_fees().await?;
-    check_tx_fee(gas, fees.max_fee_per_gas).map_err(|e| color_eyre::eyre::eyre!(e))?;
-    say(&format!("simulated ok, gas {gas}"));
+    check_tx_fee(gas_limit, fees.max_fee_per_gas).map_err(|e| color_eyre::eyre::eyre!(e))?;
+    say(&format!("simulated ok, gas {gas_limit}"));
     let pending = call
-        .gas(gas)
-        .max_fee_per_gas(fees.max_fee_per_gas)
+        .gas(gas_limit)
         .max_priority_fee_per_gas(fees.max_priority_fee_per_gas)
         .send()
         .await?;
@@ -1765,7 +1770,7 @@ mod tests {
         );
         assert!(check_core_vault("rVault", Some("")).is_err());
 
-        // The payable tag reservation has the same unset/mismatch/empty-pin refusal.
+        // Tag-manager writes have the same unset/mismatch/empty-pin refusal.
         let manager = Address::repeat_byte(0xab);
         let manager_text = format!("{manager:#x}");
         assert!(check_tag_manager(manager, Some(&manager_text)).is_ok());
@@ -2362,6 +2367,15 @@ mod tests {
         assert!(check_tx_fee(10_000_000, MAX_TX_FEE_WEI / 10_000_000).is_ok());
         assert!(check_tx_fee(10_000_001, MAX_TX_FEE_WEI / 10_000_000).is_err());
         assert!(check_tx_fee(u64::MAX, u128::MAX).is_err());
+    }
+
+    #[test]
+    fn gas_limit_headroom_adds_twenty_percent_and_saturates() {
+        assert_eq!(gas_limit_with_headroom(0), 0);
+        assert_eq!(gas_limit_with_headroom(4), 4);
+        assert_eq!(gas_limit_with_headroom(100_000), 120_000);
+        assert_eq!(gas_limit_with_headroom(u64::MAX), u64::MAX);
+        assert_eq!(gas_limit_with_headroom(u64::MAX - 10), u64::MAX);
     }
 
     /// TC-346: `executeDirectMinting` asks `eth_chainId` first and stops on a mismatch.

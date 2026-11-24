@@ -206,14 +206,11 @@ pub async fn run() -> color_eyre::Result<()> {
     config.apply_cli_credentials(args.seed.as_deref(), args.mnemonic.as_deref());
     // Secrets leave the config here: what is shared as `Arc<Config>` carries none.
     let mut secrets = config.take_secrets();
-    let mut credential = secrets.credential()?;
-    let watch_address = if args.watch {
-        let address = enter_watch_mode(&mut secrets, credential.as_ref())?;
-        credential = None;
-        address
-    } else {
-        None
-    };
+    let (credential, watch_address) = resolve_credentials(
+        &mut secrets,
+        args.watch,
+        args.account.is_some() || args.command.is_some(),
+    )?;
     let network = args.network.unwrap_or(config.xrpl.network);
     let rpc_url = ensure_secure_endpoint(
         &resolve_rpc_url(args.server.clone(), &config, &network),
@@ -435,7 +432,16 @@ async fn run_flare_command(
         } => flare_fxrp_tag_set(&run, tag, recipient, executor).await?,
         Cmd::FxrpTagTransfer { tag, to } => {
             let to = alloy::primitives::Address::from(signing::parse_evm_address("--to", &to)?);
-            let hash = flare_cmd::transfer_tag(&url, key, gate, tag, to, say).await?;
+            let hash = flare_cmd::transfer_tag(
+                &url,
+                key,
+                gate,
+                config.flare.fassets.expected_tag_manager.as_deref(),
+                tag,
+                to,
+                say,
+            )
+            .await?;
             println!("{hash}");
         }
         Cmd::SaVault {
@@ -510,7 +516,13 @@ async fn flare_fxrp_tag_set(
     recipient: Option<String>,
     executor: Option<String>,
 ) -> color_eyre::Result<()> {
-    let FlareRun { url, key, gate, .. } = *run;
+    let FlareRun {
+        url,
+        key,
+        gate,
+        config,
+        ..
+    } = *run;
     let parse = |label: &str, v: Option<String>| {
         v.map(|s| signing::parse_evm_address(label, &s).map(alloy::primitives::Address::from))
             .transpose()
@@ -519,6 +531,7 @@ async fn flare_fxrp_tag_set(
         url,
         key,
         gate,
+        config.flare.fassets.expected_tag_manager.as_deref(),
         tag,
         parse("--recipient", recipient)?,
         parse("--executor", executor)?,
@@ -737,6 +750,26 @@ async fn send_direct_mint(
     .map_err(|e| color_eyre::eyre::eyre!(e))?;
     println!("{hash}");
     Ok(hash)
+}
+
+/// Resolve the signing credential and optional `--watch` display address, dropping every secret
+/// in watch mode. When `skip_watch_key_decode` is true (`--account` or a `-x` subcommand), watch
+/// mode clears secrets immediately without decoding credentials.
+fn resolve_credentials(
+    secrets: &mut Secrets,
+    watch: bool,
+    skip_watch_key_decode: bool,
+) -> color_eyre::Result<(Option<signing::SigningCredential>, Option<String>)> {
+    if watch {
+        if skip_watch_key_decode {
+            *secrets = Secrets::default();
+            return Ok((None, None));
+        }
+        let credential = secrets.credential()?;
+        let address = enter_watch_mode(secrets, credential.as_ref())?;
+        return Ok((None, address));
+    }
+    Ok((secrets.credential()?, None))
 }
 
 /// `--watch`: keep the signing key's address for display, drop every key.
@@ -980,6 +1013,37 @@ mod command_resolve_tests {
 
         let mut empty = Secrets::default();
         assert_eq!(enter_watch_mode(&mut empty, None).unwrap(), None);
+    }
+
+    #[test]
+    fn watch_mode_with_explicit_account_skips_credential_decode() {
+        use secrecy::SecretString;
+        // Invalid and conflicting seed + mnemonic would fail `secrets.credential()`.
+        let mut secrets = Secrets {
+            seed: Some(SecretString::from("not-a-valid-seed")),
+            mnemonic: Some(SecretString::from("invalid mnemonic words")),
+            flare_evm_key: Some(SecretString::from("0x01")),
+        };
+        let (credential, watch_address) = resolve_credentials(&mut secrets, true, true).unwrap();
+        assert!(credential.is_none());
+        assert!(watch_address.is_none());
+        assert!(secrets.seed.is_none());
+        assert!(secrets.mnemonic.is_none());
+        assert!(secrets.flare_evm_key.is_none());
+
+        // Without an explicit account, watch mode still derives the address and drops secrets.
+        let mut valid = Secrets {
+            seed: Some(SecretString::from(crate::test_support::TEST_SEED)),
+            mnemonic: None,
+            flare_evm_key: Some(SecretString::from("0x01")),
+        };
+        let expected = valid.credential().unwrap().unwrap().address().unwrap();
+        let (credential, watch_address) = resolve_credentials(&mut valid, true, false).unwrap();
+        assert!(credential.is_none());
+        assert_eq!(watch_address, Some(expected));
+        assert!(valid.seed.is_none());
+        assert!(valid.mnemonic.is_none());
+        assert!(valid.flare_evm_key.is_none());
     }
 
     /// TC-343: XRPL ↔ Flare network pairing and tx-hash shape.

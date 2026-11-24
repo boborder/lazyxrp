@@ -383,31 +383,45 @@ impl App {
             warn!("action channel closed (oracle not configured)");
         }
         loop {
-            self.forward_tui_events(&mut tui).await?;
-            self.drain_and_dispatch_actions(Some(&mut tui))?;
+            let mut next_event = None;
+            let mut next_action = None;
+            let mut closed = false;
+            tokio::select! {
+                event = tui.next_event() => match event {
+                    Some(ev) => next_event = Some(ev),
+                    None => closed = true,
+                },
+                action = self.action_rx.recv() => match action {
+                    Some(act) => next_action = Some(act),
+                    None => closed = true,
+                },
+            }
+            if closed {
+                self.should_quit = true;
+            } else if let Some(event) = next_event {
+                self.route_event(&event)?;
+                self.drain_and_dispatch_actions(Some(&mut tui))?;
+            } else if let Some(action) = next_action {
+                self.dispatch_action(&action, Some(&mut tui))?;
+                self.drain_and_dispatch_actions(Some(&mut tui))?;
+            }
             if self.needs_draw && !self.should_suspend && !self.should_quit {
                 self.draw_frame(&mut tui)?;
+            }
+            if self.should_quit {
+                cancel.cancel();
+                tui.stop()?;
+                break;
             }
             if self.should_suspend {
                 tui.suspend()?;
                 action_tx.send(Action::Resume)?;
                 action_tx.send(Action::ClearScreen)?;
                 tui.resume()?;
-            } else if self.should_quit {
-                cancel.cancel();
-                tui.stop()?;
-                break;
             }
         }
         tui.exit()?;
         Ok(())
-    }
-
-    async fn forward_tui_events(&mut self, tui: &mut Tui) -> color_eyre::Result<()> {
-        let Some(event) = tui.next_event().await else {
-            return Ok(());
-        };
-        self.route_event(&event)
     }
 
     /// Keys and paste belong to the visible tab only: a hidden tab must not open modals,
@@ -532,14 +546,23 @@ impl App {
         }
     }
 
+    fn dispatch_action(
+        &mut self,
+        action: &Action,
+        tui: Option<&mut Tui>,
+    ) -> color_eyre::Result<()> {
+        if !matches!(action, Action::Tick | Action::NftImageLoaded { .. }) {
+            debug!("{action:?}");
+        }
+        self.mark_dirty(action);
+        self.handle_action(action, tui)?;
+        self.fan_out(action)?;
+        Ok(())
+    }
+
     fn drain_and_dispatch_actions(&mut self, mut tui: Option<&mut Tui>) -> color_eyre::Result<()> {
         while let Ok(action) = self.action_rx.try_recv() {
-            if !matches!(&action, Action::Tick | Action::NftImageLoaded { .. }) {
-                debug!("{action:?}");
-            }
-            self.mark_dirty(&action);
-            self.handle_action(&action, tui.as_deref_mut())?;
-            self.fan_out(&action)?;
+            self.dispatch_action(&action, tui.as_deref_mut())?;
         }
         Ok(())
     }

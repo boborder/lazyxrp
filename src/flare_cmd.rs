@@ -284,9 +284,10 @@ fn to_u128(v: U256, what: &str) -> color_eyre::Result<u128> {
     u128::try_from(v).map_err(|_| color_eyre::eyre::eyre!("Flare RPC returned out-of-range {what}"))
 }
 
-/// A reservation is payable to an RPC-selected contract, so its value gets the same 10 FLR ceiling
-/// as a transaction's gas budget. Zero is valid on networks that make tag reservation free.
-const MAX_TAG_RESERVATION_FEE_WEI: u128 = flare::MAX_TX_FEE_WEI;
+/// Reservation fee cap (500 FLR). Decoupled from `flare::MAX_TX_FEE_WEI` (the 10 FLR gas budget
+/// cap, matching `fdc.rs` fee-cap headroom), because Flare mainnet tag reservations can exceed
+/// 10 FLR. Zero is valid on networks that make tag reservation free.
+const MAX_TAG_RESERVATION_FEE_WEI: u128 = 500_000_000_000_000_000_000;
 
 fn check_tag_reservation_fee(fee: U256, destination: Address) -> Result<(), String> {
     let fee_wei = u128::try_from(fee).map_err(|_| {
@@ -395,27 +396,22 @@ pub async fn redeem_fxrp(
     Ok(format!("{:#x}", receipt.transaction_hash))
 }
 
-async fn tag_manager<P: Provider + Clone>(
+/// Resolve `IMintingTagManager` and verify it against `[flare.fassets] expected_tag_manager`.
+/// Every tag-manager write (reserve, set, transfer) requires this pin:
+/// `IMintingTagManager::transfer(address,uint256)` shares selector `0xa9059cbb` with ERC-20
+/// `transfer`, so pinning prevents a hostile RPC from redirecting a tag write to FXRP.
+async fn pinned_tag_manager<P: Provider + Clone>(
     provider: &P,
     rpc_url: &str,
+    expected_tag_manager: Option<&str>,
 ) -> color_eyre::Result<IMintingTagManager::IMintingTagManagerInstance<P>> {
     let am_addr = flare::resolve_asset_manager_fxrp_address(provider.clone(), rpc_url).await?;
     let addr = IAssetManager::new(am_addr, provider.clone())
         .getMintingTagManager()
         .call()
         .await?;
+    flare::check_tag_manager(addr, expected_tag_manager).map_err(|e| color_eyre::eyre::eyre!(e))?;
     Ok(IMintingTagManager::new(addr, provider.clone()))
-}
-
-async fn pinned_tag_manager<P: Provider + Clone>(
-    provider: &P,
-    rpc_url: &str,
-    expected_tag_manager: Option<&str>,
-) -> color_eyre::Result<IMintingTagManager::IMintingTagManagerInstance<P>> {
-    let manager = tag_manager(provider, rpc_url).await?;
-    flare::check_tag_manager(*manager.address(), expected_tag_manager)
-        .map_err(|e| color_eyre::eyre::eyre!(e))?;
-    Ok(manager)
 }
 
 /// The tag must be reserved and owned by `me` before anything is sent. Only actual revert data
@@ -482,12 +478,15 @@ pub async fn reserve_tag(
     ))
 }
 
-/// `setMintingRecipient` and / or `setAllowedExecutor` on a tag you own. An executor change only
-/// takes effect after `executorChangeAfterSeconds` (printed). Returns the tx hashes.
+/// `setMintingRecipient` and / or `setAllowedExecutor` on a tag you own (manager pinned against
+/// `expected_tag_manager`). An executor change only takes effect after `executorChangeAfterSeconds`
+/// (printed). Returns the tx hashes.
+#[allow(clippy::too_many_arguments)]
 pub async fn set_tag(
     rpc_url: &str,
     key: &str,
     gate: EvmGate,
+    expected_tag_manager: Option<&str>,
     tag: u64,
     recipient: Option<Address>,
     executor: Option<Address>,
@@ -502,7 +501,7 @@ pub async fn set_tag(
         }
     }
     let (provider, me) = wallet_provider(rpc_url, key, gate).await?;
-    let manager = tag_manager(&provider, rpc_url).await?;
+    let manager = pinned_tag_manager(&provider, rpc_url, expected_tag_manager).await?;
     let id = U256::from(tag);
     require_tag_owner(&manager, tag, me).await?;
     let mut hashes = Vec::new();
@@ -563,17 +562,20 @@ pub async fn ensure_vault_registered(
 
 /// `transfer(to, tag)`: hand a tag you own to another address. The recipient resets to the new
 /// owner and the allowed executor is cleared (contract behavior). Irreversible.
+/// Pinned via `expected_tag_manager`: `transfer(address,uint256)` shares selector `0xa9059cbb`
+/// with ERC-20 `transfer`, preventing a hostile RPC from redirecting to FXRP.
 pub async fn transfer_tag(
     rpc_url: &str,
     key: &str,
     gate: EvmGate,
+    expected_tag_manager: Option<&str>,
     tag: u64,
     to: Address,
     say: impl Fn(&str),
 ) -> color_eyre::Result<String> {
     let (provider, me) = wallet_provider(rpc_url, key, gate).await?;
     check_tag_address("destination", to, me).map_err(|e| color_eyre::eyre::eyre!(e))?;
-    let manager = tag_manager(&provider, rpc_url).await?;
+    let manager = pinned_tag_manager(&provider, rpc_url, expected_tag_manager).await?;
     let id = U256::from(tag);
     require_tag_owner(&manager, tag, me).await?;
     say(&format!("transfer tag {tag}: {me:#x} → {to:#x}"));
@@ -639,19 +641,23 @@ mod tests {
         assert!(check_tag_address("to", Address::repeat_byte(2), me).is_ok());
     }
 
-    /// The RPC-selected reservation value is payable only within the explicit 10 FLR cap. Errors
-    /// identify both the value and destination so an operator never has to infer what was refused.
+    /// The RPC-selected reservation value is payable only within the explicit 500 FLR cap (above
+    /// the 10 FLR gas budget cap). Errors identify both the value and destination so an operator
+    /// never has to infer what was refused.
     #[test]
     fn tag_reservation_fee_is_capped() {
         let destination = Address::repeat_byte(0x77);
         assert!(check_tag_reservation_fee(U256::ZERO, destination).is_ok());
+        assert!(
+            check_tag_reservation_fee(U256::from(flare::MAX_TX_FEE_WEI + 1), destination).is_ok()
+        );
         assert!(
             check_tag_reservation_fee(U256::from(MAX_TAG_RESERVATION_FEE_WEI), destination).is_ok()
         );
         let too_high =
             check_tag_reservation_fee(U256::from(MAX_TAG_RESERVATION_FEE_WEI + 1), destination)
                 .unwrap_err();
-        assert!(too_high.contains("10000000000000000001"), "{too_high}");
+        assert!(too_high.contains("500000000000000000001"), "{too_high}");
         assert!(
             too_high.contains(&format!("{destination:#x}")),
             "{too_high}"
