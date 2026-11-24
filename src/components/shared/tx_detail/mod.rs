@@ -54,22 +54,43 @@ impl TxDetailState {
         self.scroll = 0;
     }
 
-    /// Consume panel actions while open; application-level routing remains separate.
+    /// Consume interactive panel actions while open; let background data updates pass through.
     pub fn handle_action(&mut self, action: &Action) -> bool {
         if !self.visible {
             return false;
         }
         match action {
-            Action::TxDetailToggle => self.close(),
+            Action::TxDetailToggle => {
+                self.close();
+                true
+            }
             Action::SelectNext | Action::FocusNext => {
                 self.scroll = self.scroll.saturating_add(1);
+                true
             }
             Action::SelectPrev | Action::FocusPrev => {
                 self.scroll = self.scroll.saturating_sub(1);
+                true
             }
-            _ => {}
+            Action::NetworkChange(_) => {
+                self.close();
+                false
+            }
+            Action::Quit
+            | Action::RefreshAccount
+            | Action::RefreshBook
+            | Action::RefreshNfts
+            | Action::RefreshLines
+            | Action::RefreshTxHistory
+            | Action::RefreshTxHistoryMore(_)
+            | Action::RefreshLedgerObjects
+            | Action::RefreshAccountEscrows
+            | Action::RefreshAccountOffers
+            | Action::NftBurnStart
+            | Action::TxComposerOpen { .. }
+            | Action::GenerateWalletKeys => true,
+            _ => false,
         }
-        true
     }
 
     /// Overlay guard plus open-on-toggle for table panels.
@@ -587,8 +608,8 @@ mod tests {
     /// TC-134: while open, Select/SelectPrev become scroll +/- and block the
     /// table underneath; while hidden the state lets actions pass through.
     ///
-    /// Open overlay swallows every action; Toggle closes, Focus* scroll, Quit/Tick are inert,
-    /// and scrolling far past the content end saturates and still renders.
+    /// Open overlay consumes interactive actions (Toggle closes, Focus* scroll, Quit is inert)
+    /// while letting background updates pass through; scrolling past the end saturates and renders.
     #[test]
     fn tx_detail_overlay_state_contract() {
         // cache invalidated on open
@@ -630,10 +651,16 @@ mod tests {
         // open handles toggle focus and other actions
         let mut state = TxDetailState::default();
         state.open(arc(json!({"hash": "a"})), arc(json!({})));
-        for a in [Action::Quit, Action::Tick] {
-            assert!(state.handle_action(&a), "{a:?} consumed while open");
-            assert!(state.visible && state.scroll == 0);
-        }
+        assert!(
+            state.handle_action(&Action::Quit),
+            "Quit consumed while open"
+        );
+        assert!(state.visible && state.scroll == 0);
+        assert!(
+            !state.handle_action(&Action::Tick),
+            "Tick passes through while open"
+        );
+        assert!(state.visible && state.scroll == 0);
         assert!(state.handle_action(&Action::FocusNext));
         assert_eq!(state.scroll, 1);
         assert!(state.handle_action(&Action::FocusPrev));
@@ -686,5 +713,48 @@ mod tests {
             render_tx_detail(frame, frame.area(), &mut state)
         });
         assert_eq!(scrolled, out, "overscroll must clamp to the same tail");
+    }
+
+    #[test]
+    fn tx_detail_passes_background_updates_and_closes_on_network_change() {
+        let mut state = TxDetailState::default();
+        state.open(arc(json!({"hash": "a"})), arc(json!({})));
+
+        for bg in [
+            Action::Tick,
+            Action::Resize(120, 40),
+            Action::XrplBookOffers(Vec::new()),
+            Action::XrplTxHistory(Vec::new(), None),
+        ] {
+            assert!(
+                !state.handle_action(&bg),
+                "{bg:?} must pass through to panels behind the overlay"
+            );
+            assert!(state.visible);
+        }
+
+        for interactive in [
+            Action::Quit,
+            Action::RefreshAccount,
+            Action::RefreshBook,
+            Action::RefreshLedgerObjects,
+            Action::NftBurnStart,
+            Action::TxComposerOpen {
+                tx_type: "Payment".into(),
+                fields: Vec::new(),
+            },
+        ] {
+            assert!(
+                state.handle_action(&interactive),
+                "{interactive:?} must be consumed while overlay is open"
+            );
+            assert!(state.visible);
+        }
+
+        assert!(
+            !state.handle_action(&Action::NetworkChange(crate::network::Network::Testnet)),
+            "NetworkChange must pass through after closing stale detail"
+        );
+        assert!(!state.visible);
     }
 }

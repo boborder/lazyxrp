@@ -507,14 +507,24 @@ impl Component for WalletPanel {
                     return Ok(Some(Action::SetKeymapSuppression(true)));
                 }
             }
+            Action::TabNext | Action::TabPrev | Action::TabJump(_) => {
+                self.keygen_result = None;
+            }
             Action::NetworkChange(net) => {
                 self.network = *net;
                 self.keygen_result = None;
+                self.has_received_wallet_data = false;
                 // Flare reads belong to the previous network's session; never submit from them.
                 self.fxrp_direct_mint = None;
                 self.fxrp_direct_mint_at = None;
                 self.smart_account = None;
                 self.smart_account_at = None;
+                if self.composer.is_some() {
+                    self.composer = None;
+                    self.is_form_editing = false;
+                    self.submit_in_composer = false;
+                    return Ok(Some(Action::SetKeymapSuppression(false)));
+                }
             }
             _ => {}
         }
@@ -3224,5 +3234,57 @@ mod tests {
             panel.keygen_result.is_none(),
             "`Action::TxComposerOpen` must clear keygen popup"
         );
+    }
+
+    #[test]
+    fn tab_switch_clears_keygen_result_and_network_change_closes_composer() {
+        let keygen = || crate::xrpl::GeneratedWalletKeys {
+            account_id: "rKeygenAcct".into(),
+            key_type: "ed25519".into(),
+            master_seed: "sEdSECRETSEED".into(),
+            master_seed_hex: "00".repeat(16),
+            public_key: "ED00".into(),
+        };
+        let mut panel = WalletPanel::new(false);
+        panel.is_focused = true;
+        panel.seed_address = Some(Ok("rOwner".into()));
+        panel.has_received_wallet_data = true;
+
+        for action in [Action::TabNext, Action::TabPrev, Action::TabJump(2)] {
+            panel
+                .update(&Action::GenerateWalletKeysOk(keygen()))
+                .expect("keygen ok");
+            assert!(panel.keygen_result.is_some());
+            assert_eq!(panel.update(&action).expect("tab switch"), None);
+            assert!(
+                panel.keygen_result.is_none(),
+                "{action:?} must clear plaintext keygen result"
+            );
+        }
+
+        // Idle NetworkChange resets wallet data flag and returns None.
+        assert_eq!(
+            panel
+                .update(&Action::NetworkChange(Network::Testnet))
+                .expect("idle network change"),
+            None
+        );
+        assert!(!panel.has_received_wallet_data);
+
+        // Open composer + editing state closes cleanly and releases keymap suppression.
+        panel.has_received_wallet_data = true;
+        panel.composer = Some(ComposerPhase::PickKind { selected: 0 });
+        panel.is_form_editing = true;
+        panel.submit_in_composer = true;
+        assert_eq!(
+            panel
+                .update(&Action::NetworkChange(Network::Devnet))
+                .expect("active composer network change"),
+            Some(Action::SetKeymapSuppression(false))
+        );
+        assert!(panel.composer.is_none());
+        assert!(!panel.is_form_editing);
+        assert!(!panel.submit_in_composer);
+        assert!(!panel.has_received_wallet_data);
     }
 }

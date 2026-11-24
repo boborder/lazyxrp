@@ -256,6 +256,14 @@ impl Component for ServerPanel {
                     }
                     return Ok(None);
                 }
+                Action::NetworkChange(_) => {
+                    self.detail.close();
+                }
+                Action::Tick
+                | Action::XrplServerInfo(_)
+                | Action::XrplDunl(_)
+                | Action::XrplFee(_)
+                | Action::XrplLedgerClose { .. } => {}
                 _ => return Ok(None),
             }
         }
@@ -473,5 +481,58 @@ mod tests {
             .unwrap();
         let after_fresh = rendered(&mut panel);
         assert!(after_fresh.contains("FRESH_TOML"), "{after_fresh}");
+    }
+
+    #[test]
+    fn background_updates_apply_while_validator_detail_open_and_network_change_closes_it() {
+        use crate::xrpl::DunlValidatorRow;
+        use std::time::SystemTime;
+
+        let mut panel = ServerPanel::new("http://local-rpc".into());
+        panel.is_focused = true;
+        panel
+            .update(&Action::XrplDunl(DunlSummary {
+                validator_count: 1,
+                sequence: 1,
+                expiration_ripple: 0,
+                expiration_utc: "2026-01-01T00:00:00Z".into(),
+                fetched_at: SystemTime::now(),
+                validators: vec![DunlValidatorRow {
+                    validation_public_key: "EDAA".into(),
+                    has_manifest: true,
+                    domain: None,
+                    sequence: Some(1),
+                    master_public_key: None,
+                }],
+            }))
+            .unwrap();
+        panel.update(&Action::TxDetailToggle).unwrap();
+        assert!(panel.detail.visible);
+
+        panel
+            .update(&Action::XrplServerInfo(Box::new(ServerInfoSummary {
+                ledger_index: 90_000_000,
+                hostid: "updated-host".into(),
+                build_version: "2.6.0".into(),
+                validation_quorum: Some(28),
+                validator_list: None,
+            })))
+            .unwrap();
+        panel
+            .update(&Action::XrplFee(FeeSummary {
+                open_ledger_fee_drops: 25,
+            }))
+            .unwrap();
+        assert!(panel.detail.visible);
+        assert_eq!(
+            panel.server_info.as_ref().map(|s| s.ledger_index),
+            Some(90_000_000)
+        );
+        assert_eq!(panel.base_fee, Some(25));
+
+        panel
+            .update(&Action::NetworkChange(crate::network::Network::Testnet))
+            .unwrap();
+        assert!(!panel.detail.visible);
     }
 }

@@ -18,23 +18,21 @@ const BINDINGS: &[(&str, &str)] = &[
     ("b", "Refresh book (Market tab)"),
     (
         "o",
-        "Refresh ledger objects (Assets tab: objects / pay channels / escrows)",
+        "Refresh ledger objects (Assets: objects/channels/escrows)",
     ),
     (
-        "t / e / s (wallet modal)",
-        "Wallet (Account tab): `t` composer (1 Payment…8 OfferCancel, 9 EscrowCreate, 0 Escrows, d AMMDeposit, w AMMWithdraw, x AccountDelete, a Smart Account, m any Transaction); Enter/`e` edit; `s`/Ctrl-S send; Esc back",
+        "t (wallet)",
+        "Tx composer (1-0, d/w AMM, x Delete, a Smart, m any tx)",
     ),
     (
-        "g",
-        "Generate a new key pair (Account tab wallet; seed shown once)",
+        "Enter / e / s / Esc",
+        "Wallet modal: Enter/e edit, s/Ctrl-S send, Esc back",
     ),
+    ("g", "Generate new key pair (Account tab; seed shown once)"),
     ("x", "Burn the selected NFT (Assets tab)"),
     ("Ctrl-n", "Cycle network (mainnet → testnet → devnet → …)"),
     ("Enter", "Transaction detail (all table panels)"),
-    (
-        "f",
-        "Filter rows by tx type / hash (Tx History + Wallet Recent txs)",
-    ),
+    ("f", "Filter by tx type / hash (Tx History + Wallet Recent)"),
     ("m", "Load more transactions (Tx History pagination)"),
     ("?", "Toggle this help"),
 ];
@@ -47,7 +45,7 @@ impl Component for HelpOverlay {
     }
 
     fn draw(&mut self, frame: &mut Frame, area: Rect) -> color_eyre::Result<()> {
-        let popup_w = 58u16.min(area.width.saturating_sub(4));
+        let popup_w = 86u16.min(area.width.saturating_sub(4));
         let popup_h = (BINDINGS.len() as u16 + 4).min(area.height.saturating_sub(2));
         let popup_x = area.x + (area.width.saturating_sub(popup_w)) / 2;
         let popup_y = area.y + (area.height.saturating_sub(popup_h)) / 2;
@@ -68,7 +66,7 @@ impl Component for HelpOverlay {
 
         let header = Paragraph::new(Line::from(vec![
             Span::styled("Key", theme::header_row_style()),
-            Span::raw("                          "),
+            Span::raw("                      "),
             Span::styled("Action", theme::header_row_style()),
         ]));
         frame.render_widget(header, header_area);
@@ -79,7 +77,7 @@ impl Component for HelpOverlay {
                 Span::raw(*v),
             ])
         });
-        let table = Table::new(rows, [Constraint::Length(28), Constraint::Min(0)]);
+        let table = Table::new(rows, [Constraint::Length(24), Constraint::Min(0)]);
         frame.render_widget(table, table_area);
 
         let footer = Paragraph::new("press ? or Esc to close")
@@ -88,5 +86,21 @@ impl Component for HelpOverlay {
         frame.render_widget(footer, footer_area);
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn help_overlay_renders_all_bindings_without_truncation_on_90_cols() {
+        let mut overlay = HelpOverlay;
+        let out =
+            crate::test_support::render_to_string(90, 24, |f| overlay.draw(f, f.area()).unwrap());
+        for (key, desc) in BINDINGS {
+            assert!(out.contains(key), "missing key `{key}` in:\n{out}");
+            assert!(out.contains(desc), "missing action `{desc}` in:\n{out}");
+        }
     }
 }

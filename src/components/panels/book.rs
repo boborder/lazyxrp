@@ -113,42 +113,30 @@ impl Component for BookPanel {
             self.is_focused,
         );
 
-        // ── BarChart::grouped — quality distribution ──
+        // ── BarChart — quality distribution ──
         if chart_height > 0 {
-            let gets_bars: Vec<Bar<'_>> = self
+            let quality_bars: Vec<Bar<'_>> = self
                 .offers
                 .iter()
                 .take(8)
                 .enumerate()
                 .map(|(i, o)| {
-                    let quality_value = o.quality.parse::<f64>().unwrap_or(0.0);
+                    let q = o.quality.parse::<f64>().unwrap_or(0.0);
+                    let value = if q.is_finite() && q > 0.0 {
+                        (q * 1_000.0).min(u64::MAX as f64) as u64
+                    } else {
+                        0
+                    };
                     Bar::default()
-                        .value((quality_value * 1_000.0) as u64)
+                        .value(value)
                         .label(Line::from(format!("#{}", i + 1)))
                 })
                 .collect();
-            let pays_bars: Vec<Bar<'_>> = self
-                .offers
-                .iter()
-                .take(8)
-                .enumerate()
-                .map(|(i, o)| {
-                    let quality_value = o.quality.parse::<f64>().unwrap_or(0.0);
-                    Bar::default()
-                        .value((quality_value * 800.0) as u64)
-                        .label(Line::from(format!("#{}", i + 1)))
-                })
-                .collect();
-            let chart = BarChart::grouped([
-                BarGroup::default()
-                    .label(Line::from("Gets×1k"))
-                    .bars(&gets_bars),
-                BarGroup::default()
-                    .label(Line::from("Pays×0.8k"))
-                    .bars(&pays_bars),
-            ])
+            let chart = BarChart::grouped([BarGroup::default()
+                .label(Line::from("Quality×1k"))
+                .bars(&quality_bars)])
             .bar_width(3)
-            .bar_gap(0)
+            .bar_gap(1)
             .bar_style(theme::accent_style())
             .value_style(theme::dim_style());
             frame.render_widget(chart, chart_area);
@@ -190,5 +178,29 @@ mod tests {
         assert!(out.contains("Book Offers"));
         assert!(out.contains("500000"));
         assert!(out.contains("2 USD"));
+    }
+
+    #[test]
+    fn book_panel_quality_chart_uses_single_series_and_clamps_invalid_values() {
+        let mut panel = BookPanel::default();
+        let offer = |quality: &str| OfferRow {
+            quality: quality.into(),
+            price: "1.000000".into(),
+            taker_gets: "1.000000".into(),
+            taker_pays: "1 USD".into(),
+            raw_json: ArcValue::default(),
+        };
+        panel
+            .update(&Action::XrplBookOffers(vec![
+                offer("0.5"),
+                offer("-1.0"),
+                offer("NaN"),
+                offer("inf"),
+            ]))
+            .unwrap();
+        let out = rendered(&mut panel);
+        assert!(out.contains("Quality×1k"), "{out}");
+        assert!(!out.contains("Gets×1k"), "{out}");
+        assert!(!out.contains("Pays×0.8k"), "{out}");
     }
 }
