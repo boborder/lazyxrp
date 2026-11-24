@@ -128,9 +128,20 @@ pub fn fdc_config(
     Ok(cfg)
 }
 
+/// ASCII name right-padded with zeros to 32 bytes (FDC `bytes32` type / source ids).
+fn bytes32_name_bytes(name: &str) -> color_eyre::Result<[u8; 32]> {
+    let bytes = name.as_bytes();
+    if bytes.len() > 32 {
+        color_eyre::eyre::bail!("FDC name `{name}` exceeds 32 bytes");
+    }
+    let mut out = [0_u8; 32];
+    out[..bytes.len()].copy_from_slice(bytes);
+    Ok(out)
+}
+
 /// ASCII name right-padded with zeros to 32 bytes, `0x`-prefixed (FDC `bytes32` type / source ids).
-fn bytes32_name(name: &str) -> String {
-    format!("0x{:0<64}", hex::encode(name))
+fn bytes32_name(name: &str) -> color_eyre::Result<String> {
+    Ok(format!("0x{}", hex::encode(bytes32_name_bytes(name)?)))
 }
 
 /// The 160-byte `abiEncodedRequest` the verifier must return for our request:
@@ -142,16 +153,13 @@ pub fn check_encoded_request(
     tx_id: &[u8; 32],
     owner: Address,
 ) -> color_eyre::Result<()> {
-    let name = |s: &str| {
-        let mut out = [0_u8; 32];
-        out[..s.len()].copy_from_slice(s.as_bytes());
-        out
-    };
+    let expected_type = bytes32_name_bytes("XRPPayment")?;
+    let expected_source = bytes32_name_bytes(source_id)?;
     let mut padded_owner = [0_u8; 32];
     padded_owner[12..].copy_from_slice(owner.as_slice());
     if encoded.len() != 160
-        || encoded[..32] != name("XRPPayment")
-        || encoded[32..64] != name(source_id)
+        || encoded[..32] != expected_type
+        || encoded[32..64] != expected_source
         || encoded[96..128] != *tx_id
         || encoded[128..160] != padded_owner
     {
@@ -193,15 +201,12 @@ fn http_client() -> color_eyre::Result<reqwest::Client> {
 /// Verifier `prepareRequest` for the XRPL payment; returns the validated `abiEncodedRequest`.
 async fn prepare_request(
     cfg: &FdcConfig,
-    tx_hash: &str,
+    tx_id: &[u8; 32],
     owner: Address,
 ) -> color_eyre::Result<Vec<u8>> {
-    let tx_id: [u8; 32] = hex::decode(tx_hash.trim_start_matches("0x"))?
-        .try_into()
-        .map_err(|_| color_eyre::eyre::eyre!("XRPL transaction hash must be 32 bytes"))?;
     let body = json!({
-        "attestationType": bytes32_name("XRPPayment"),
-        "sourceId": bytes32_name(cfg.source_id),
+        "attestationType": bytes32_name("XRPPayment")?,
+        "sourceId": bytes32_name(cfg.source_id)?,
         "requestBody": {
             "transactionId": format!("0x{}", hex::encode(tx_id)),
             // The verifier lower-cases it; the contract compares the address, not the text.
@@ -230,7 +235,7 @@ async fn prepare_request(
             .ok_or_else(|| color_eyre::eyre::eyre!("verifier answer has no abiEncodedRequest"))?
             .trim_start_matches("0x"),
     )?;
-    check_encoded_request(&encoded, cfg.source_id, &tx_id, owner)?;
+    check_encoded_request(&encoded, cfg.source_id, tx_id, owner)?;
     Ok(encoded)
 }
 
@@ -238,12 +243,19 @@ async fn prepare_request(
 /// binding check: a syntactically valid proof for another payment, owner, or round is unusable.
 fn check_da_proof_response(
     text: &str,
+    expected_source_id: &str,
     expected_transaction_id: &[u8; 32],
     expected_owner: Address,
     expected_round: u64,
 ) -> color_eyre::Result<()> {
     let proof = flare::parse_fdc_payment_proof_json(text)?;
     let response = proof.data;
+    if response.attestationType.as_slice() != bytes32_name_bytes("XRPPayment")? {
+        color_eyre::eyre::bail!("DA proof response attestationType does not match the request");
+    }
+    if response.sourceId.as_slice() != bytes32_name_bytes(expected_source_id)? {
+        color_eyre::eyre::bail!("DA proof response sourceId does not match the request");
+    }
     if response.requestBody.transactionId.as_slice() != expected_transaction_id {
         color_eyre::eyre::bail!("DA proof response transactionId does not match the request");
     }
@@ -258,13 +270,14 @@ fn check_da_proof_response(
 
 /// DA layer proof for `(round, request)`: `{response, proof}` JSON text (decoded leaves).
 async fn fetch_da_proof(
+    client: &reqwest::Client,
     cfg: &FdcConfig,
     round: u64,
     request: &[u8],
     expected_transaction_id: &[u8; 32],
     expected_owner: Address,
 ) -> color_eyre::Result<String> {
-    let resp = http_client()?
+    let resp = client
         .post(format!("{}/api/v1/fdc/proof-by-request-round", cfg.da_base))
         .json(&json!({
             "votingRoundId": round,
@@ -274,8 +287,14 @@ async fn fetch_da_proof(
         .await?;
     let text = String::from_utf8(read_limited(resp, "FDC DA layer").await?)?;
     // Shape and Merkle-proof checks now (same parser as the executor), plus binding to the exact
-    // transaction, owner, and round, so a valid-looking substitute cannot reach an on-chain mint.
-    check_da_proof_response(&text, expected_transaction_id, expected_owner, round)?;
+    // type, source, transaction, owner, and round, so a substitute cannot reach an on-chain mint.
+    check_da_proof_response(
+        &text,
+        cfg.source_id,
+        expected_transaction_id,
+        expected_owner,
+        round,
+    )?;
     Ok(text)
 }
 
@@ -308,10 +327,8 @@ pub async fn prove_xrp_payment(
     gate.check(&provider).await?;
 
     progress("asking the verifier to prepare the request…");
-    let tx_id: [u8; 32] = hex::decode(xrpl_tx_hash.trim_start_matches("0x"))?
-        .try_into()
-        .map_err(|_| color_eyre::eyre::eyre!("XRPL transaction hash must be 32 bytes"))?;
-    let request = prepare_request(cfg, xrpl_tx_hash, owner).await?;
+    let tx_id = crate::flare_cmd::parse_tx_id(xrpl_tx_hash)?;
+    let request = prepare_request(cfg, &tx_id, owner).await?;
 
     let (hub, fees, relay, systems) = tokio::try_join!(
         flare::resolve_registry_contract(provider.clone(), rpc_url, "FdcHub"),
@@ -349,16 +366,20 @@ pub async fn prove_xrp_payment(
                 .await
                 .map_err(|e| color_eyre::eyre::eyre!("requestAttestation failed: {e}"))?;
         let tx_hash = *pending.tx_hash();
-        progress(&format!("attestation transaction sent: {tx_hash:#x}"));
         // Past this point the fee may be spent: every error names the hash and how to resume.
         let after = |what: String| {
             color_eyre::eyre::eyre!(
                 "{what} (attestation tx {tx_hash:#x}; resume with --round <round>, round = (attestation block timestamp - {first}) / {epoch})"
             )
         };
-        let receipt = pending
-            .get_receipt()
+        let receipt = tokio::time::timeout(flare::RECEIPT_WAIT_TIMEOUT, pending.get_receipt())
             .await
+            .map_err(|_| {
+                after(format!(
+                    "requestAttestation receipt was not confirmed within {} s",
+                    flare::RECEIPT_WAIT_TIMEOUT.as_secs()
+                ))
+            })?
             .map_err(|e| after(format!("requestAttestation receipt failed: {e}")))?;
         if !receipt.status() {
             color_eyre::eyre::bail!("requestAttestation reverted: {tx_hash:#x}");
@@ -418,13 +439,17 @@ pub async fn prove_xrp_payment(
 
     progress("fetching the proof from the DA layer…");
     // The DA layer can lag a few seconds behind the on-chain Merkle root.
+    const DA_ATTEMPTS: usize = 12;
+    let client = http_client()?;
     let mut last = None;
-    for _ in 0..12 {
-        match fetch_da_proof(cfg, round, &request, &tx_id, owner).await {
+    for attempt in 0..DA_ATTEMPTS {
+        match fetch_da_proof(&client, cfg, round, &request, &tx_id, owner).await {
             Ok(proof) => return Ok(proof),
             Err(e) => last = Some(e),
         }
-        tokio::time::sleep(POLL_EVERY).await;
+        if attempt + 1 < DA_ATTEMPTS {
+            tokio::time::sleep(POLL_EVERY).await;
+        }
     }
     Err(after(last.map_or_else(
         || "DA layer returned no proof".into(),
@@ -443,8 +468,8 @@ mod tests {
     fn da_proof_json(tx_id: &[u8; 32], owner: Address, round: u64) -> Value {
         json!({
             "response": {
-                "attestationType": bytes32_name("XRPPayment"),
-                "sourceId": bytes32_name("XRP"),
+                "attestationType": bytes32_name("XRPPayment").unwrap(),
+                "sourceId": bytes32_name("XRP").unwrap(),
                 "votingRound": round,
                 "lowestUsedTimestamp": 1,
                 "requestBody": {
@@ -480,25 +505,35 @@ mod tests {
         let round = 1234;
         let good = da_proof_json(&tx_id, owner, round);
         let text = good.to_string();
-        assert!(check_da_proof_response(&text, &tx_id, owner, round).is_ok());
+        assert!(check_da_proof_response(&text, "XRP", &tx_id, owner, round).is_ok());
+
+        let mut wrong_type = good.clone();
+        wrong_type["response"]["attestationType"] = json!(bytes32_name("Payment").unwrap());
+        let err = check_da_proof_response(&wrong_type.to_string(), "XRP", &tx_id, owner, round)
+            .expect_err("another attestationType must be rejected");
+        assert!(err.to_string().contains("attestationType"), "{err}");
+
+        let err = check_da_proof_response(&text, "testXRP", &tx_id, owner, round)
+            .expect_err("another sourceId must be rejected");
+        assert!(err.to_string().contains("sourceId"), "{err}");
 
         let mut wrong_tx = good.clone();
         wrong_tx["response"]["requestBody"]["transactionId"] =
             json!(format!("0x{}", hex::encode([0xcd; 32])));
-        let err = check_da_proof_response(&wrong_tx.to_string(), &tx_id, owner, round)
+        let err = check_da_proof_response(&wrong_tx.to_string(), "XRP", &tx_id, owner, round)
             .expect_err("another transaction's proof must be rejected");
         assert!(err.to_string().contains("transactionId"), "{err}");
 
         let mut wrong_owner = good.clone();
         wrong_owner["response"]["requestBody"]["proofOwner"] =
             json!(format!("{:#x}", Address::repeat_byte(0x22)));
-        let err = check_da_proof_response(&wrong_owner.to_string(), &tx_id, owner, round)
+        let err = check_da_proof_response(&wrong_owner.to_string(), "XRP", &tx_id, owner, round)
             .expect_err("another owner's proof must be rejected");
         assert!(err.to_string().contains("proofOwner"), "{err}");
 
         let mut wrong_round = good.clone();
         wrong_round["response"]["votingRound"] = json!(round + 1);
-        let err = check_da_proof_response(&wrong_round.to_string(), &tx_id, owner, round)
+        let err = check_da_proof_response(&wrong_round.to_string(), "XRP", &tx_id, owner, round)
             .expect_err("another round's proof must be rejected");
         assert!(err.to_string().contains("votingRound"), "{err}");
 
@@ -509,7 +544,7 @@ mod tests {
                 .unwrap()
                 .remove(key);
             assert!(
-                check_da_proof_response(&missing.to_string(), &tx_id, owner, round).is_err(),
+                check_da_proof_response(&missing.to_string(), "XRP", &tx_id, owner, round).is_err(),
                 "missing {key} must be rejected"
             );
         }
@@ -518,7 +553,10 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("votingRound");
-        assert!(check_da_proof_response(&missing_round.to_string(), &tx_id, owner, round).is_err());
+        assert!(
+            check_da_proof_response(&missing_round.to_string(), "XRP", &tx_id, owner, round)
+                .is_err()
+        );
     }
 
     /// TC-340: the verifier's encoded request must match the asked transaction and proof owner;
@@ -549,9 +587,11 @@ mod tests {
             check_encoded_request(&build("Payment", "XRP", &tx, owner), "XRP", &tx, owner).is_err()
         );
         assert!(check_encoded_request(&good[..159], "XRP", &tx, owner).is_err());
+        assert!(check_encoded_request(&good, &"X".repeat(33), &tx, owner).is_err());
+        assert!(bytes32_name(&"X".repeat(33)).is_err());
         // The padded request name is the documented hex.
         assert_eq!(
-            bytes32_name("XRP"),
+            bytes32_name("XRP").unwrap(),
             "0x5852500000000000000000000000000000000000000000000000000000000000"
         );
     }
@@ -587,7 +627,8 @@ mod tests {
         assert!(finalized, "round {} should be finalized", round - 20);
 
         let cfg = fdc_config(FlareNetwork::Flare, |v| std::env::var(v).ok())?;
-        let request = prepare_request(&cfg, &tx, Address::repeat_byte(0x11)).await?;
+        let tx_id = crate::flare_cmd::parse_tx_id(&tx)?;
+        let request = prepare_request(&cfg, &tx_id, Address::repeat_byte(0x11)).await?;
         let fee = IFdcRequestFeeConfigurations::new(fees, provider)
             .getRequestFee(Bytes::from(request))
             .call()

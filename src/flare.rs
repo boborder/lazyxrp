@@ -82,7 +82,7 @@ sol! {
         function getContractAddressByName(string memory _name) external view returns (address);
     }
 
-    /// ERC-721 tag manager behind `IAssetManager.getMintingTagManager()` (reads only).
+    /// ERC-721 tag manager behind `IAssetManager.getMintingTagManager()`.
     #[sol(rpc)]
     interface IMintingTagManager {
         function reservationFee() external view returns (uint256);
@@ -267,31 +267,26 @@ fn format_token_balance(value: U256, decimals: u8) -> String {
 /// Stable UBA → XRP display (6 decimals like drops; trailing zeros trimmed).
 #[must_use]
 pub fn uba_to_xrp_display(uba: u128) -> String {
-    let whole = uba / 1_000_000;
-    let frac = uba % 1_000_000;
-    if frac == 0 {
-        format!("{whole}")
-    } else {
-        let s = format!("{whole}.{frac:06}");
-        s.trim_end_matches('0').to_string()
-    }
+    format_token_units(uba, 6)
 }
 
 /// Exact base units → decimal string (`decimals` places, trailing zeros trimmed; no floats).
 #[must_use]
 pub fn format_token_units(units: u128, decimals: u8) -> String {
-    if decimals == 0 {
+    if decimals == 0 || units == 0 {
         return units.to_string();
     }
-    let Some(scale) = 10_u128.checked_pow(u32::from(decimals)) else {
-        return units.to_string();
-    };
-    let (whole, frac) = (units / scale, units % scale);
-    if frac == 0 {
-        return whole.to_string();
+    if let Some(scale) = 10_u128.checked_pow(u32::from(decimals)) {
+        let (whole, frac) = (units / scale, units % scale);
+        if frac == 0 {
+            return whole.to_string();
+        }
+        let frac = format!("{frac:0width$}", width = usize::from(decimals));
+        return format!("{whole}.{}", frac.trim_end_matches('0'));
     }
-    let frac = format!("{frac:0width$}", width = usize::from(decimals));
-    format!("{whole}.{}", frac.trim_end_matches('0'))
+    let digits = units.to_string();
+    let zeros = usize::from(decimals) - digits.len();
+    format!("0.{}{}", "0".repeat(zeros), digits.trim_end_matches('0'))
 }
 
 /// BIPS → percent string (`10` → `"0.10%"`, `100` → `"1.00%"`).
@@ -390,6 +385,9 @@ pub async fn fetch_flare_wallet_balance(
         tokio::try_join!(async { token.balanceOf(wallet).call().await }, async {
             token.decimals().call().await
         },)?;
+    if decimals > crate::signing::MAX_TOKEN_DECIMALS {
+        color_eyre::eyre::bail!("Flare RPC returned out-of-range FXRP decimals {decimals}");
+    }
 
     Ok(FlareWalletSummary {
         address: format!("{wallet:#x}"),
@@ -587,11 +585,12 @@ pub async fn fetch_fxrp_report(
 
     // Core Vault holdings back the FXRP that has no redemption ticket (direct mints create none;
     // agent transfers to the Core Vault consume their tickets), so queue + Core Vault ≈ supply.
+    const AGENT_VAULT_LIST_MAX: u64 = 100;
     let (core_vault, agents, cooldown, next_tag) = tokio::try_join!(
         async { Ok::<_, color_eyre::Report>(am.coreVaultAvailableAmount().call().await?) },
         async {
             Ok(am
-                .getAllAgents(U256::ZERO, U256::from(REDEMPTION_QUEUE_MAX_PAGES))
+                .getAllAgents(U256::ZERO, U256::from(AGENT_VAULT_LIST_MAX))
                 .call()
                 .await?)
         },
@@ -968,7 +967,7 @@ pub(crate) async fn send_capped<P: Provider, D: CallDecoder>(
     Ok(pending)
 }
 
-const RECEIPT_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+pub(crate) const RECEIPT_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Wait for a receipt for at most two minutes. The transaction may still confirm later; callers
 /// receive its hash in both the preceding submission message and every wait error.
@@ -1141,7 +1140,10 @@ pub async fn execute_direct_minting(
     gate: EvmGate,
     proof_json: &str,
 ) -> color_eyre::Result<(String, DirectMintOutcome)> {
-    execute_direct_minting_with(rpc_url, private_key_hex, gate, proof_json, None).await
+    execute_direct_minting_with(rpc_url, private_key_hex, gate, proof_json, None, |m| {
+        tracing::info!("{m}")
+    })
+    .await
 }
 
 /// Flare EVM private key (`0x` optional) → signer, without copying the key text.
@@ -1163,6 +1165,7 @@ pub async fn execute_direct_minting_with(
     gate: EvmGate,
     proof_json: &str,
     data: Option<Bytes>,
+    say: impl Fn(&str),
 ) -> color_eyre::Result<(String, DirectMintOutcome)> {
     let wallet = EthereumWallet::from(parse_evm_key(private_key_hex)?);
     let provider = ProviderBuilder::new()
@@ -1176,9 +1179,8 @@ pub async fn execute_direct_minting_with(
     let am = IAssetManager::new(asset_manager_addr, &provider);
 
     let pending = match data {
-        None => send_capped(am.executeDirectMinting(proof), |m| eprintln!("{m}")).await,
-        Some(d) => send_capped(am.executeDirectMintingWithData(proof, d), |m| eprintln!("{m}"))
-            .await,
+        None => send_capped(am.executeDirectMinting(proof), say).await,
+        Some(d) => send_capped(am.executeDirectMintingWithData(proof, d), say).await,
     }
     .map_err(|e| {
         let hint = if e.to_string().contains("0x18dce79f") {
@@ -1914,6 +1916,8 @@ mod tests {
         let fxrp = address!("00000000000000000000000000000000000000f1");
         let personal = address!("00000000000000000000000000000000000000e1");
         let vault = address!("00000000000000000000000000000000000000d1");
+        let zero_vault = address!("00000000000000000000000000000000000000d2");
+        let revert_vault = address!("00000000000000000000000000000000000000d3");
         let respond = move |req: &serde_json::Value| {
             let result = match req["method"].as_str().unwrap_or_default() {
                 "eth_getCode" => json!(code),
@@ -1937,6 +1941,15 @@ mod tests {
                         )
                     } else if to == asset_manager {
                         IAssetManager::fAssetCall::abi_encode_returns(&fxrp)
+                    } else if to == revert_vault {
+                        return json!({
+                            "jsonrpc": "2.0",
+                            "id": req["id"].clone(),
+                            "error": {"code": 3, "message": "execution reverted"},
+                        });
+                    } else if to == zero_vault {
+                        assert_eq!(input[..4], IERC20::balanceOfCall::SELECTOR);
+                        IERC20::balanceOfCall::abi_encode_returns(&U256::ZERO)
                     } else if to == vault {
                         if input[..4] == IERC20::balanceOfCall::SELECTOR {
                             IERC20::balanceOfCall::abi_encode_returns(&U256::from(7_000_000))
@@ -1980,9 +1993,9 @@ mod tests {
                             IMasterAccountController::getVaultsCall::SELECTOR => {
                                 IMasterAccountController::getVaultsCall::abi_encode_returns(
                                     &IMasterAccountController::getVaultsReturn {
-                                        vaultIds: vec![U256::from(1)],
-                                        vaultAddresses: vec![vault],
-                                        vaultTypes: vec![1],
+                                        vaultIds: vec![U256::from(1), U256::from(2), U256::from(3)],
+                                        vaultAddresses: vec![vault, zero_vault, revert_vault],
+                                        vaultTypes: vec![1, 1, 2],
                                     },
                                 )
                             }
@@ -2001,9 +2014,9 @@ mod tests {
             .expect("bind");
         let url = format!("http://{}", listener.local_addr().expect("addr"));
         // 2 registry + getPersonalAccount + fAsset + nonce/wallets/2 fees/balance/decimals/code
-        // + getVaults + vault shares / assets.
+        // + getVaults + active vault (shares+assets) + zero-shares vault + reverting vault.
         let server = tokio::spawn(crate::test_support::rpc_mock::serve_raw(
-            listener, 14, respond,
+            listener, 16, respond,
         ));
         let info = fetch_smart_account_info(&url, "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh").await;
         let requests = if info.is_ok() {
@@ -2047,7 +2060,6 @@ mod tests {
             }
         );
         let requests = requests.expect("serve");
-        assert_eq!(requests.len(), 14);
         assert!(requests.iter().any(|r| r["method"] == "eth_getCode"));
 
         // Undeployed account: empty code.
@@ -2082,10 +2094,8 @@ mod tests {
         assert!(err.contains("XRPL owner"), "{err}");
     }
 
-    /// Token, UBA and bips formatters are exact for any decimals and never panic on oversized
-    /// values.
-    ///
-    /// An oversized uint256 from the RPC must not panic the display formatters.
+    /// `format_token_units`, UBA, and bips formatters are exact for any decimals, and display
+    /// formatters saturate oversized `U256` RPC values without panicking.
     #[test]
     fn flare_amount_formatters() {
         // oversized uint256 does not panic formatters
@@ -2108,6 +2118,16 @@ mod tests {
         assert_eq!(format_token_units(1_234, 0), "1234");
         assert_eq!(format_token_units(3_000_000, 6), "3");
         assert_eq!(format_token_units(u128::MAX, 18).len(), 40);
+        assert_eq!(format_token_units(0, 40), "0");
+        assert_eq!(format_token_units(1, 39), format!("0.{}1", "0".repeat(38)));
+        assert_eq!(
+            format_token_units(1_230, 40),
+            format!("0.{}123", "0".repeat(36))
+        );
+        assert_eq!(
+            format_token_units(u128::MAX, 39),
+            format!("0.{}", u128::MAX)
+        );
 
         // uba to xrp display table
         assert_eq!(uba_to_xrp_display(0), "0");
@@ -2192,43 +2212,129 @@ mod tests {
         assert!(parse_fdc_payment_proof_json(&old_shape.to_string()).is_err());
     }
 
-    /// TC-124: resolved registry addresses are cached per `(RPC URL, contract name)` — a hit never
-    /// touches the network, and another URL or another contract name is a miss (provider is
-    /// unreachable). Names outside the three hot ones (e.g. `FdcHub`) cache too.
+    /// TC-124: resolved registry addresses are cached per `(RPC URL, contract name)` — a second
+    /// lookup hits the cache without touching the network, while another contract name or another
+    /// RPC URL misses and queries its own endpoint. Names outside the hot ones (`FdcHub`) cache too.
     #[tokio::test]
     async fn registry_cache_is_keyed_by_rpc_url_and_contract() {
-        let provider = ProviderBuilder::new().connect_http("http://127.0.0.1:1".parse().unwrap());
-        let (url_a, url_b) = ("test://registry-cache-a", "test://registry-cache-b");
-        let addr = address!("00000000000000000000000000000000000000aa");
-        for name in [FTSO_V2_REGISTRY_NAME, "FdcHub"] {
-            flare_registry_cache()
-                .lock()
-                .unwrap()
-                .insert((url_a.to_string(), name.to_string()), addr);
-            let hit = resolve_registry_contract(provider.clone(), url_a, name).await;
-            assert_eq!(hit.expect("cache hit"), addr, "{name}");
-        }
-        for (url, name) in [
-            (url_a, ASSET_MANAGER_FXRP_NAME),
-            (url_b, FTSO_V2_REGISTRY_NAME),
-        ] {
-            assert!(
-                resolve_registry_contract(provider.clone(), url, name)
-                    .await
-                    .is_err(),
-                "{url} {name} must miss the cache"
-            );
-        }
+        use alloy::sol_types::SolCall;
+        use serde_json::json;
+
+        let addr_a_ftso = address!("00000000000000000000000000000000000000aa");
+        let addr_a_fdc = address!("00000000000000000000000000000000000000ab");
+        let addr_b_ftso = address!("00000000000000000000000000000000000000bb");
+
+        let mock_registry = |mapping: Vec<(&'static str, Address)>| {
+            move |req: &serde_json::Value| {
+                assert_eq!(req["method"], "eth_call");
+                let call = &req["params"][0];
+                let input = call["input"].as_str().or(call["data"].as_str()).unwrap();
+                let input = hex::decode(input.trim_start_matches("0x")).unwrap();
+                let name = FlareContractRegistry::getContractAddressByNameCall::abi_decode(&input)
+                    .unwrap()
+                    ._name;
+                let addr = mapping
+                    .iter()
+                    .find_map(|(k, v)| (*k == name).then_some(*v))
+                    .unwrap_or_else(|| panic!("unexpected registry name {name}"));
+                let out =
+                    FlareContractRegistry::getContractAddressByNameCall::abi_encode_returns(&addr);
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": req["id"].clone(),
+                    "result": format!("0x{}", hex::encode(out)),
+                })
+            }
+        };
+
+        let listener_a = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind a");
+        let url_a = format!("http://{}", listener_a.local_addr().expect("addr a"));
+        let server_a = tokio::spawn(crate::test_support::rpc_mock::serve_raw(
+            listener_a,
+            2,
+            mock_registry(vec![
+                (FTSO_V2_REGISTRY_NAME, addr_a_ftso),
+                ("FdcHub", addr_a_fdc),
+            ]),
+        ));
+        let provider_a = ProviderBuilder::new().connect_http(url_a.parse().unwrap());
+
+        // First call per name hits server_a (2 requests total).
+        assert_eq!(
+            resolve_registry_contract(provider_a.clone(), &url_a, FTSO_V2_REGISTRY_NAME)
+                .await
+                .expect("first ftso"),
+            addr_a_ftso
+        );
+        assert_eq!(
+            resolve_registry_contract(provider_a.clone(), &url_a, "FdcHub")
+                .await
+                .expect("first fdchub"),
+            addr_a_fdc
+        );
+        // Server A is now stopped after serving exactly those 2 requests.
+        server_a
+            .await
+            .expect("join a")
+            .expect("exactly 2 requests on a");
+
+        // Second calls hit the cache without any network call.
+        assert_eq!(
+            resolve_registry_contract(provider_a.clone(), &url_a, FTSO_V2_REGISTRY_NAME)
+                .await
+                .expect("cached ftso"),
+            addr_a_ftso
+        );
+        assert_eq!(
+            resolve_registry_contract(provider_a.clone(), &url_a, "FdcHub")
+                .await
+                .expect("cached fdchub"),
+            addr_a_fdc
+        );
+        // An uncached contract name on url_a misses and fails against the stopped server.
+        assert!(
+            resolve_registry_contract(provider_a, &url_a, ASSET_MANAGER_FXRP_NAME)
+                .await
+                .is_err(),
+            "uncached contract must miss the cache"
+        );
+
+        // A different RPC URL misses the url_a cache and resolves its own address, then caches.
+        let listener_b = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind b");
+        let url_b = format!("http://{}", listener_b.local_addr().expect("addr b"));
+        let server_b = tokio::spawn(crate::test_support::rpc_mock::serve_raw(
+            listener_b,
+            1,
+            mock_registry(vec![(FTSO_V2_REGISTRY_NAME, addr_b_ftso)]),
+        ));
+        let provider_b = ProviderBuilder::new().connect_http(url_b.parse().unwrap());
+        assert_eq!(
+            resolve_registry_contract(provider_b.clone(), &url_b, FTSO_V2_REGISTRY_NAME)
+                .await
+                .expect("first b ftso"),
+            addr_b_ftso
+        );
+        server_b
+            .await
+            .expect("join b")
+            .expect("exactly 1 request on b");
+        assert_eq!(
+            resolve_registry_contract(provider_b, &url_b, FTSO_V2_REGISTRY_NAME)
+                .await
+                .expect("cached b ftso"),
+            addr_b_ftso
+        );
     }
 
     /// The write gate checks the reported chain id; the transaction fee is capped.
     ///
-    /// TC-346: write chain gate on reported chain id
-    /// TC-360: chain ids are 14 / 19 / 114; a write needs the reported id to equal the configured
-    /// network's, and Flare mainnet (by reported id) needs `--yes`.
-    ///
-    /// TC-346: send_capped fee cap
-    /// TC-361: the gas cost cap is `gas × max fee`, saturating.
+    /// TC-346: write chain gate on reported chain id. Chain ids are 14 / 19 / 114; a write needs
+    /// the reported id to equal the configured network's, and Flare mainnet (by reported id)
+    /// needs `--yes`. send_capped fee cap: the gas cost cap is `gas × max fee`, saturating.
     #[test]
     fn write_gate_chain_id_and_fee_cap() {
         // write gate checks reported chain id
@@ -2258,7 +2364,7 @@ mod tests {
         assert!(check_tx_fee(u64::MAX, u128::MAX).is_err());
     }
 
-    /// TC-360: `executeDirectMinting` asks `eth_chainId` first and stops on a mismatch.
+    /// TC-346: `executeDirectMinting` asks `eth_chainId` first and stops on a mismatch.
     #[tokio::test]
     async fn execute_direct_minting_refuses_wrong_chain_before_anything_else() {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))

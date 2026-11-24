@@ -1,4 +1,4 @@
-//! XRPL CLI signing helpers and payment helpers.
+//! XRPL transaction validation, signing, memo encoding, and local keygen helpers.
 
 use std::io::{self, Write};
 
@@ -48,10 +48,10 @@ impl SigningCredential {
     }
 
     pub fn from_bip39_mnemonic(mnemonic: impl Into<String>) -> color_eyre::Result<Self> {
-        let mnemonic = mnemonic.into();
-        kobe_core::Wallet::from_mnemonic(&mnemonic, None)
+        let mnemonic = SecretString::from(mnemonic.into());
+        kobe_core::Wallet::from_mnemonic(mnemonic.expose_secret(), None)
             .map_err(|e| color_eyre::eyre::eyre!("invalid BIP39 mnemonic: {e}"))?;
-        Ok(Self::Bip39Mnemonic(SecretString::from(mnemonic)))
+        Ok(Self::Bip39Mnemonic(mnemonic))
     }
 
     pub fn wallet(&self) -> color_eyre::Result<xrpl::wallet::Wallet> {
@@ -117,7 +117,8 @@ pub fn generate_wallet_keys_local(key_type: &str) -> color_eyre::Result<Generate
         Wallet::create(Some(algo)).map_err(|e| color_eyre::eyre::eyre!("keygen: {e:?}"))?;
     let (entropy, _) = decode_seed(&wallet.seed)
         .map_err(|e| color_eyre::eyre::eyre!("keygen: decode seed: {e:?}"))?;
-    let master_seed_hex = hex::encode_upper(entropy);
+    let entropy = secrecy::zeroize::Zeroizing::new(entropy);
+    let master_seed_hex = hex::encode_upper(*entropy);
 
     Ok(GeneratedWalletKeys {
         master_seed: wallet.seed.clone(),
@@ -211,31 +212,32 @@ fn read_confirmation(mut reader: impl std::io::BufRead) -> bool {
 /// Direct Mint memo prefix (`DIRECT_MINTING`) — 8 bytes as lowercase hex.
 pub const DIRECT_MINT_MEMO_PREFIX: &str = "4642505266410018";
 
-/// Normalize a Flare/EVM address to 40 lowercase hex chars (no `0x`). All-lowercase is accepted
-/// as is; any uppercase hex letter means the sender meant an EIP-55 checksum, which must verify.
-pub fn normalize_eth_address_hex(addr: &str) -> color_eyre::Result<String> {
+fn normalize_evm_address_hex(label: &str, addr: &str) -> color_eyre::Result<String> {
     let s = addr.trim();
     let s = s
         .strip_prefix("0x")
         .or_else(|| s.strip_prefix("0X"))
         .unwrap_or(s);
     if s.len() != 40 {
-        color_eyre::eyre::bail!(
-            "Flare recipient must be 20 bytes (40 hex chars), got {}",
-            s.len()
-        );
+        color_eyre::eyre::bail!("{label} must be 20 bytes (40 hex chars), got {}", s.len());
     }
     if !s.chars().all(|c| c.is_ascii_hexdigit()) {
-        color_eyre::eyre::bail!("Flare recipient must be hex");
+        color_eyre::eyre::bail!("{label} must be hex");
     }
     if s.bytes().any(|b| b.is_ascii_uppercase()) {
         alloy::primitives::Address::parse_checksummed(format!("0x{s}"), None).map_err(|_| {
             color_eyre::eyre::eyre!(
-                "Flare recipient has an invalid EIP-55 checksum (typo?); use all-lowercase to skip the check"
+                "{label} has an invalid EIP-55 checksum (typo?); use all-lowercase to skip the check"
             )
         })?;
     }
     Ok(s.to_ascii_lowercase())
+}
+
+/// Normalize a Flare/EVM address to 40 lowercase hex chars (no `0x`). All-lowercase is accepted
+/// as is; any uppercase hex letter means the sender meant an EIP-55 checksum, which must verify.
+pub fn normalize_eth_address_hex(addr: &str) -> color_eyre::Result<String> {
+    normalize_evm_address_hex("Flare recipient", addr)
 }
 
 /// Build 32-byte Direct Mint `MemoData` hex (no `0x`): prefix + 4 zero bytes + recipient.
@@ -267,12 +269,12 @@ pub fn check_smart_account_fee(fee_drops: u64) -> color_eyre::Result<()> {
     Ok(())
 }
 
-/// Smart Account recipient: a 20-byte EVM address that is not the zero address.
-pub fn parse_smart_account_recipient(addr: &str) -> color_eyre::Result<[u8; 20]> {
+/// Parse a non-zero 20-byte EVM address (EIP-55 checksum enforced for mixed case).
+pub fn parse_evm_address(label: &str, addr: &str) -> color_eyre::Result<[u8; 20]> {
     let mut out = [0_u8; 20];
-    hex::decode_to_slice(normalize_eth_address_hex(addr)?, &mut out)?;
+    hex::decode_to_slice(normalize_evm_address_hex(label, addr)?, &mut out)?;
     if out == [0_u8; 20] {
-        color_eyre::eyre::bail!("Flare recipient must not be the zero address");
+        color_eyre::eyre::bail!("{label} must not be the zero address");
     }
     Ok(out)
 }
@@ -309,7 +311,7 @@ pub fn encode_fxrp_transfer_instruction(
         SMART_ACCOUNT_FXRP_TRANSFER,
         wallet_id,
         value_units,
-        parse_smart_account_recipient(recipient)?,
+        parse_evm_address("Flare recipient", recipient)?,
     )
 }
 
@@ -448,11 +450,13 @@ fn payment_amount(
 ) -> color_eyre::Result<xrpl::models::Amount<'static>> {
     use xrpl::models::{Amount, IssuedCurrencyAmount};
 
+    let amount_spec = amount_spec.trim();
     match (iou_currency, iou_issuer) {
         (Some(cur), Some(iss)) => {
-            validate_iou_fields(cur, iss, amount_spec)?;
+            let cur = crate::xrpl::iou_currency_from_input(cur);
+            let iss = validate_iou_fields(&cur, iss, amount_spec)?;
             Ok(Amount::IssuedCurrencyAmount(IssuedCurrencyAmount {
-                currency: cur.to_string().into(),
+                currency: cur.into(),
                 issuer: iss.to_string().into(),
                 value: amount_spec.to_string().into(),
             }))
@@ -484,11 +488,13 @@ pub fn validate_payment_input(
         bail!("amount required");
     }
     match iou {
-        Some((currency, issuer)) => validate_iou_fields(
-            &crate::xrpl::iou_currency_from_input(currency),
-            issuer.trim(),
-            amount,
-        )?,
+        Some((currency, issuer)) => {
+            validate_iou_fields(
+                &crate::xrpl::iou_currency_from_input(currency),
+                issuer.trim(),
+                amount,
+            )?;
+        }
         None => {
             if crate::xrpl::xrp_to_drops(amount).map_err(|e| eyre!("amount: {e}"))? == 0 {
                 bail!("amount must be > 0");
@@ -696,15 +702,16 @@ pub struct AccountSetChanges<'a> {
     pub transfer_rate: Option<u32>,
 }
 
-/// Unsigned AccountSet JSON for `simulate`.
-pub fn build_account_set_tx_json_for_simulate(
+fn account_set_tx<'a>(
     account: &str,
-    sequence: u32,
     changes: &AccountSetChanges<'_>,
-) -> color_eyre::Result<Value> {
+    sequence: u32,
+    fee_lls: Option<(u32, u32)>,
+) -> color_eyre::Result<xrpl::models::transactions::account_set::AccountSet<'a>> {
     use std::borrow::Cow;
     use xrpl::models::transactions::account_set::AccountSet;
     use xrpl::models::transactions::{CommonFields, TransactionType};
+    use xrpl::models::{Model, XRPAmount};
 
     let AccountSetChanges {
         set_flag,
@@ -714,10 +721,17 @@ pub fn build_account_set_tx_json_for_simulate(
         transfer_rate,
     } = *changes;
 
+    let mut common = CommonFields::from_account(account.to_string())
+        .with_transaction_type(TransactionType::AccountSet)
+        .with_sequence(sequence);
+    if let Some((fee, lls)) = fee_lls {
+        common = common
+            .with_fee(XRPAmount::from(fee.to_string()))
+            .with_last_ledger_sequence(lls);
+    }
+
     let tx = AccountSet {
-        common_fields: CommonFields::from_account(account.to_string())
-            .with_transaction_type(TransactionType::AccountSet)
-            .with_sequence(sequence),
+        common_fields: common,
         set_flag,
         clear_flag,
         domain: domain_hex.map(|s| Cow::Owned(s.to_string())),
@@ -726,6 +740,19 @@ pub fn build_account_set_tx_json_for_simulate(
         ..Default::default()
     };
 
+    tx.validate()
+        .map_err(|e| color_eyre::eyre::eyre!("account_set validation: {e}"))?;
+
+    Ok(tx)
+}
+
+/// Unsigned AccountSet JSON for `simulate`.
+pub fn build_account_set_tx_json_for_simulate(
+    account: &str,
+    sequence: u32,
+    changes: &AccountSetChanges<'_>,
+) -> color_eyre::Result<Value> {
+    let tx = account_set_tx(account, changes, sequence, None)?;
     serde_json::to_value(&tx).map_err(|e| color_eyre::eyre::eyre!("account_set tx_json: {e}"))
 }
 
@@ -882,18 +909,22 @@ fn is_valid_iou_currency(currency: &str) -> bool {
     shape_ok && !currency.eq_ignore_ascii_case("XRP")
 }
 
-fn validate_iou_fields(currency: &str, issuer: &str, value: &str) -> color_eyre::Result<()> {
+fn validate_iou_fields<'a>(
+    currency: &str,
+    issuer: &'a str,
+    value: &str,
+) -> color_eyre::Result<&'a str> {
     if !is_valid_iou_currency(currency) {
         color_eyre::eyre::bail!("invalid IOU currency code");
     }
-    require_classic_address_shape("issuer", issuer)?;
+    let issuer = require_classic_address_shape("issuer", issuer)?;
     let value = value
         .parse::<f64>()
         .map_err(|_| color_eyre::eyre::eyre!("IOU value must be numeric"))?;
     if !value.is_finite() || value <= 0.0 {
         color_eyre::eyre::bail!("IOU value must be finite and greater than zero");
     }
-    Ok(())
+    Ok(issuer)
 }
 
 enum OfferAmountSpec<'a> {
@@ -925,10 +956,10 @@ fn parse_offer_amount_spec(spec: &str) -> color_eyre::Result<OfferAmountSpec<'_>
         color_eyre::eyre::bail!("IOU amount needs 3 parts (CUR:issuer:value): {spec}");
     }
     let currency = crate::xrpl::currency_code_for(parts[0]);
-    validate_iou_fields(&currency, parts[1], parts[2])?;
+    let issuer = validate_iou_fields(&currency, parts[1], parts[2])?;
     Ok(OfferAmountSpec::Iou {
         currency,
-        issuer: parts[1],
+        issuer,
         value: parts[2],
     })
 }
@@ -1286,7 +1317,7 @@ pub fn parse_amm_asset(spec: &str) -> color_eyre::Result<(String, Option<String>
     if !is_valid_iou_currency(&currency) {
         color_eyre::eyre::bail!("invalid IOU currency code: {currency}");
     }
-    require_classic_address_shape("issuer", issuer)?;
+    let issuer = require_classic_address_shape("issuer", issuer)?;
     Ok((currency, Some(issuer.to_string())))
 }
 
@@ -1420,6 +1451,18 @@ fn amm_withdraw_tx<'a>(
     use xrpl::models::{IssuedCurrencyAmount, XRPAmount};
 
     validate_amm_withdraw_input(asset, asset2, lp_token_in.map_or("", |(_, _, v)| v))?;
+    let lp_token_in = lp_token_in
+        .map(|(currency, issuer, value)| -> color_eyre::Result<_> {
+            let currency = currency.trim();
+            let value = value.trim();
+            let issuer = validate_iou_fields(currency, issuer, value)?;
+            Ok(IssuedCurrencyAmount {
+                currency: currency.to_string().into(),
+                issuer: issuer.to_string().into(),
+                value: value.to_string().into(),
+            })
+        })
+        .transpose()?;
     let flag = if lp_token_in.is_some() {
         AMMWithdrawFlag::TfLpToken
     } else {
@@ -1441,11 +1484,7 @@ fn amm_withdraw_tx<'a>(
         amount: None,
         amount2: None,
         e_price: None,
-        lp_token_in: lp_token_in.map(|(currency, issuer, value)| IssuedCurrencyAmount {
-            currency: currency.to_string().into(),
-            issuer: issuer.to_string().into(),
-            value: value.trim().to_string().into(),
-        }),
+        lp_token_in,
     })
 }
 
@@ -1552,7 +1591,7 @@ pub fn create_and_sign_trust_set(
     let currency = require_trust_set_currency(currency)?;
 
     let issuer = require_classic_address_shape("issuer", issuer)?;
-    let limit = require_nonempty_field("limit", limit)?;
+    let limit = require_trust_set_limit(limit)?;
 
     let mut tx = TrustSet {
         common_fields: CommonFields::from_account(account.to_string())
@@ -1585,7 +1624,7 @@ pub fn build_trust_set_tx_json_for_simulate(
 
     let currency = require_trust_set_currency(currency)?;
     let issuer = require_classic_address_shape("issuer", issuer)?;
-    let limit = require_nonempty_field("limit", limit)?;
+    let limit = require_trust_set_limit(limit)?;
 
     let tx = TrustSet {
         common_fields: CommonFields::from_account(account.to_string())
@@ -1610,6 +1649,18 @@ fn require_trust_set_currency(currency: &str) -> color_eyre::Result<&str> {
         color_eyre::eyre::bail!("invalid IOU currency code: {currency}");
     }
     Ok(currency)
+}
+
+/// TrustSet limit: non-empty finite number >= 0 (`0` removes a zero-balance trust line).
+fn require_trust_set_limit(limit: &str) -> color_eyre::Result<&str> {
+    let limit = require_nonempty_field("limit", limit)?;
+    if !limit
+        .parse::<f64>()
+        .is_ok_and(|v| v.is_finite() && v >= 0.0)
+    {
+        color_eyre::eyre::bail!("limit must be a finite number >= 0");
+    }
+    Ok(limit)
 }
 
 /// Lowercase ASCII domain → hex string for `AccountSet.domain`.
@@ -1665,36 +1716,12 @@ pub fn create_and_sign_account_set(
     fill: SimulatedFill,
     changes: &AccountSetChanges<'_>,
 ) -> color_eyre::Result<String> {
-    use std::borrow::Cow;
-    use xrpl::models::transactions::account_set::AccountSet;
-    use xrpl::models::transactions::{CommonFields, TransactionType};
-    use xrpl::models::{Model, XRPAmount};
-
-    let AccountSetChanges {
-        set_flag,
-        clear_flag,
-        domain_hex,
-        tick_size,
-        transfer_rate,
-    } = *changes;
-
-    let mut tx = AccountSet {
-        common_fields: CommonFields::from_account(account.to_string())
-            .with_transaction_type(TransactionType::AccountSet)
-            .with_sequence(fill.sequence)
-            .with_fee(XRPAmount::from(fill.fee_drops.to_string()))
-            .with_last_ledger_sequence(fill.last_ledger_sequence),
-        set_flag,
-        clear_flag,
-        domain: domain_hex.map(|s| Cow::Owned(s.to_string())),
-        tick_size,
-        transfer_rate,
-        ..Default::default()
-    };
-
-    tx.validate()
-        .map_err(|e| color_eyre::eyre::eyre!("account_set validation: {e}"))?;
-
+    let mut tx = account_set_tx(
+        account,
+        changes,
+        fill.sequence,
+        Some((fill.fee_drops, fill.last_ledger_sequence)),
+    )?;
     sign_blob!(tx, wallet)
 }
 
@@ -2098,7 +2125,7 @@ mod tests {
             let err = normalize_eth_address_hex(bad).unwrap_err().to_string();
             assert!(err.contains("EIP-55"), "{bad}: {err}");
             assert!(build_direct_mint_memo_data(bad).is_err());
-            assert!(parse_smart_account_recipient(bad).is_err());
+            assert!(parse_evm_address("Flare recipient", bad).is_err());
         }
     }
 
@@ -2330,9 +2357,6 @@ mod tests {
         // can sign payment
         use xrpl::core::binarycodec::decode;
 
-        let credential = SigningCredential::from_bip39_mnemonic(sample_mnemonic())
-            .expect("valid BIP39 mnemonic");
-        let wallet = credential.wallet().expect("XRPL wallet");
         let account = wallet.classic_address.clone();
         let blob = create_and_sign_payment(
             &wallet,
@@ -2621,6 +2645,13 @@ mod tests {
                 some["LPTokenIn"],
                 json!({"currency": LP, "issuer": ISS, "value": "12.5"})
             );
+            for bad_lp in [(LP, ISS, ""), ("BAD CUR", ISS, "1"), (LP, "rBad", "1")] {
+                assert!(
+                    build_amm_withdraw_tx_json_for_simulate(&acct, "XRP", &usd, Some(bad_lp), 5)
+                        .is_err(),
+                    "expected rejection for {bad_lp:?}"
+                );
+            }
             let blob = create_and_sign_amm_withdraw(
                 &wallet,
                 &acct,
@@ -2843,6 +2874,47 @@ mod tests {
             .expect_err(bad);
             assert!(format!("{err}").contains("currency"), "{bad:?}: {err}");
         }
+        assert!(
+            build_trust_set_tx_json_for_simulate(
+                "rSenderxxxxxxxxxxxxxxxxxxxxxxxXX",
+                "USD",
+                issuer,
+                "0",
+                1,
+            )
+            .is_ok()
+        );
+        let wallet = wallet_from_family_seed(&sample_family_seed(), 0).expect("wallet");
+        let fill = SimulatedFill {
+            sequence: 1,
+            fee_drops: 12,
+            last_ledger_sequence: 100,
+        };
+        for bad_limit in ["", "  ", "-1", "NaN", "inf", "abc"] {
+            assert!(
+                build_trust_set_tx_json_for_simulate(
+                    "rSenderxxxxxxxxxxxxxxxxxxxxxxxXX",
+                    "USD",
+                    issuer,
+                    bad_limit,
+                    1,
+                )
+                .is_err(),
+                "simulate should reject limit {bad_limit:?}"
+            );
+            assert!(
+                create_and_sign_trust_set(
+                    &wallet,
+                    &wallet.classic_address,
+                    "USD",
+                    issuer,
+                    bad_limit,
+                    fill,
+                )
+                .is_err(),
+                "sign should reject limit {bad_limit:?}"
+            );
+        }
     }
 
     #[test]
@@ -2871,6 +2943,12 @@ mod tests {
         let amount = parse_offer_amount(&format!("RLUSD:{iss}:1")).expect("symbol spec");
         let json = serde_json::to_value(&amount).unwrap();
         assert_eq!(json["currency"], rlusd);
+        let pay = payment_amount(" 12.5 ", Some(" RLUSD "), Some(&format!(" {iss} ")))
+            .expect("trimmed RLUSD payment_amount");
+        let pay_json = serde_json::to_value(&pay).unwrap();
+        assert_eq!(pay_json["currency"], rlusd);
+        assert_eq!(pay_json["issuer"], iss);
+        assert_eq!(pay_json["value"], "12.5");
         assert_eq!(
             parse_amm_asset(&format!("RLUSD:{iss}")).unwrap(),
             (rlusd.to_string(), Some(iss.to_string()))

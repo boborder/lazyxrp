@@ -343,6 +343,7 @@ async fn run_flare_command(
         Cmd::FxrpRedeem { .. } | Cmd::SaVault { .. } | Cmd::SaMemo { .. } | Cmd::SaCall { .. } => {
             pair()?;
         }
+        Cmd::SaStatus { tx_hash } => check_xrpl_tx_hash(tx_hash)?,
         _ => {}
     }
     let url = check_flare_endpoint(&url, args.allow_insecure_rpc, writes)?;
@@ -393,7 +394,7 @@ async fn run_flare_command(
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
         Cmd::SaStatus { tx_hash } => {
-            check_xrpl_tx_hash(&tx_hash)?;
+            // hash checked before the chain check above
             let used =
                 flare::smart_account_tx_used(&url, flare_cmd::parse_tx_id(&tx_hash)?).await?;
             println!(
@@ -417,7 +418,7 @@ async fn run_flare_command(
             println!("{hash}");
         }
         Cmd::FxrpTagReserve => {
-            let (hash, tag) = flare_cmd::reserve_tag_with_pin(
+            let (hash, tag) = flare_cmd::reserve_tag(
                 &url,
                 key,
                 gate,
@@ -433,7 +434,7 @@ async fn run_flare_command(
             executor,
         } => flare_fxrp_tag_set(&run, tag, recipient, executor).await?,
         Cmd::FxrpTagTransfer { tag, to } => {
-            let to = alloy::primitives::Address::from(signing::parse_smart_account_recipient(&to)?);
+            let to = alloy::primitives::Address::from(signing::parse_evm_address("--to", &to)?);
             let hash = flare_cmd::transfer_tag(&url, key, gate, tag, to, say).await?;
             println!("{hash}");
         }
@@ -493,7 +494,8 @@ async fn flare_fxrp_execute(
     ));
     let proof = fdc::prove_xrp_payment(url, key, gate, &cfg, &tx_hash, round, say).await?;
     say("proof ready; submitting executeDirectMinting…");
-    let (hash, outcome) = flare::execute_direct_minting_with(url, key, gate, &proof, data).await?;
+    let (hash, outcome) =
+        flare::execute_direct_minting_with(url, key, gate, &proof, data, say).await?;
     if let flare::DirectMintOutcome::PaymentTooSmall { .. } = outcome {
         color_eyre::eyre::bail!("{hash} · {outcome}");
     }
@@ -509,8 +511,8 @@ async fn flare_fxrp_tag_set(
     executor: Option<String>,
 ) -> color_eyre::Result<()> {
     let FlareRun { url, key, gate, .. } = *run;
-    let parse = |v: Option<String>| {
-        v.map(|s| signing::parse_smart_account_recipient(&s).map(alloy::primitives::Address::from))
+    let parse = |label: &str, v: Option<String>| {
+        v.map(|s| signing::parse_evm_address(label, &s).map(alloy::primitives::Address::from))
             .transpose()
     };
     let hashes = flare_cmd::set_tag(
@@ -518,8 +520,8 @@ async fn flare_fxrp_tag_set(
         key,
         gate,
         tag,
-        parse(recipient)?,
-        parse(executor)?,
+        parse("--recipient", recipient)?,
+        parse("--executor", executor)?,
         say,
     )
     .await?;
@@ -1003,9 +1005,8 @@ mod command_resolve_tests {
         }
     }
 
-    /// TC-349: C2 Payment refused when paused or over cap
-    /// TC-363: `sa-memo` / `sa-call` refuse a paused mint and an amount over the minting cap,
-    /// like the TUI composer does.
+    /// TC-349: C2 Payment refused when paused or over cap; `sa-memo` / `sa-call` refuse a
+    /// paused mint and an amount over the minting cap, like the TUI composer does.
     #[test]
     fn direct_mint_payment_refused_when_paused_or_over_cap() {
         let mut info = xrpl::FxrpDirectMintInfo {
@@ -1073,7 +1074,8 @@ mod flare_command_tests {
     async fn run_flare_command_refuses_before_any_network_io() {
         let _lock = env_lock_async().await;
         let env = TestEnvGuard::new(&["FLARE_RPC_URL"]);
-        env.remove("FLARE_RPC_URL");
+        // unreachable: any request that slips past the checks fails with a connect error
+        env.set("FLARE_RPC_URL", "https://127.0.0.1:1");
         let config = Config::default();
         let run = |argv: &[&str], network: Network| {
             let args =

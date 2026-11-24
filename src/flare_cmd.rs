@@ -56,12 +56,13 @@ pub fn build_user_operation(
             let (t, d) = c
                 .split_once(':')
                 .ok_or_else(|| eyre!("call must be TARGET:0xDATA, got {c}"))?;
-            let target: Address = t
-                .trim()
-                .parse()
-                .map_err(|e| eyre!("call target {t}: {e}"))?;
-            let data = hex::decode(d.trim().trim_start_matches("0x"))
-                .map_err(|e| eyre!("call data must be hex: {e}"))?;
+            let target = Address::from(crate::signing::parse_evm_address("call target", t)?);
+            let d = d.trim();
+            let d = d
+                .strip_prefix("0x")
+                .or_else(|| d.strip_prefix("0X"))
+                .unwrap_or(d);
+            let data = hex::decode(d).map_err(|e| eyre!("call data must be hex: {e}"))?;
             Ok(Call {
                 target,
                 value: U256::ZERO,
@@ -128,13 +129,17 @@ pub fn check_tag_address(what: &str, addr: Address, signer: Address) -> Result<(
     Ok(())
 }
 
-/// `--target` → 32-byte XRPL transaction id.
+/// Parse a 32-byte XRPL transaction hash (64 hex characters, optional `0x`/`0X` prefix).
 pub fn parse_tx_id(t: &str) -> color_eyre::Result<[u8; 32]> {
-    let bytes = hex::decode(t.trim().trim_start_matches("0x"))
-        .map_err(|e| color_eyre::eyre::eyre!("--target must be hex: {e}"))?;
-    <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| {
-        color_eyre::eyre::eyre!("--target must be 64 hex characters (the stuck XRPL tx hash)")
-    })
+    let t = t.trim();
+    let hex_str = t
+        .strip_prefix("0x")
+        .or_else(|| t.strip_prefix("0X"))
+        .unwrap_or(t);
+    let bytes = hex::decode(hex_str)
+        .map_err(|e| color_eyre::eyre::eyre!("XRPL tx hash must be hex: {e}"))?;
+    <[u8; 32]>::try_from(bytes.as_slice())
+        .map_err(|_| color_eyre::eyre::eyre!("XRPL tx hash must be 64 hex characters"))
 }
 
 /// Poll interval / limit while waiting for a public executor to finalize a memo payment. A
@@ -206,8 +211,8 @@ pub async fn await_public_executor(rpc_url: &str, tx_hash: &str, wait: bool, say
     });
 }
 
-/// Per-op state of the target payment (SKILL.md recovery flow): `0xE0` skip-memo and `0xE2`
-/// replace-fee only help while the target is NOT yet minted; `0xE1` fast-forward only after it IS.
+/// Per-op state of the target payment for `MemoInstructions.sol` recovery: `0xE0` skip-memo and
+/// `0xE2` replace-fee only help while the target is NOT yet minted; `0xE1` fast-forward only after it IS.
 pub fn check_target_state(op: crate::cli::MemoOp, used: Option<bool>) -> color_eyre::Result<()> {
     use crate::cli::MemoOp;
     let need = match op {
@@ -268,10 +273,7 @@ pub fn recovery_memo(
         }
         MemoOp::SetExecutor => {
             let e = executor.ok_or_else(|| eyre!("--executor is required"))?;
-            let addr = Address::from(crate::signing::parse_smart_account_recipient(e)?);
-            if addr == Address::ZERO {
-                bail!("executor must not be the zero address");
-            }
+            let addr = Address::from(crate::signing::parse_evm_address("executor", e)?);
             crate::signing::encode_memo_instruction(0xD0, fee_uba, addr.as_slice())
         }
         MemoOp::RemoveExecutor => crate::signing::encode_memo_instruction(0xD1, fee_uba, &[]),
@@ -434,7 +436,7 @@ async fn require_tag_owner<P: Provider>(
 
 /// `reserve()`: pay `reservationFee` (FLR) for a new minting tag. Returns `(tx hash, tag id)`.
 /// The manager pin and payable-value cap are checked before gas estimation or signing.
-pub async fn reserve_tag_with_pin(
+pub async fn reserve_tag(
     rpc_url: &str,
     key: &str,
     gate: EvmGate,
@@ -738,7 +740,7 @@ mod tests {
         use alloy::sol_types::SolValue;
         let personal = Address::repeat_byte(0xAA);
         let target = format!("{:#x}", Address::repeat_byte(0xBB));
-        let calls = vec![format!("{target}:0xdeadbeef"), format!("{target}:0x")];
+        let calls = vec![format!("{target}:0Xdeadbeef"), format!("{target}:0x")];
         let (bytes, memo) = build_user_operation(personal, 7, &calls, 9).unwrap();
         let op = <PackedUserOperation as SolValue>::abi_decode(&bytes).unwrap();
         assert_eq!((op.sender, op.nonce), (personal, U256::from(7)));
@@ -751,24 +753,22 @@ mod tests {
         assert_eq!(m.len(), 42);
         assert_eq!((m[0], m[1], &m[2..10]), (0xFE, 0, &9_u64.to_be_bytes()[..]));
         assert_eq!(&m[10..], alloy::primitives::keccak256(&bytes).as_slice());
-        // Refused: no calls, bad target, non-hex data, missing `:DATA`.
+        // Refused: no calls, bad/zero target, non-hex data, missing `:DATA`.
         assert!(build_user_operation(personal, 0, &[], 0).is_err());
         assert!(build_user_operation(personal, 0, &["0x12:0x".into()], 0).is_err());
+        assert!(
+            build_user_operation(personal, 0, &[format!("{:#x}:0x", Address::ZERO)], 0).is_err()
+        );
         assert!(build_user_operation(personal, 0, &[format!("{target}:zz")], 0).is_err());
         assert!(build_user_operation(personal, 0, &[target], 0).is_err());
     }
-}
-
-#[cfg(test)]
-mod finalize_wait_tests {
-    use std::{cell::Cell, time::Duration};
-
-    use super::wait_finalized;
 
     /// TC-366: the wait returns as soon as the check turns true, reports "not yet" (not an
     /// error) once the limit passes, and surfaces a failed read instead of hiding it as "not yet".
     #[tokio::test]
     async fn wait_finalized_polls_until_true_then_gives_up() {
+        use std::{cell::Cell, time::Duration};
+
         let calls = Cell::new(0);
         let on_third = || {
             calls.set(calls.get() + 1);
@@ -792,23 +792,19 @@ mod finalize_wait_tests {
             .unwrap_err();
         assert!(e.to_string().contains("rpc down"));
     }
-}
-
-#[cfg(test)]
-mod await_executor_tests {
-    use std::cell::RefCell;
-
     /// TC-366: a Flare read failure after the XRPL payment validated is only reported (with the
     /// `sa-status` re-check hint) — the function returns `()`, so it cannot fail the command and
     /// invite a second Core Vault payment. A bad hash and `--no-wait` are reported the same way.
     #[tokio::test]
     async fn await_public_executor_reports_instead_of_failing() {
+        use std::cell::RefCell;
+
         let hash = "ab".repeat(32);
         let lines = RefCell::new(Vec::<String>::new());
         let say = |m: &str| lines.borrow_mut().push(m.to_string());
-        super::await_public_executor("http://127.0.0.1:1", &hash, true, say).await;
-        super::await_public_executor("http://127.0.0.1:1", &hash, false, say).await;
-        super::await_public_executor("http://127.0.0.1:1", "zz", true, say).await;
+        await_public_executor("http://127.0.0.1:1", &hash, true, say).await;
+        await_public_executor("http://127.0.0.1:1", &hash, false, say).await;
+        await_public_executor("http://127.0.0.1:1", "zz", true, say).await;
         let lines = lines.into_inner();
         assert!(
             lines
