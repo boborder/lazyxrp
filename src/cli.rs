@@ -322,7 +322,7 @@ pub enum Cmd {
         to: String,
     },
     /// Smart Account vault instruction as an XRPL Payment to the operator: Firelight / Upshift
-    /// deposit, request-redeem or claim. `--value` is the instruction's value field verbatim
+    /// deposit, request-redeem or claim. `<VALUE>` is the instruction's value field verbatim
     /// (upstream `Instructions.sol`: deposit = FXRP base units, redeem = shares, claim = period / date).
     SaVault {
         #[arg(value_enum)]

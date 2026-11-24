@@ -450,6 +450,14 @@ impl App {
             return Ok(());
         }
 
+        // The help overlay owns the keyboard while open (Tab included).
+        if self.show_help {
+            if key.code == KeyCode::Esc || key.code == KeyCode::Char('?') {
+                action_tx.send(Action::Help)?;
+            }
+            return Ok(());
+        }
+
         // Tab / BackTab handled directly (not through config keybindings)
         match key.code {
             KeyCode::Tab => {
@@ -461,13 +469,6 @@ impl App {
                 return Ok(());
             }
             _ => {}
-        }
-
-        if self.show_help {
-            if key.code == KeyCode::Esc || key.code == KeyCode::Char('?') {
-                action_tx.send(Action::Help)?;
-            }
-            return Ok(());
         }
 
         if let KeyCode::Char(c) = key.code
@@ -654,12 +655,7 @@ impl App {
                 );
             }
             Action::RefreshTxHistoryMore(marker) => {
-                if let Err(err) = self
-                    .poll_tx
-                    .send(PollCommand::TxHistoryMore(marker.clone()))
-                {
-                    warn!(?err, "poll command channel closed");
-                }
+                self.send_poll(PollCommand::TxHistoryMore(marker.clone()));
             }
             Action::RefreshLedgerObjects => {
                 Self::send_debounced_poll(
@@ -849,7 +845,14 @@ impl App {
                 error!(?err, "failed to draw panel");
             }
 
-            let fps_area = Rect::new(main_area.right().saturating_sub(10), main_area.top(), 10, 1);
+            // "{ticks}/sec, {fps} FPS" is ~24 columns; clamp for narrow terminals
+            let fps_w = main_area.width.min(28);
+            let fps_area = Rect::new(
+                main_area.right().saturating_sub(fps_w),
+                main_area.top(),
+                fps_w,
+                1,
+            );
             if let Err(err) = fps.draw(frame, fps_area) {
                 error!(?err, "failed to draw fps");
             }
@@ -881,24 +884,24 @@ mod tests {
     }
 
     async fn test_app_seeded(seed: Option<&str>) -> color_eyre::Result<App> {
+        use crate::config::DEFAULT_FLARE_EVM_KEY_ENV;
+        use crate::signing::{MNEMONIC_ENV, SEED_ENV};
         use crate::test_support::{TestEnvGuard, env_lock_async};
         let config = {
             let _lock = env_lock_async().await;
-            let env = TestEnvGuard::new(&[
-                "LAZYXRP_CONFIG",
-                "LAZYXRP_DATA",
-                "XDG_CONFIG_HOME",
-                "XRPL_NETWORK",
-                "XRPL_RPC_SERVER",
-                "XRPL_WS_SERVER",
-            ]);
-            for key in [
+            // `Config::new` consumes secret env vars: guard them so the caller's env survives.
+            let removed = [
                 "LAZYXRP_CONFIG",
                 "LAZYXRP_DATA",
                 "XRPL_NETWORK",
                 "XRPL_RPC_SERVER",
                 "XRPL_WS_SERVER",
-            ] {
+                SEED_ENV,
+                MNEMONIC_ENV,
+                DEFAULT_FLARE_EVM_KEY_ENV,
+            ];
+            let env = TestEnvGuard::new(&[removed.as_slice(), &["XDG_CONFIG_HOME"]].concat());
+            for key in removed {
                 env.remove(key);
             }
             env.set(
@@ -1018,6 +1021,14 @@ mod tests {
         app.on_key_event(esc)?;
         app.drain_and_dispatch_actions(None)?;
         assert!(!app.show_help);
+
+        // Tab does not switch tabs behind the open overlay.
+        app.on_key_event(q)?;
+        app.drain_and_dispatch_actions(None)?;
+        let tab = app.active_tab;
+        app.on_key_event(KeyEvent::new(KeyCode::Tab, KeyModifiers::empty()))?;
+        app.drain_and_dispatch_actions(None)?;
+        assert_eq!(app.active_tab, tab);
         Ok(())
     }
 

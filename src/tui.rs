@@ -58,7 +58,7 @@ impl Tui {
     }
 
     pub fn start(&mut self) {
-        self.cancel();
+        let _ = self.stop();
         self.cancellation_token = CancellationToken::new();
         let event_loop = Self::event_loop(
             self.event_tx.clone(),
@@ -75,6 +75,8 @@ impl Tui {
     ) {
         let mut event_stream = EventStream::new();
         let mut tick_interval = interval(Duration::from_secs_f64(1.0 / tick_rate));
+        // After a suspend (Ctrl-Z) or a stall, do not burst the missed ticks.
+        tick_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
             let event = tokio::select! {

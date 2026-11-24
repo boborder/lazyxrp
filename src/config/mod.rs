@@ -66,11 +66,16 @@ pub enum FlareDisplay {
 /// Remove `name` from the environment and return its trimmed value as a secret; the raw
 /// `String` copy is zeroized. Empty / unset → `None`.
 fn take_secret_env(name: &str, trim: fn(&str) -> &str) -> Option<secrecy::SecretString> {
-    use secrecy::zeroize::Zeroize;
-    let mut raw = env::var(name).ok()?;
+    let raw = env::var(name).ok()?;
     // SAFETY: called only from `Config::new()` before any task is spawned; the (idle) runtime
     // worker threads already exist, but nothing reads the env concurrently.
     unsafe { env::remove_var(name) };
+    secret_from_raw(raw, trim)
+}
+
+/// Trimmed `raw` as a secret (empty → `None`); the raw `String` is zeroized.
+fn secret_from_raw(mut raw: String, trim: fn(&str) -> &str) -> Option<secrecy::SecretString> {
+    use secrecy::zeroize::Zeroize;
     let t = trim(&raw);
     let secret = (!t.is_empty()).then(|| secrecy::SecretString::from(t.to_string()));
     raw.zeroize();
@@ -317,24 +322,24 @@ fn expand_tilde(path: PathBuf) -> PathBuf {
     }
 }
 
-fn env_data_folder() -> Option<PathBuf> {
-    env::var(format!("{}_DATA", PROJECT_NAME.to_uppercase()))
-        .ok()
+fn env_path(name: &str) -> Option<PathBuf> {
+    env::var_os(name)
+        .filter(|v| !v.to_string_lossy().trim().is_empty())
         .map(PathBuf::from)
         .map(expand_tilde)
         .and_then(validated_path)
+}
+
+fn env_data_folder() -> Option<PathBuf> {
+    env_path(&format!("{}_DATA", PROJECT_NAME.to_uppercase()))
 }
 
 fn env_config_folder() -> Option<PathBuf> {
-    env::var(format!("{}_CONFIG", PROJECT_NAME.to_uppercase()))
-        .ok()
-        .map(PathBuf::from)
-        .map(expand_tilde)
-        .and_then(validated_path)
+    env_path(&format!("{}_CONFIG", PROJECT_NAME.to_uppercase()))
 }
 
 fn xdg_config_home() -> Option<PathBuf> {
-    env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
+    env_path("XDG_CONFIG_HOME")
 }
 
 fn non_empty_path_or(path: &Path, fallback: impl FnOnce() -> PathBuf) -> PathBuf {
@@ -523,28 +528,28 @@ impl Config {
             }
         };
 
-        // Security (S-003): warn about permissions of the file actually read, BEFORE the
-        // credential leaves the plain-text fields.
-        if config.xrpl.signing.seed.is_some() || config.xrpl.signing.mnemonic.is_some() {
-            warn_if_config_world_readable(&config_file);
-        }
-
         // Security: promote any plain-text credential (from config file) into the masked
         // fields and wipe the plain ones so Arc<Config> never carries an unmasked credential.
+        // Blank values count as unset, like the env and CLI sources.
         let file_creds = (
             config
                 .xrpl
                 .signing
                 .seed
                 .take()
-                .map(secrecy::SecretString::from),
+                .and_then(|s| secret_from_raw(s, str::trim)),
             config
                 .xrpl
                 .signing
                 .mnemonic
                 .take()
-                .map(secrecy::SecretString::from),
+                .and_then(|s| secret_from_raw(s, str::trim)),
         );
+
+        // Security (S-003): warn about permissions of the file actually read.
+        if file_creds.0.is_some() || file_creds.1.is_some() {
+            warn_if_config_world_readable(&config_file);
+        }
 
         // Env secrets win over the file. Taken once here, before the poll/UI tasks start; no
         // later `remove_var` runs while tasks may read the env. On Linux `remove_var` does not
@@ -1060,7 +1065,7 @@ network = "mainnet"
     /// `[xrpl]` network and server merge from the file and the environment.
     ///
     /// TC-127/TC-042: file `network = "xahau-test"` loads; `XRPL_NETWORK` overrides it; an
-    /// unparsable value (garbage or a leading-space typo) is ignored, keeping the file value.
+    /// unparsable value is ignored, keeping the file value.
     ///
     /// `XRPL_WS_SERVER` / `XRPL_RPC_SERVER` override the file (trimmed); blank values do not.
     #[test]
@@ -1153,6 +1158,12 @@ network = "mainnet"
             );
             _test_env.set("LAZYXRP_CONFIG", "/tmp/lazyxrp-ok/cfg");
             assert_eq!(config_dir(), PathBuf::from("/tmp/lazyxrp-ok/cfg"));
+            // blank values count as unset: never the cwd or a relative `lazyxrp`
+            _test_env.set("LAZYXRP_CONFIG", " ");
+            _test_env.set("XDG_CONFIG_HOME", "");
+            assert!(config_dir().is_absolute(), "{:?}", config_dir());
+            _test_env.set("XDG_CONFIG_HOME", "/tmp/xdg/../etc");
+            assert!(xdg_config_home().is_none());
         }
 
         // tilde paths expand to home
@@ -1227,7 +1238,7 @@ network = "mainnet"
             DEFAULT_FLARE_EVM_KEY_ENV,
         ]);
         let toml = format!(
-            "{}\n[xrpl.signing]\nmnemonic = \"file words\"\n",
+            "{}\n[xrpl.signing]\nseed = \" \"\nmnemonic = \" file words \"\n",
             sample_xrpl_config_toml(5_000)
         );
         let (root, _guard) = write_config_dir("cred-prec", &toml)?;
@@ -1250,7 +1261,7 @@ network = "mainnet"
         _test_env.remove(crate::signing::SEED_ENV);
         _test_env.remove(crate::signing::MNEMONIC_ENV);
         _test_env.remove(DEFAULT_FLARE_EVM_KEY_ENV);
-        // file only
+        // file only: a blank file seed counts as unset; the mnemonic is trimmed
         assert_eq!(kinds(&Config::new()?), (None, Some("file words".into())));
         // env seed beats file mnemonic (file mnemonic dropped)
         _test_env.set(crate::signing::SEED_ENV, "sEnv");

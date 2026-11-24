@@ -4,7 +4,6 @@ use std::path::PathBuf;
 
 /// Well-known public XRPL documentation seed, shared by tests instead of 33 copied literals.
 /// Never use it for a real wallet.
-#[cfg(test)]
 pub(crate) const TEST_SEED: &str = "sEdSkooMk31MeTjbHVE7vLvgCpEMAdB";
 
 /// Remove a temp directory tree on drop (panic-safe cleanup).
@@ -24,18 +23,15 @@ impl Drop for TempRootGuard {
     }
 }
 
-#[cfg(test)]
 pub static ENV_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Acquire the env-test lock (sync tests only: plain `#[test]`, no runtime).
-#[cfg(test)]
 pub fn env_lock() -> tokio::sync::MutexGuard<'static, ()> {
     ENV_TEST_LOCK.blocking_lock()
 }
 
 /// Async variant for `#[tokio::test]` bodies that hold the env lock across
 /// `.await` points.
-#[cfg(test)]
 pub async fn env_lock_async() -> tokio::sync::MutexGuard<'static, ()> {
     ENV_TEST_LOCK.lock().await
 }
@@ -43,12 +39,10 @@ pub async fn env_lock_async() -> tokio::sync::MutexGuard<'static, ()> {
 /// RAII guard that saves a set of environment variables on creation
 /// and restores them (or removes them) when dropped.
 /// Use inside a test that holds `env_lock()`.
-#[cfg(test)]
 pub struct TestEnvGuard {
     saved: Vec<(String, Option<String>)>,
 }
 
-#[cfg(test)]
 impl TestEnvGuard {
     pub fn new(keys: &[&str]) -> Self {
         let saved = keys
@@ -59,19 +53,28 @@ impl TestEnvGuard {
     }
 
     pub fn set(&self, key: &str, value: &str) {
+        self.assert_guarded(key);
         unsafe {
             std::env::set_var(key, value);
         }
     }
 
     pub fn remove(&self, key: &str) {
+        self.assert_guarded(key);
         unsafe {
             std::env::remove_var(key);
         }
     }
+
+    /// An unguarded key would leak into later tests: it is never restored on drop.
+    fn assert_guarded(&self, key: &str) {
+        assert!(
+            self.saved.iter().any(|(k, _)| k == key),
+            "TestEnvGuard: `{key}` is not in the guarded key list"
+        );
+    }
 }
 
-#[cfg(test)]
 impl Drop for TestEnvGuard {
     fn drop(&mut self) {
         for (k, v) in &self.saved {
@@ -102,7 +105,6 @@ pub(crate) fn render_to_string(
 }
 
 /// Deterministic local JSON-RPC server for write/read path tests (no public network).
-#[cfg(test)]
 pub(crate) mod rpc_mock {
     use std::time::Duration;
 

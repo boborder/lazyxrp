@@ -1,5 +1,3 @@
-use std::env;
-
 use tracing::error;
 
 pub fn init() -> color_eyre::Result<()> {
@@ -16,14 +14,17 @@ pub fn init() -> color_eyre::Result<()> {
     std::panic::set_hook(Box::new(move |panic_info| {
         // Direct crossterm cleanup — never construct Tui inside panic hook
         // (it could itself panic, causing a double-panic and abort).
-        // Mirror Tui::exit: leave alt screen, show cursor, then leave raw mode.
-        let _ = crossterm::execute!(
-            std::io::stdout(),
-            crossterm::event::DisableBracketedPaste,
-            crossterm::terminal::LeaveAlternateScreen,
-            crossterm::cursor::Show
-        );
-        let _ = crossterm::terminal::disable_raw_mode();
+        // Mirror Tui::exit: leave alt screen, show cursor, then leave raw mode. Skipped in CLI
+        // mode (never raw) so a panic there does not print escape sequences into piped output.
+        if crossterm::terminal::is_raw_mode_enabled().unwrap_or(false) {
+            let _ = crossterm::execute!(
+                std::io::stdout(),
+                crossterm::event::DisableBracketedPaste,
+                crossterm::terminal::LeaveAlternateScreen,
+                crossterm::cursor::Show
+            );
+            let _ = crossterm::terminal::disable_raw_mode();
+        }
 
         eprintln!("{}", panic_hook.panic_report(panic_info));
         error!("Error: {panic_info}");

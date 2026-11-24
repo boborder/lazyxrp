@@ -28,7 +28,7 @@ fn is_safe_uninstall_dir(path: &Path) -> bool {
         return false;
     }
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
-        && path == home
+        && path == home.canonicalize().unwrap_or(home)
     {
         return false;
     }
@@ -141,7 +141,7 @@ fn perform_self_uninstall_binary(
     }
 
     if let Some(ref a) = rp_alias
-        && a.exists()
+        && fs::symlink_metadata(a).is_ok()
         && let Err(e) = fs::remove_file(a)
     {
         errors.push(format!("remove_file {} — {e}", a.display()));
@@ -221,6 +221,18 @@ mod tests {
 
         // HOME itself: basename contains "lazyxrp", yet the HOME guard must veto.
         assert!(!is_safe_uninstall_dir(&home));
+        // Symlinked HOME must still veto the canonical home directory.
+        #[cfg(unix)]
+        {
+            let home_link = root.join("home-link");
+            std::os::unix::fs::symlink(&home, &home_link).expect("symlink home");
+            _test_env.set("HOME", home_link.to_str().unwrap());
+            assert!(!is_safe_uninstall_dir(&home));
+            _test_env.set(
+                "HOME",
+                std::fs::canonicalize(&home).unwrap().to_str().unwrap(),
+            );
+        }
         // A lazyxrp* child of HOME is a legitimate project dir.
         let child = home.join("lazyxrp");
         std::fs::create_dir_all(&child).expect("create child");

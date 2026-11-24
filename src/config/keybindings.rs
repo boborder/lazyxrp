@@ -146,7 +146,7 @@ pub fn parse_key_sequence(raw: &str) -> color_eyre::Result<Vec<KeyEvent>, String
     }
     let raw = if !raw.contains("><") {
         let without_open = raw.strip_prefix('<').unwrap_or(raw);
-        without_open.strip_prefix('>').unwrap_or(without_open)
+        without_open.strip_suffix('>').unwrap_or(without_open)
     } else {
         raw
     };
