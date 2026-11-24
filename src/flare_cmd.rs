@@ -613,6 +613,10 @@ mod tests {
     use super::*;
     use alloy::sol_types::SolCall as _;
 
+    alloy::sol! {
+        function getContractAddressByName(string memory _name) external view returns (address);
+    }
+
     /// TC-341: redeem validation (zero, minimum, balance, tag width) and tag-address guards.
     #[test]
     fn redeem_and_tag_guards() {
@@ -823,5 +827,108 @@ mod tests {
             "{lines:?}"
         );
         assert!(lines.iter().any(|l| l.contains("bad tx hash")), "{lines:?}");
+    }
+
+    /// `set_tag` and `transfer_tag` refuse when `expected_tag_manager` is absent or mismatches
+    /// the RPC-returned address, and never reach `eth_estimateGas` or `eth_sendRawTransaction`
+    /// (ERC-20 `transfer(address,uint256)` selector `0xa9059cbb` collision guard).
+    #[tokio::test]
+    async fn tag_writes_refuse_unpinned_or_mismatched_manager_before_gas_or_send() {
+        use alloy::primitives::address;
+        use serde_json::json;
+
+        use crate::config::FlareNetwork;
+        use crate::test_support::rpc_mock;
+
+        const REGISTRY: Address = address!("aD67FE66660Fb8dFE9d6b1b4240d8650e30F6019");
+        let asset_manager = Address::repeat_byte(0xa1);
+        let rpc_manager = Address::repeat_byte(0x99);
+        let pinned_manager = format!("{:#x}", Address::repeat_byte(0x44));
+        let target = Address::repeat_byte(0x22);
+        let key = format!("0x{}", "11".repeat(32));
+        let gate = EvmGate {
+            network: FlareNetwork::Coston2,
+            yes: true,
+        };
+
+        let mock_rpc = move || {
+            let respond = move |req: &serde_json::Value| {
+                let result = match req["method"].as_str().unwrap_or_default() {
+                    "eth_chainId" => json!("0x72"),
+                    "eth_call" => {
+                        let call = &req["params"][0];
+                        let to: Address = call["to"].as_str().unwrap().parse().unwrap();
+                        let input = call["input"].as_str().or(call["data"].as_str()).unwrap();
+                        let input = hex::decode(input.trim_start_matches("0x")).unwrap();
+                        let out = if to == REGISTRY {
+                            let name = getContractAddressByNameCall::abi_decode(&input)
+                                .unwrap()
+                                ._name;
+                            assert_eq!(name, "AssetManagerFXRP");
+                            getContractAddressByNameCall::abi_encode_returns(&asset_manager)
+                        } else if to == asset_manager {
+                            assert_eq!(
+                                input.as_slice(),
+                                IAssetManager::getMintingTagManagerCall::SELECTOR.as_slice()
+                            );
+                            IAssetManager::getMintingTagManagerCall::abi_encode_returns(
+                                &rpc_manager,
+                            )
+                        } else {
+                            panic!("unexpected eth_call target {to:#x}");
+                        };
+                        json!(format!("0x{}", hex::encode(out)))
+                    }
+                    other => panic!("unexpected local RPC method: {other}"),
+                };
+                json!({"jsonrpc": "2.0", "id": req["id"].clone(), "result": result})
+            };
+            async move {
+                let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                    .await
+                    .expect("bind");
+                let url = format!("http://{}", listener.local_addr().expect("addr"));
+                let server = tokio::spawn(rpc_mock::serve_raw(listener, 3, respond));
+                (url, server)
+            }
+        };
+
+        for (expected, needle) in [
+            (None, "expected_tag_manager"),
+            (
+                Some(pinned_manager.as_str()),
+                "differs from expected_tag_manager",
+            ),
+        ] {
+            let (url, server) = mock_rpc().await;
+            let err = set_tag(&url, &key, gate, expected, 7, Some(target), None, |_| {})
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("refusing to sign") && err.contains(needle),
+                "set_tag({expected:?}): {err}"
+            );
+            let requests = server.await.expect("join").expect("serve");
+            let methods = rpc_mock::methods(&requests);
+            assert_eq!(methods, ["eth_chainId", "eth_call", "eth_call"]);
+            assert!(!methods.contains(&"eth_estimateGas"));
+            assert!(!methods.contains(&"eth_sendRawTransaction"));
+
+            let (url, server) = mock_rpc().await;
+            let err = transfer_tag(&url, &key, gate, expected, 7, target, |_| {})
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("refusing to sign") && err.contains(needle),
+                "transfer_tag({expected:?}): {err}"
+            );
+            let requests = server.await.expect("join").expect("serve");
+            let methods = rpc_mock::methods(&requests);
+            assert_eq!(methods, ["eth_chainId", "eth_call", "eth_call"]);
+            assert!(!methods.contains(&"eth_estimateGas"));
+            assert!(!methods.contains(&"eth_sendRawTransaction"));
+        }
     }
 }

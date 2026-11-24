@@ -634,34 +634,13 @@ mod tests {
     use xrpl::core::binarycodec::decode;
 
     use super::super::MAX_DROPS;
+    use super::super::test_support::{credential, f, result_for, spec, wallet};
     use super::*;
 
     const DOOR_A: &str = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh";
     const DOOR_B: &str = "rN7n7otQDd6FczFgLdSqtcsAUxDkw6fzRH";
     const ISSUER: &str = "rJrRMgiRgrU6hDF4pgu5DXQdWyPbY35ErN";
     const GENESIS: &str = "rrrrrrrrrrrrrrrrrrrrrhoLvTp";
-
-    fn f(pairs: &[(&str, &str)]) -> Fields {
-        pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
-    }
-
-    fn wallet() -> xrpl::wallet::Wallet {
-        crate::signing::credential_from_secrets(
-            Some(&secrecy::SecretString::from(crate::test_support::TEST_SEED)),
-            None,
-        )
-        .expect("credential")
-        .expect("seed set")
-        .wallet()
-        .expect("wallet")
-    }
-
-    fn spec(name: &str) -> &'static TxSpec {
-        super::super::lookup(name).unwrap_or_else(|| panic!("{name} registered"))
-    }
 
     fn xrp_bridge() -> String {
         format!("{DOOR_A},XRP,{DOOR_B},XRP")
@@ -1458,32 +1437,11 @@ mod tests {
         use crate::xrpl::submit::submit_generic_transaction;
         use crate::xrpl::types::GenericTxSubmitParams;
 
-        fn result_for(method: &str) -> Value {
-            match method {
-                "server_info" => json!({"info": {"network_id": 1, "validated_ledger": {"seq": 1}}}),
-                "account_info" => json!({"account_data": {
-                    "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "Balance": "10000000",
-                    "Sequence": 7, "OwnerCount": 0, "Flags": 0
-                }}),
-                "simulate" => json!({
-                    "engine_result": "tesSUCCESS",
-                    "ledger_index": 80_000_000,
-                    "tx_json": {"Sequence": 7, "Fee": "15"}
-                }),
-                "submit" => json!({"engine_result": "tesSUCCESS", "tx_json": {"hash": "ABC"}}),
-                other => panic!("unexpected local RPC method: {other}"),
-            }
-        }
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
         let url = format!("http://{}", listener.local_addr().expect("addr"));
         let server = tokio::spawn(rpc_mock::serve(listener, 4, result_for));
         let rpc = RpcClient::connect(&url).expect("rpc client");
-        let credential = crate::signing::credential_from_secrets(
-            Some(&secrecy::SecretString::from(crate::test_support::TEST_SEED)),
-            None,
-        )
-        .expect("credential")
-        .expect("seed set");
+        let credential = credential();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let params = |bridge: &str| GenericTxSubmitParams {
             tx_type: "XChainCommit".into(),

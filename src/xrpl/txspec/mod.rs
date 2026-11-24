@@ -512,15 +512,75 @@ macro_rules! tx_fns {
 pub(crate) use tx_fns;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub(super) mod test_support {
+    use serde_json::{Value, json};
 
-    fn fields(pairs: &[(&str, &str)]) -> Fields {
+    use super::{Fields, TxSpec, lookup};
+
+    pub(super) fn f(pairs: &[(&str, &str)]) -> Fields {
         pairs
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
     }
+
+    pub(super) fn credential() -> crate::signing::SigningCredential {
+        crate::signing::credential_from_secrets(
+            Some(&secrecy::SecretString::from(crate::test_support::TEST_SEED)),
+            None,
+        )
+        .expect("credential")
+        .expect("seed set")
+    }
+
+    pub(super) fn wallet() -> xrpl::wallet::Wallet {
+        credential().wallet().expect("wallet")
+    }
+
+    pub(super) fn spec(name: &str) -> &'static TxSpec {
+        lookup(name).unwrap_or_else(|| panic!("{name} registered"))
+    }
+
+    /// Run every `(type, fields, None = accepted / Some(error substring))` through `validate`.
+    pub(super) fn run_cases(cases: &[(&str, Fields, Option<&str>)]) {
+        for (tx_type, fields, want) in cases {
+            let got = spec(tx_type).validate(fields);
+            match want {
+                None => assert!(got.is_ok(), "{tx_type} {fields:?} should pass: {got:?}"),
+                Some(needle) => {
+                    let err = got.expect_err(&format!("{tx_type} {fields:?} should fail"));
+                    assert!(
+                        err.contains(needle),
+                        "{tx_type} {fields:?}: {err:?} lacks {needle:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    pub(super) fn result_for(method: &str) -> Value {
+        match method {
+            "server_info" => json!({"info": {"network_id": 1, "validated_ledger": {"seq": 1}}}),
+            "account_info" => json!({"account_data": {
+                "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "Balance": "10000000",
+                "Sequence": 7, "OwnerCount": 0, "Flags": 0
+            }}),
+            "simulate" => json!({
+                "engine_result": "tesSUCCESS",
+                "ledger_index": 80_000_000,
+                "tx_json": {"Sequence": 7, "Fee": "15"}
+            }),
+            "submit" => json!({"engine_result": "tesSUCCESS", "tx_json": {"hash": "ABC"}}),
+            other => panic!("unexpected local RPC method: {other}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use super::test_support::f as fields;
 
     /// TC-249: registry integrity — unique type names, unique field names per type, defaults
     /// valid for their own kind, a confirm phrase only on irreversible types, lookup tolerant of

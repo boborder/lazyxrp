@@ -502,37 +502,16 @@ tx_fns!(clawback_tx, clawback_json, clawback_sign, "Clawback");
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{Value, json};
+    use serde_json::json;
     use xrpl::core::binarycodec::decode;
 
+    use super::super::test_support::{credential, f, result_for, spec, wallet};
     use super::*;
 
     const B: &str = "rN7n7otQDd6FczFgLdSqtcsAUxDkw6fzRH";
     const C: &str = "rsA2LpzuawewSBQXkiju3YQTMzW13pAAdW";
     const D: &str = "rUpy3eEg8rqjqfUoLeBnZkscbKbFsKXC3v";
     const ID_A: &str = "49647F0D748DC3FE26BDACBC57F251AADEFFF391403EC9BF87C97F67E9977FB0";
-
-    fn f(pairs: &[(&str, &str)]) -> Fields {
-        pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
-    }
-
-    fn wallet() -> xrpl::wallet::Wallet {
-        crate::signing::credential_from_secrets(
-            Some(&secrecy::SecretString::from(crate::test_support::TEST_SEED)),
-            None,
-        )
-        .expect("credential")
-        .expect("seed set")
-        .wallet()
-        .expect("wallet")
-    }
-
-    fn spec(name: &str) -> &'static TxSpec {
-        super::super::lookup(name).unwrap_or_else(|| panic!("{name} registered"))
-    }
 
     /// TC-260: per-type field validation — accept / reject with boundaries (TicketCount 0 / 1 /
     /// 250 / 251, id lengths 63 / 64 / 65, exactly-one rules, signer count 8 / 9, weight 0 /
@@ -1084,32 +1063,11 @@ mod tests {
         use tokio::net::TcpListener;
         use tokio::sync::mpsc;
 
-        fn result_for(method: &str) -> Value {
-            match method {
-                "server_info" => json!({"info": {"network_id": 1, "validated_ledger": {"seq": 1}}}),
-                "account_info" => json!({"account_data": {
-                    "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "Balance": "10000000",
-                    "Sequence": 7, "OwnerCount": 0, "Flags": 0
-                }}),
-                "simulate" => json!({
-                    "engine_result": "tesSUCCESS",
-                    "ledger_index": 80_000_000,
-                    "tx_json": {"Sequence": 7, "Fee": "15"}
-                }),
-                "submit" => json!({"engine_result": "tesSUCCESS", "tx_json": {"hash": "ABC"}}),
-                other => panic!("unexpected local RPC method: {other}"),
-            }
-        }
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
         let url = format!("http://{}", listener.local_addr().expect("addr"));
         let server = tokio::spawn(rpc_mock::serve(listener, 4, result_for));
         let rpc = RpcClient::connect(&url).expect("rpc client");
-        let credential = crate::signing::credential_from_secrets(
-            Some(&secrecy::SecretString::from(crate::test_support::TEST_SEED)),
-            None,
-        )
-        .expect("credential")
-        .expect("seed set");
+        let credential = credential();
         let (tx, mut rx) = mpsc::unbounded_channel();
         let params = |count: &str| GenericTxSubmitParams {
             tx_type: "TicketCreate".into(),

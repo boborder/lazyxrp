@@ -383,33 +383,12 @@ mod tests {
     use serde_json::json;
     use xrpl::core::binarycodec::decode;
 
+    use super::super::test_support::{f, spec, wallet};
     use super::*;
 
     const ACCOUNT_B: &str = "rN7n7otQDd6FczFgLdSqtcsAUxDkw6fzRH";
     const ID_A: &str = "000B013A95F14B0044F78A264E41713C64B5F89242540EE208C3098E00000D65";
     const ID_B: &str = "00081B58AC1BD1A0DB8D0C9F7A5A5F0E3E4F12E2C6E6E4D3A5C70D2A00000001";
-
-    fn f(pairs: &[(&str, &str)]) -> Fields {
-        pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
-    }
-
-    fn wallet() -> xrpl::wallet::Wallet {
-        crate::signing::credential_from_secrets(
-            Some(&secrecy::SecretString::from(crate::test_support::TEST_SEED)),
-            None,
-        )
-        .expect("credential")
-        .expect("seed set")
-        .wallet()
-        .expect("wallet")
-    }
-
-    fn spec(name: &str) -> &'static TxSpec {
-        super::super::lookup(name).unwrap_or_else(|| panic!("{name} registered"))
-    }
 
     /// TC-249: per-type field validation — accept / reject with boundaries (TransferFee 50000 /
     /// 50001, URI 256 / 257 bytes incl. multibyte, id lengths 63 / 64 / 65, Taxon u32 max).

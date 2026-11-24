@@ -718,9 +718,10 @@ tx_fns!(amm_delete_tx, amm_delete_json, amm_delete_sign, "AMMDelete");
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{Value, json};
+    use serde_json::json;
     use xrpl::core::binarycodec::decode;
 
+    use super::super::test_support::{credential, f, result_for, run_cases, spec, wallet};
     use super::*;
 
     const ACCOUNT_B: &str = "rN7n7otQDd6FczFgLdSqtcsAUxDkw6fzRH";
@@ -730,28 +731,6 @@ mod tests {
     const SIG: &str = "7A5B0C1D2E3F405162738495A6B7C8D9E0F1021324354657687980A1B2C3D4E5\
                        F60718293A4B5C6D7E8F90A1B2C3D4E5F60718293A4B5C6D7E8F90A1B2C3D4E5";
     const LP: &str = "03930D02208264E2E40EC1B0C09E4DB96EE197B1";
-
-    fn f(pairs: &[(&str, &str)]) -> Fields {
-        pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
-    }
-
-    fn wallet() -> xrpl::wallet::Wallet {
-        crate::signing::credential_from_secrets(
-            Some(&secrecy::SecretString::from(crate::test_support::TEST_SEED)),
-            None,
-        )
-        .expect("credential")
-        .expect("seed set")
-        .wallet()
-        .expect("wallet")
-    }
-
-    fn spec(name: &str) -> &'static TxSpec {
-        super::super::lookup(name).unwrap_or_else(|| panic!("{name} registered"))
-    }
 
     fn usd() -> String {
         format!("USD:{ACCOUNT_B}")
@@ -904,22 +883,6 @@ mod tests {
             ),
         ];
         run_cases(&cases);
-    }
-
-    fn run_cases(cases: &[(&str, Fields, Option<&str>)]) {
-        for (tx_type, fields, want) in cases {
-            let got = spec(tx_type).validate(fields);
-            match want {
-                None => assert!(got.is_ok(), "{tx_type} {fields:?}: {got:?}"),
-                Some(needle) => {
-                    let e = got.expect_err(&format!("{tx_type} {fields:?} must be rejected"));
-                    assert!(
-                        e.contains(needle),
-                        "{tx_type} {fields:?}: {e} lacks {needle:?}"
-                    );
-                }
-            }
-        }
     }
 
     /// TC-281: PaymentChannelClaim cross-field rules — Signature needs Amount / Balance /
@@ -1553,22 +1516,6 @@ mod tests {
         use crate::xrpl::submit::submit_generic_transaction;
         use crate::xrpl::types::GenericTxSubmitParams;
 
-        fn result_for(method: &str) -> Value {
-            match method {
-                "server_info" => json!({"info": {"network_id": 1, "validated_ledger": {"seq": 1}}}),
-                "account_info" => json!({"account_data": {
-                    "Account": ACCOUNT_C, "Balance": "10000000",
-                    "Sequence": 7, "OwnerCount": 0, "Flags": 0
-                }}),
-                "simulate" => json!({
-                    "engine_result": "tesSUCCESS",
-                    "ledger_index": 80_000_000,
-                    "tx_json": {"Sequence": 7, "Fee": "15"}
-                }),
-                "submit" => json!({"engine_result": "tesSUCCESS", "tx_json": {"hash": "ABC"}}),
-                other => panic!("unexpected local RPC method: {other}"),
-            }
-        }
         let params = |tx_type: &str, fields: Fields| GenericTxSubmitParams {
             tx_type: tx_type.into(),
             fields,
@@ -1579,12 +1526,7 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().expect("addr"));
         let server = tokio::spawn(rpc_mock::serve(listener, 8, result_for));
         let rpc = RpcClient::connect(&url).expect("rpc client");
-        let credential = crate::signing::credential_from_secrets(
-            Some(&secrecy::SecretString::from(crate::test_support::TEST_SEED)),
-            None,
-        )
-        .expect("credential")
-        .expect("seed set");
+        let credential = credential();
         let (tx, mut rx) = mpsc::unbounded_channel();
 
         // Refusal first: nothing reaches the RPC (the mock expects exactly 8 requests).

@@ -614,51 +614,16 @@ tx_fns!(
 );
 
 #[cfg(test)]
-pub(super) mod tests {
-    use serde_json::{Value, json};
+mod tests {
+    use serde_json::json;
     use xrpl::core::binarycodec::decode;
 
+    use super::super::test_support::{credential, f, result_for, run_cases, spec, wallet};
     use super::*;
 
-    pub(in crate::xrpl::txspec) const B: &str = "rN7n7otQDd6FczFgLdSqtcsAUxDkw6fzRH";
+    const B: &str = "rN7n7otQDd6FczFgLdSqtcsAUxDkw6fzRH";
     const C: &str = "rsA2LpzuawewSBQXkiju3YQTMzW13pAAdW";
     const DOMAIN: &str = "5E9C7E5C1A3F4B2D8A6C0E9F1B3D5A7C9E1F3B5D7A9C1E3F5B7D9A1C3E5F7B9D";
-
-    pub(in crate::xrpl::txspec) fn f(pairs: &[(&str, &str)]) -> Fields {
-        pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
-    }
-
-    pub(in crate::xrpl::txspec) fn wallet() -> xrpl::wallet::Wallet {
-        crate::signing::credential_from_secrets(
-            Some(&secrecy::SecretString::from(crate::test_support::TEST_SEED)),
-            None,
-        )
-        .expect("credential")
-        .expect("seed set")
-        .wallet()
-        .expect("wallet")
-    }
-
-    pub(in crate::xrpl::txspec) fn spec(name: &str) -> &'static TxSpec {
-        super::super::lookup(name).unwrap_or_else(|| panic!("{name} registered"))
-    }
-
-    /// Run every `(type, fields, None = accepted / Some(error substring))` through `validate`.
-    pub(in crate::xrpl::txspec) fn run_cases(cases: Vec<(&str, Fields, Option<&str>)>) {
-        for (tx_type, fields, want) in cases {
-            let got = spec(tx_type).validate(&fields);
-            match want {
-                None => assert!(got.is_ok(), "{tx_type} {fields:?} should pass: {got:?}"),
-                Some(needle) => {
-                    let err = got.expect_err(&format!("{tx_type} {fields:?} should fail"));
-                    assert!(err.contains(needle), "{tx_type} {fields:?}: {err:?}");
-                }
-            }
-        }
-    }
 
     /// TC-300: per-type field validation — CredentialType 64 / 65 bytes, URI 128 / 129, DID field
     /// 256 / 257 bytes, at-least-one rules, Oracle id / provider / asset class / series limits,
@@ -881,7 +846,7 @@ pub(super) mod tests {
                 Some("DomainID: required"),
             ),
         ];
-        run_cases(cases);
+        run_cases(&cases);
     }
 
     /// TC-308: the flat grammars — `PriceDataSeries` (decimal price → hex, delete form, bad
@@ -1193,32 +1158,11 @@ pub(super) mod tests {
         use tokio::net::TcpListener;
         use tokio::sync::mpsc;
 
-        fn result_for(method: &str) -> Value {
-            match method {
-                "server_info" => json!({"info": {"network_id": 1, "validated_ledger": {"seq": 1}}}),
-                "account_info" => json!({"account_data": {
-                    "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "Balance": "10000000",
-                    "Sequence": 7, "OwnerCount": 0, "Flags": 0
-                }}),
-                "simulate" => json!({
-                    "engine_result": "tesSUCCESS",
-                    "ledger_index": 80_000_000,
-                    "tx_json": {"Sequence": 7, "Fee": "15"}
-                }),
-                "submit" => json!({"engine_result": "tesSUCCESS", "tx_json": {"hash": "ABC"}}),
-                other => panic!("unexpected local RPC method: {other}"),
-            }
-        }
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
         let url = format!("http://{}", listener.local_addr().expect("addr"));
         let server = tokio::spawn(rpc_mock::serve(listener, 4, result_for));
         let rpc = RpcClient::connect(&url).expect("rpc client");
-        let credential = crate::signing::credential_from_secrets(
-            Some(&secrecy::SecretString::from(crate::test_support::TEST_SEED)),
-            None,
-        )
-        .expect("credential")
-        .expect("seed set");
+        let credential = credential();
         let (tx, mut rx) = mpsc::unbounded_channel();
         let params = |fields: &[(&str, &str)]| GenericTxSubmitParams {
             tx_type: "DIDSet".into(),
