@@ -1,4 +1,7 @@
-use std::{borrow::Cow, time::Duration};
+use std::{
+    borrow::Cow,
+    time::{Duration, Instant},
+};
 
 use futures::StreamExt;
 use serde_json::Value;
@@ -21,6 +24,18 @@ const WS_READ_TIMEOUT: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(30)
 };
+
+/// A WS session must stay subscribed at least this long before a drop resets backoff;
+/// otherwise flapping sessions keep escalating instead of hammering the server every 2 s.
+const MIN_STABLE_WS_SESSION: Duration = Duration::from_secs(30);
+
+fn reconnect_backoff_secs(prev: u64, subscribed: bool, elapsed: Duration) -> u64 {
+    if subscribed && elapsed >= MIN_STABLE_WS_SESSION {
+        next_backoff_secs(0)
+    } else {
+        next_backoff_secs(prev)
+    }
+}
 
 /// Emit one poll trigger per ledger index within a WebSocket session.
 fn should_emit_ledger_trigger(last: Option<u32>, current: u32) -> bool {
@@ -83,6 +98,7 @@ async fn drive_ws_reconnect_loop(
         } else {
             connected.ws_url()
         };
+        let started = Instant::now();
         let mut subscribed = false;
         match connect_and_subscribe(
             url,
@@ -99,11 +115,9 @@ async fn drive_ws_reconnect_loop(
             Err(e) => {
                 if !custom_ws && *network_watch.borrow() != connected {
                     backoff_secs = 0; // the session ended because the network switched
-                } else if subscribed {
-                    // Live session ended — restart backoff from the floor.
-                    backoff_secs = next_backoff_secs(0);
                 } else {
-                    backoff_secs = next_backoff_secs(backoff_secs);
+                    backoff_secs =
+                        reconnect_backoff_secs(backoff_secs, subscribed, started.elapsed());
                 }
                 tracing::warn!(
                     delay_secs = backoff_secs,
@@ -254,7 +268,7 @@ async fn connect_and_subscribe(
 
 #[cfg(test)]
 mod tests {
-    use super::should_emit_ledger_trigger;
+    use super::{MIN_STABLE_WS_SESSION, reconnect_backoff_secs, should_emit_ledger_trigger};
 
     /// TC-103: duplicate ledger-close events emit one trigger per ledger index
     #[test]
@@ -263,6 +277,31 @@ mod tests {
         assert!(should_emit_ledger_trigger(None, 100));
         assert!(!should_emit_ledger_trigger(Some(100), 100));
         assert!(should_emit_ledger_trigger(Some(100), 101));
+    }
+
+    #[test]
+    fn reconnect_backoff_escalates_on_flapping_and_resets_after_stable_session() {
+        use std::time::Duration;
+
+        let short = MIN_STABLE_WS_SESSION - Duration::from_secs(1);
+        // Flapping subscribed sessions escalate instead of resetting to 2 s forever.
+        let mut backoff = 0;
+        let mut seq = Vec::new();
+        for _ in 0..7 {
+            backoff = reconnect_backoff_secs(backoff, true, short);
+            seq.push(backoff);
+        }
+        assert_eq!(seq, [2, 4, 8, 16, 32, 60, 60]);
+
+        // Unsubscribed sessions never reset even if the handshake hung past the threshold.
+        assert_eq!(reconnect_backoff_secs(8, false, MIN_STABLE_WS_SESSION), 16);
+
+        // Dropping after a stable subscribed session resets backoff to the floor.
+        assert_eq!(reconnect_backoff_secs(60, true, MIN_STABLE_WS_SESSION), 2);
+        assert_eq!(
+            reconnect_backoff_secs(32, true, MIN_STABLE_WS_SESSION + Duration::from_secs(60)),
+            2
+        );
     }
 
     /// TC-227: local WebSocket fixture — subscribe carries the watched account + ledger stream;

@@ -121,7 +121,11 @@ pub const CREATE: TxSpec = TxSpec {
 
 fn maximum_amount_ok(v: &str) -> Result<(), String> {
     match v.parse::<u64>() {
-        Ok(n) if v.bytes().all(|b| b.is_ascii_digit()) && (1..=i64::MAX as u64).contains(&n) => {
+        Ok(n)
+            if !v.starts_with('0')
+                && v.bytes().all(|b| b.is_ascii_digit())
+                && (1..=i64::MAX as u64).contains(&n) =>
+        {
             Ok(())
         }
         _ => Err(format!("expected an integer 1..={}", i64::MAX)),
@@ -360,6 +364,16 @@ mod tests {
             (
                 "MPTokenIssuanceCreate",
                 f(&[("MaximumAmount", "1.5")]),
+                Some("MaximumAmount"),
+            ),
+            (
+                "MPTokenIssuanceCreate",
+                f(&[("MaximumAmount", "007")]),
+                Some("MaximumAmount"),
+            ),
+            (
+                "MPTokenIssuanceCreate",
+                f(&[("MaximumAmount", "01")]),
                 Some("MaximumAmount"),
             ),
             (

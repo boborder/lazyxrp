@@ -291,9 +291,20 @@ pub const DEPOSIT_PREAUTH: TxSpec = TxSpec {
     sign: deposit_preauth_sign,
 };
 
-fn deposit_preauth_check(f: &Fields, _account: Option<&str>) -> Result<(), String> {
+fn deposit_preauth_check(f: &Fields, account: Option<&str>) -> Result<(), String> {
     match (val(f, "Authorize"), val(f, "Unauthorize")) {
-        (Some(_), None) | (None, Some(_)) => Ok(()),
+        (Some(a), None) => {
+            if account == Some(a) {
+                return Err("Authorize: cannot preauthorize your own account".into());
+            }
+            Ok(())
+        }
+        (None, Some(u)) => {
+            if account == Some(u) {
+                return Err("Unauthorize: cannot unauthorize your own account".into());
+            }
+            Ok(())
+        }
         _ => Err("Authorize/Unauthorize: set exactly one".into()),
     }
 }
@@ -379,7 +390,7 @@ fn parse_signer_entries(text: &str) -> Result<Vec<(String, u16)>, String> {
     Ok(out)
 }
 
-fn signer_list_check(f: &Fields, _account: Option<&str>) -> Result<(), String> {
+fn signer_list_check(f: &Fields, account: Option<&str>) -> Result<(), String> {
     let quorum = val(f, "SignerQuorum")
         .map(|v| {
             v.parse::<u32>()
@@ -398,6 +409,11 @@ fn signer_list_check(f: &Fields, _account: Option<&str>) -> Result<(), String> {
         }
         (_, true) => Err("SignerEntries: required unless SignerQuorum is 0 (delete)".into()),
         (q, false) => {
+            if let Some(acc) = account
+                && entries.iter().any(|(a, _)| a == acc)
+            {
+                return Err("SignerEntries: cannot include the sender account".into());
+            }
             let sum: u32 = entries.iter().map(|(_, w)| u32::from(*w)).sum();
             if q > sum {
                 Err(format!("SignerQuorum: {q} exceeds the total weight {sum}"))
@@ -1001,6 +1017,56 @@ mod tests {
             .unwrap();
         let e = (CLAWBACK.build_json)(&account, &own_clawback, 1).expect_err("clawback from self");
         assert!(e.to_string().contains("IssuerMustNotEqualAccount"), "{e}");
+    }
+
+    #[test]
+    fn account_checks_reject_self_reference() {
+        let err = DEPOSIT_PREAUTH
+            .check_for_account(B, &f(&[("Authorize", B)]))
+            .unwrap_err();
+        assert!(
+            err.contains("cannot preauthorize your own account"),
+            "{err}"
+        );
+
+        let err = DEPOSIT_PREAUTH
+            .check_for_account(B, &f(&[("Unauthorize", B)]))
+            .unwrap_err();
+        assert!(err.contains("cannot unauthorize your own account"), "{err}");
+
+        assert!(
+            DEPOSIT_PREAUTH
+                .check_for_account(B, &f(&[("Authorize", C)]))
+                .is_ok()
+        );
+        assert!(
+            DEPOSIT_PREAUTH
+                .check_for_account(B, &f(&[("Unauthorize", C)]))
+                .is_ok()
+        );
+
+        let err = SIGNER_LIST_SET
+            .check_for_account(
+                B,
+                &f(&[
+                    ("SignerQuorum", "1"),
+                    ("SignerEntries", &format!("{C}:1,{B}:1")),
+                ]),
+            )
+            .unwrap_err();
+        assert!(err.contains("cannot include the sender account"), "{err}");
+
+        assert!(
+            SIGNER_LIST_SET
+                .check_for_account(
+                    B,
+                    &f(&[
+                        ("SignerQuorum", "1"),
+                        ("SignerEntries", &format!("{C}:1,{D}:1")),
+                    ]),
+                )
+                .is_ok()
+        );
     }
 
     /// TC-263: the generic submit path carries this family end to end against a local RPC mock —

@@ -117,10 +117,10 @@ pub fn parse_xrpl_toml(
     for v in validators {
         if let Some(table) = v.as_table()
             && let Some(key) = table.get("public_key").and_then(|k| k.as_str())
-            && (key.eq_ignore_ascii_case(expected_pubkey)
-                || expected
-                    .as_ref()
-                    .is_some_and(|e| key_bytes(key).as_ref() == Some(e)))
+            && match expected.as_ref() {
+                Some(e) => key_bytes(key).as_ref() == Some(e),
+                None => key == expected_pubkey,
+            }
         {
             toml_data.validator_found = true;
             toml_data.attestation = table
@@ -184,7 +184,7 @@ mod tests {
         }
     }
 
-    /// TC-142: parse_xrpl_toml — a validator whose public_key matches (case-insensitive) is
+    /// TC-142: parse_xrpl_toml — a validator whose public_key matches (case-insensitive for hex) is
     /// found and carries its attestation through; a non-matching key is not found.
     #[test]
     fn parse_xrpl_toml_matches_or_misses_validator() {
@@ -226,14 +226,14 @@ public_key = "OTHER"
                 desc: "matching validator carries its attestation",
                 text: r#"
 [[VALIDATORS]]
-public_key = "KEY1"
+public_key = "AA11"
 attestation = "sig-bytes"
 
 [[VALIDATORS]]
-public_key = "KEY2"
+public_key = "BB22"
 attestation = "other-sig"
 "#,
-                key: "key2",
+                key: "bb22",
                 expected_found: true,
                 expected_count: 2,
                 expected_attestation: Some("other-sig"),
@@ -299,5 +299,48 @@ mod node_key_tests {
         let mut other = bytes.clone();
         other[5] ^= 1;
         assert!(!found(&toml, &hex::encode_upper(other)));
+    }
+
+    #[test]
+    fn toml_base58_is_case_sensitive_while_hex_is_case_insensitive() {
+        const NODE_KEY: &str = "nHBidG3pZK11zQD6kpNDoAhDxH6WLGui6ZxSbUx7LSqLHsgzMPec";
+        let bytes =
+            xrpl::core::addresscodec::decode_node_public_key(NODE_KEY).expect("valid nH key");
+        let hex_key = hex::encode_upper(&bytes);
+        let mixed_hex: String = hex_key
+            .chars()
+            .enumerate()
+            .map(|(i, c)| {
+                if i % 2 == 0 {
+                    c.to_ascii_lowercase()
+                } else {
+                    c.to_ascii_uppercase()
+                }
+            })
+            .collect();
+        let altered_b58: String = NODE_KEY
+            .chars()
+            .map(|c| {
+                if c.is_ascii_uppercase() {
+                    c.to_ascii_lowercase()
+                } else {
+                    c.to_ascii_uppercase()
+                }
+            })
+            .collect();
+        assert_ne!(altered_b58, NODE_KEY);
+
+        let found = |pub_key: &str, expected: &str| {
+            let text = format!("[[VALIDATORS]]\npublic_key = \"{pub_key}\"\n");
+            parse_xrpl_toml(&text, expected, "example.com")
+                .unwrap()
+                .validator_found
+        };
+
+        assert!(!found(&altered_b58, NODE_KEY));
+        assert!(!found(NODE_KEY, &altered_b58));
+        assert!(found(&hex_key, &mixed_hex));
+        assert!(found(&mixed_hex, &hex_key));
+        assert!(found(NODE_KEY, &mixed_hex));
     }
 }

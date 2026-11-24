@@ -475,19 +475,22 @@ impl RpcClient {
             self.rpc_value("book_offers", ask_params),
         );
 
-        let bid_value = match bid_resp {
-            Ok(value) => value,
-            Err(e) => {
-                tracing::warn!("book_offers bid error: {e}");
-                Value::Null
+        let (bid_value, ask_value) = match (bid_resp, ask_resp) {
+            (Err(bid_err), Err(ask_err)) => {
+                return Err(color_eyre::eyre::eyre!(
+                    "book_offers failed on both sides: bid={bid_err}; ask={ask_err}"
+                ));
             }
-        };
-        let ask_value = match ask_resp {
-            Ok(value) => value,
-            Err(e) => {
-                tracing::warn!("book_offers ask error: {e}");
-                Value::Null
-            }
+            (bid_res, ask_res) => (
+                bid_res.unwrap_or_else(|e| {
+                    tracing::warn!("book_offers bid error: {e}");
+                    Value::Null
+                }),
+                ask_res.unwrap_or_else(|e| {
+                    tracing::warn!("book_offers ask error: {e}");
+                    Value::Null
+                }),
+            ),
         };
 
         let bid_price = book_offer_best_price(&bid_value, false);
@@ -1071,6 +1074,51 @@ mod tests {
         let sent = &requests[0]["params"][0]["tx_json"];
         assert!(!sent.to_string().contains("null"), "{sent}");
         assert_eq!(sent["Memos"][0]["Memo"]["MemoData"], json!(memo));
+    }
+
+    #[tokio::test]
+    async fn book_mid_price_errors_when_both_sides_fail() {
+        use crate::test_support::rpc_mock;
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(rpc_mock::serve_raw(
+            listener,
+            2,
+            |_| json!({"result": {"error": "invalidParams", "error_code": 31, "error_message": "bad book"}}),
+        ));
+        let rpc = RpcClient::connect(&url).unwrap();
+        let err = rpc
+            .book_mid_price("USD", "rIssuer")
+            .await
+            .expect_err("dual book_offers failure must error");
+        assert!(err.to_string().contains("both sides"), "{err}");
+        assert!(err.to_string().contains("bad book"), "{err}");
+        server.await.unwrap().unwrap();
+
+        // Partial resilience: if only one side errors, return Ok using the surviving side.
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(rpc_mock::serve_raw(listener, 2, |body| {
+            if body["params"][0]["taker_gets"]["currency"] == "XRP" {
+                json!({"result": {"error": "invalidParams", "error_code": 31, "error_message": "bid failed"}})
+            } else {
+                json!({"result": {"offers": []}})
+            }
+        }));
+        let rpc = RpcClient::connect(&url).unwrap();
+        let price = rpc
+            .book_mid_price("USD", "rIssuer")
+            .await
+            .expect("single-side failure keeps partial resilience");
+        assert_eq!(price.bid, "-");
+        assert_eq!(price.ask, "-");
+        assert_eq!(price.mid, "-");
+        server.await.unwrap().unwrap();
     }
 }
 

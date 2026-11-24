@@ -221,6 +221,16 @@ fn source_amount_sort_key(value: &Value) -> f64 {
         .unwrap_or(f64::MAX)
 }
 
+fn source_currency_group(value: &Value) -> (bool, &str, &str) {
+    if value.is_string() {
+        (false, "", "")
+    } else {
+        let currency = value.get("currency").and_then(Value::as_str).unwrap_or("");
+        let issuer = value.get("issuer").and_then(Value::as_str).unwrap_or("");
+        (true, currency, issuer)
+    }
+}
+
 pub fn path_find_snapshot(result: &RipplePathFindResult, quote_label: &str) -> PathFindSnapshot {
     PathFindSnapshot {
         dest_summary: format_path_amount(&result.destination_amount, quote_label),
@@ -231,8 +241,12 @@ pub fn path_find_snapshot(result: &RipplePathFindResult, quote_label: &str) -> P
 pub fn path_find_rows_from(result: &RipplePathFindResult) -> Vec<PathFindRow> {
     let mut alternatives = result.alternatives.clone();
     alternatives.sort_by(|a, b| {
-        source_amount_sort_key(&a.source_amount)
-            .total_cmp(&source_amount_sort_key(&b.source_amount))
+        source_currency_group(&a.source_amount)
+            .cmp(&source_currency_group(&b.source_amount))
+            .then_with(|| {
+                source_amount_sort_key(&a.source_amount)
+                    .total_cmp(&source_amount_sort_key(&b.source_amount))
+            })
             .then_with(|| path_hop_count(&a.paths_computed).cmp(&path_hop_count(&b.paths_computed)))
     });
     alternatives
@@ -606,6 +620,54 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].send, "1.000000 XRP");
         assert_eq!(rows[1].send, "2.000000 XRP");
+    }
+
+    #[test]
+    fn path_find_rows_groups_by_currency_and_sorts_numerically() {
+        let alt = |source_amount: Value, hops: usize| PathAlternative {
+            paths_computed: if hops == 0 {
+                json!([])
+            } else {
+                json!([vec![json!({"currency": "USD"}); hops]])
+            },
+            source_amount,
+        };
+        let result = RipplePathFindResult {
+            alternatives: vec![
+                alt(json!({"currency": "USD", "issuer": "rB", "value": "5"}), 0),
+                alt(json!("2000000"), 0),
+                alt(
+                    json!({"currency": "USD", "issuer": "rA", "value": "NaN"}),
+                    0,
+                ),
+                alt(json!({"currency": "USD", "issuer": "rA", "value": "10"}), 0),
+                alt(json!("1000000"), 2),
+                alt(json!("1000000"), 1),
+                alt(json!({"currency": "EUR", "issuer": "rA", "value": "3"}), 0),
+                alt(json!({"currency": "USD", "issuer": "rA", "value": "2"}), 0),
+            ],
+            destination_account: "rDest".into(),
+            destination_amount: json!({"currency": "USD", "value": "1"}),
+            source_account: "rSrc".into(),
+        };
+        let rows = path_find_rows_from(&result);
+        let summary: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|r| (r.send.as_str(), r.hops.as_str()))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("1.000000 XRP", "1 hop"),
+                ("1.000000 XRP", "2 hops"),
+                ("2.000000 XRP", "direct"),
+                ("3 EUR", "direct"),
+                ("2 USD", "direct"),
+                ("10 USD", "direct"),
+                ("NaN USD", "direct"),
+                ("5 USD", "direct"),
+            ]
+        );
     }
 
     /// TC-192: quote source currency — Send max prefix wins, IOU Amount defaults to XRP,
