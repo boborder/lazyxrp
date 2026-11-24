@@ -306,8 +306,8 @@ fn deposit_preauth_tx(
 ) -> color_eyre::Result<DepositPreauth<'static>> {
     Ok(DepositPreauth {
         common_fields: common_fields!(account, DepositPreauth, sequence, fee_lls),
-        authorize: address(f, "Authorize")?.map(Into::into),
-        unauthorize: address(f, "Unauthorize")?.map(Into::into),
+        authorize: address(f, "Authorize").map(Into::into),
+        unauthorize: address(f, "Unauthorize").map(Into::into),
         ..Default::default()
     })
 }

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::format::format_ripple_time_utc;
 use super::types::{DunlSummary, DunlValidatorRow};
+use super::util::sanitize_text;
 
 /// XRPL Foundation decentralized UNL publisher (read-only HTTPS).
 pub const XRPLF_DUNL_URL: &str = "https://unl.xrplf.org";
@@ -143,8 +144,9 @@ fn parse_validator_manifest_bytes(data: &[u8]) -> Option<ValidatorManifestMeta> 
                     1 => master_public_key = Some(validator_key_bytes_to_hex(&blob)),
                     7 => {
                         let text = std::str::from_utf8(&blob).ok()?;
-                        if !text.is_empty() {
-                            domain = Some(text.to_string());
+                        let clean = sanitize_text(text, 256);
+                        if !clean.is_empty() {
+                            domain = Some(clean);
                         }
                     }
                     _ => {}
@@ -229,7 +231,7 @@ pub(crate) fn parse_xrplf_dunl_json(text: &str) -> color_eyre::Result<DunlSummar
                     let has_manifest = manifest_b64.is_some();
                     let meta = manifest_b64.and_then(parse_validator_manifest_b64);
                     Some(DunlValidatorRow {
-                        validation_public_key: validation_public_key.to_string(),
+                        validation_public_key: sanitize_text(validation_public_key, 128),
                         has_manifest,
                         domain: meta.as_ref().and_then(|m| m.domain.clone()),
                         sequence: meta.as_ref().and_then(|m| m.sequence),

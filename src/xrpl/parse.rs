@@ -177,7 +177,11 @@ fn parse_price_stats(set: &Value) -> PriceStats {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string(),
-        size: set.get("size").and_then(Value::as_u64).unwrap_or(0) as u32,
+        size: set
+            .get("size")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(0),
         standard_deviation: set
             .get("standard_deviation")
             .and_then(Value::as_str)
@@ -277,8 +281,7 @@ pub(crate) fn parse_amm_info_value(value: &Value) -> AmmSummary {
     let amm = value
         .get("result")
         .and_then(|v| v.get("amm"))
-        .cloned()
-        .unwrap_or_default();
+        .unwrap_or(&Value::Null);
     let lp = |k: &str| {
         amm.get("lp_token")
             .and_then(|t| t.get(k))
@@ -360,7 +363,8 @@ pub(crate) fn parse_account_tx_page(mut value: Value, watch_address: &str) -> Ac
                 .unwrap_or_else(|| "-".into());
             let ledger_index = ledger_outer
                 .or_else(|| tx.get("ledger_index").and_then(Value::as_u64))
-                .unwrap_or(0) as u32;
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(0);
 
             TxRow {
                 hash,
@@ -412,10 +416,16 @@ pub(crate) fn parse_book_offers_value(value: &Value) -> Vec<OfferRow> {
                 (false, true) => 1.0 / 1_000_000.0,
                 _ => 1.0,
             };
-            let price = if let Ok(q) = quality.parse::<f64>() {
-                format!("{:.6}", q * scale)
-            } else {
-                "-".to_string()
+            let price = match quality.parse::<f64>() {
+                Ok(q) if q.is_finite() && q > 0.0 => {
+                    let scaled = q * scale;
+                    if scaled.is_finite() {
+                        format!("{scaled:.6}")
+                    } else {
+                        "-".to_string()
+                    }
+                }
+                _ => "-".to_string(),
             };
             OfferRow {
                 quality,
@@ -605,11 +615,15 @@ pub(crate) fn book_offer_best_price(value: &Value, invert: bool) -> Option<f64> 
         .get("quality")
         .and_then(|v| v.as_str().and_then(|s| s.parse::<f64>().ok()))
         .or_else(|| first.get("quality").and_then(Value::as_f64))?;
-    if invert {
-        Some(1_000_000.0 / quality)
-    } else {
-        Some(quality * 1_000_000.0)
+    if !quality.is_finite() || quality <= 0.0 {
+        return None;
     }
+    let price = if invert {
+        1_000_000.0 / quality
+    } else {
+        quality * 1_000_000.0
+    };
+    price.is_finite().then_some(price)
 }
 
 pub(crate) fn book_currency(currency: &str, issuer: Option<&str>) -> Value {
@@ -705,7 +719,7 @@ fn summarize_ledger_object(ledger_object_json: &Value) -> String {
         _ => {
             let raw_json = ledger_object_json.to_string();
             let truncated_json = raw_json.chars().take(88).collect::<String>();
-            if raw_json.len() > 88 {
+            if raw_json.chars().nth(88).is_some() {
                 format!("{truncated_json}…")
             } else {
                 truncated_json
@@ -839,9 +853,6 @@ mod tests {
     /// TC-016
     ///
     /// TC-104: account_tx marker survives parsing for next-page requests
-    ///
-    /// TC-089 (I-7): `account_tx` RPC not-found maps to an empty page at the
-    /// client boundary; other errors are not treated as not-found.
     #[test]
     fn parse_account_tx_contract() {
         // parse account tx maps transactions and classifies direction
@@ -931,12 +942,16 @@ mod tests {
                         "TakerGets": {"currency": "USD", "value": "2", "issuer": "rI"},
                         "TakerPays": {"currency": "EUR", "value": "1", "issuer": "rI"}
                     },
-                    { "quality": "oops" }
+                    { "quality": "oops" },
+                    { "quality": "0" },
+                    { "quality": "NaN" },
+                    { "quality": "inf" },
+                    { "quality": "-1" }
                 ]
             }
         });
         let rows = parse_book_offers_value(&v);
-        assert_eq!(rows.len(), 5);
+        assert_eq!(rows.len(), 9);
         assert_eq!(rows[0].quality, "0.5");
         assert_eq!(rows[0].price, "500000.000000");
         assert_eq!(rows[0].taker_gets, "1.000000");
@@ -948,6 +963,9 @@ mod tests {
         assert_eq!(rows[3].price, "0.500000");
         assert_eq!(rows[4].quality, "oops");
         assert_eq!(rows[4].price, "-");
+        for row in &rows[5..9] {
+            assert_eq!(row.price, "-", "quality={}", row.quality);
+        }
     }
 
     /// TC-218: escrow rows keep owner/destination/times/condition; `Sequence` is used when present.
@@ -972,7 +990,7 @@ mod tests {
             ),
             (Some(800), Some(900), Some(7))
         );
-        assert_eq!(rows[0].amount, format_amount(Some(&json!("1500000"))));
+        assert_eq!(rows[0].amount, "1.500000");
         assert!(!rows[0].has_condition && rows[1].has_condition);
         assert_eq!(
             (rows[1].offer_sequence, rows[1].previous_txn_id.as_str()),
@@ -1028,6 +1046,18 @@ mod tests {
             Some(2_000_000.0)
         );
         assert_eq!(book_offer_best_price(&book(json!("abc")), false), None);
+        for bad in ["0", "NaN", "inf", "-1"] {
+            assert_eq!(
+                book_offer_best_price(&book(json!(bad)), false),
+                None,
+                "{bad}"
+            );
+            assert_eq!(
+                book_offer_best_price(&book(json!(bad)), true),
+                None,
+                "{bad}"
+            );
+        }
         assert_eq!(book_offer_best_price(&json!({ "result": {} }), false), None);
         assert_eq!(
             book_offer_best_price(&json!({ "result": { "offers": [] } }), false),

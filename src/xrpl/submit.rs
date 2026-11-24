@@ -41,7 +41,7 @@ pub(crate) async fn simulate_tx_requiring_tes_success(
 }
 
 /// Production-network guard, then the signing wallet — the first step of every XRPL write.
-pub(super) fn resolve_submit_wallet<E>(
+fn resolve_submit_wallet<E>(
     network: &Network,
     skip_mainnet_prompt: bool,
     signing_credential: Option<&crate::signing::SigningCredential>,
@@ -85,11 +85,8 @@ pub(super) fn send_action(action_tx: &UnboundedSender<Action>, action: Action) -
     }
 }
 
-pub(super) fn send_submit_failure<E>(
-    action_tx: &UnboundedSender<Action>,
-    submit_err: E,
-    message: String,
-) where
+fn send_submit_failure<E>(action_tx: &UnboundedSender<Action>, submit_err: E, message: String)
+where
     E: Fn(String) -> Action,
 {
     send_action(action_tx, submit_err(message));
@@ -97,7 +94,7 @@ pub(super) fn send_submit_failure<E>(
 }
 
 /// Endpoint network check (TC-203) then `account_info` — the shared entry of every XRPL write.
-pub(super) async fn fetch_account_summary_for_submit<E>(
+async fn fetch_account_summary_for_submit<E>(
     rpc: &RpcClient,
     network: &Network,
     account: &str,
@@ -131,10 +128,10 @@ where
     }
 }
 
-pub(super) async fn finalize_simulate_sign_submit<E, FO, FS>(
+async fn finalize_simulate_sign_submit<E, FO, FS>(
     rpc: &RpcClient,
     action_tx: &UnboundedSender<Action>,
-    sim: SimulateResult,
+    fill: signing::SimulatedFill,
     sign_blob: FS,
     submit_err: E,
     on_ok: FO,
@@ -143,14 +140,6 @@ pub(super) async fn finalize_simulate_sign_submit<E, FO, FS>(
     FS: FnOnce(signing::SimulatedFill) -> color_eyre::Result<String>,
     FO: FnOnce(String) -> Vec<Action>,
 {
-    let fill = match signing::sequence_fee_ledger_from_simulate(&sim.tx_json) {
-        Ok(v) => v,
-        Err(e) => {
-            send_action(action_tx, submit_err(format!("{e}")));
-            return;
-        }
-    };
-
     let blob = match signing::with_network_id(rpc.network_id(), || sign_blob(fill)) {
         Ok(b) => b,
         Err(e) => {
@@ -178,7 +167,7 @@ pub(super) async fn finalize_simulate_sign_submit<E, FO, FS>(
 
 /// Unwrap a validation Result; on error, send `submit_err` and give the caller
 /// a `None` to return on.
-pub(super) fn unwrap_or_submit_err<T, E>(
+fn unwrap_or_submit_err<T, E>(
     result: Result<T, impl std::fmt::Display>,
     submit_err: E,
     action_tx: &UnboundedSender<Action>,
@@ -197,7 +186,7 @@ where
 
 /// Shared tail of every XRPL submit: build tx_json, simulate for tesSUCCESS,
 /// then sign + submit via [`finalize_simulate_sign_submit`].
-pub(super) async fn simulate_then_finalize<E, FS, FO>(
+async fn simulate_then_finalize<E, FS, FO>(
     rpc: &RpcClient,
     action_tx: &UnboundedSender<Action>,
     submit_err: E,
@@ -223,28 +212,35 @@ pub(super) async fn simulate_then_finalize<E, FS, FO>(
             return;
         }
     };
-    finalize_simulate_sign_submit(rpc, action_tx, sim, sign_blob, submit_err, on_ok).await;
+    let Some(fill) = unwrap_or_submit_err(
+        signing::sequence_fee_ledger_from_simulate(&sim.tx_json),
+        submit_err,
+        action_tx,
+    ) else {
+        return;
+    };
+    finalize_simulate_sign_submit(rpc, action_tx, fill, sign_blob, submit_err, on_ok).await;
 }
 
 /// The per-transaction steps of a write, named so they cannot be swapped at a call site:
 /// `build(account, sequence)` makes the tx_json to simulate, `sign(wallet, account, fill)` the
 /// signed blob, `on_ok(hash)` the follow-up actions; `submit_err` wraps any failure into the
 /// panel's error action.
-pub(super) struct SubmitPlan<E, B, S, O>
+struct SubmitPlan<E, B, S, O>
 where
     E: Fn(String) -> Action + Copy,
     B: FnOnce(&str, u32) -> color_eyre::Result<Value>,
     S: FnOnce(&xrpl::wallet::Wallet, &str, signing::SimulatedFill) -> color_eyre::Result<String>,
     O: FnOnce(String) -> Vec<Action>,
 {
-    pub(super) submit_err: E,
-    pub(super) build: B,
-    pub(super) sign: S,
-    pub(super) on_ok: O,
+    submit_err: E,
+    build: B,
+    sign: S,
+    on_ok: O,
 }
 
 /// Account fetch → build tx_json → simulate → sign → submit for an already-resolved wallet.
-pub(super) async fn run_submit_with_wallet<E, B, S, O>(
+async fn run_submit_with_wallet<E, B, S, O>(
     rpc: &RpcClient,
     network: &Network,
     wallet: &xrpl::wallet::Wallet,
@@ -280,7 +276,7 @@ pub(super) async fn run_submit_with_wallet<E, B, S, O>(
 }
 
 /// Mainnet guard + wallet, then [`run_submit_with_wallet`]. Callers validate inputs first.
-pub(super) async fn run_submit<E, B, S, O>(
+async fn run_submit<E, B, S, O>(
     rpc: &RpcClient,
     network: &Network,
     skip_mainnet_prompt: bool,
@@ -307,7 +303,7 @@ pub(super) async fn run_submit<E, B, S, O>(
     run_submit_with_wallet(rpc, network, &wallet, action_tx, plan).await;
 }
 
-pub(super) fn account_set_params_nonempty(p: &AccountSetSubmitParams) -> bool {
+fn account_set_params_nonempty(p: &AccountSetSubmitParams) -> bool {
     let ds = p.domain_ascii.trim();
     let ts = p.tick_size.trim();
     let tr = p.transfer_rate.trim();
@@ -503,6 +499,15 @@ pub(super) async fn submit_offer_create_transaction(
     ) else {
         return;
     };
+    if unwrap_or_submit_err(
+        signing::validate_offer_specs(&taker_gets, &taker_pays),
+        submit_err,
+        action_tx,
+    )
+    .is_none()
+    {
+        return;
+    }
 
     run_submit(
         rpc,
@@ -1061,6 +1066,13 @@ pub(super) async fn submit_payment_transaction(
     signing_credential: Option<&crate::signing::SigningCredential>,
 ) {
     let submit_err = Action::PaymentSubmitErr;
+    if params.iou_currency.is_some() != params.iou_issuer.is_some() {
+        send_action(
+            action_tx,
+            submit_err("IOU payment requires both currency and issuer".into()),
+        );
+        return;
+    }
     let iou = params
         .iou_currency
         .as_deref()
@@ -1158,15 +1170,16 @@ pub(super) async fn submit_payment_transaction(
         }
     };
 
-    let fee_drops = match signing::sequence_fee_ledger_from_simulate(&sim.tx_json) {
-        Ok(fill) => fill.fee_drops,
-        Err(e) => {
-            send_action(action_tx, submit_err(format!("{e}")));
-            return;
-        }
+    let Some(fill) = unwrap_or_submit_err(
+        signing::sequence_fee_ledger_from_simulate(&sim.tx_json),
+        submit_err,
+        action_tx,
+    ) else {
+        return;
     };
+    let fee_drops = fill.fee_drops;
 
-    let balance_drops = xrp_to_drops(&account_info.balance_xrp).unwrap_or(0);
+    let balance_drops = account_info.balance_drops;
     let total_need = xrp_debit_drops.saturating_add(u64::from(fee_drops));
     if balance_drops < total_need {
         send_action(
@@ -1187,8 +1200,8 @@ pub(super) async fn submit_payment_transaction(
     finalize_simulate_sign_submit(
         rpc,
         action_tx,
-        sim,
-        |fill| signing::create_and_sign_payment(&wallet, &account, &payment, fill),
+        fill,
+        |f| signing::create_and_sign_payment(&wallet, &account, &payment, f),
         submit_err,
         |hash| {
             vec![
@@ -1235,8 +1248,8 @@ fn plan_direct_mint(
     )?;
     let destination =
         resolve_payment_destination(params.core_vault_xrpl.trim()).map_err(|e| format!("{e}"))?;
-    if destination.destination_tag.is_some() {
-        return Err("Core Vault destination must be classic address (no X-address tag)".into());
+    if destination.xaddress_is_test.is_some() {
+        return Err("Core Vault destination must be classic address (no X-address)".into());
     }
     Ok(DirectMintPlan {
         memo,
@@ -1321,15 +1334,16 @@ pub(super) async fn submit_fxrp_direct_mint_payment(
         }
     };
 
-    let fee_drops = match signing::sequence_fee_ledger_from_simulate(&sim.tx_json) {
-        Ok(fill) => fill.fee_drops,
-        Err(e) => {
-            send_action(action_tx, submit_err(format!("{e}")));
-            return;
-        }
+    let Some(fill) = unwrap_or_submit_err(
+        signing::sequence_fee_ledger_from_simulate(&sim.tx_json),
+        submit_err,
+        action_tx,
+    ) else {
+        return;
     };
+    let fee_drops = fill.fee_drops;
 
-    let balance_drops = xrp_to_drops(&account_info.balance_xrp).unwrap_or(0);
+    let balance_drops = account_info.balance_drops;
     let total_need = amount_drops.saturating_add(u64::from(fee_drops));
     if balance_drops < total_need {
         send_action(
@@ -1344,8 +1358,8 @@ pub(super) async fn submit_fxrp_direct_mint_payment(
     finalize_simulate_sign_submit(
         rpc,
         action_tx,
-        sim,
-        |fill| signing::create_and_sign_payment(&wallet, &account, &payment, fill),
+        fill,
+        |f| signing::create_and_sign_payment(&wallet, &account, &payment, f),
         submit_err,
         |hash| {
             vec![
@@ -1436,10 +1450,10 @@ pub(super) async fn submit_smart_account_instruction(
     ) else {
         return;
     };
-    if destination.destination_tag.is_some() {
+    if destination.xaddress_is_test.is_some() {
         send_action(
             action_tx,
-            submit_err("operator must be a classic address (no X-address tag)".into()),
+            submit_err("operator must be a classic address (no X-address)".into()),
         );
         return;
     }
@@ -1500,15 +1514,16 @@ pub(super) async fn submit_smart_account_instruction(
         }
     };
 
-    let network_fee_drops = match signing::sequence_fee_ledger_from_simulate(&sim.tx_json) {
-        Ok(fill) => fill.fee_drops,
-        Err(e) => {
-            send_action(action_tx, submit_err(format!("{e}")));
-            return;
-        }
+    let Some(fill) = unwrap_or_submit_err(
+        signing::sequence_fee_ledger_from_simulate(&sim.tx_json),
+        submit_err,
+        action_tx,
+    ) else {
+        return;
     };
+    let network_fee_drops = fill.fee_drops;
 
-    let balance_drops = xrp_to_drops(&account_info.balance_xrp).unwrap_or(0);
+    let balance_drops = account_info.balance_drops;
     let total_need = params
         .fee_drops
         .saturating_add(u64::from(network_fee_drops));
@@ -1526,8 +1541,8 @@ pub(super) async fn submit_smart_account_instruction(
     finalize_simulate_sign_submit(
         rpc,
         action_tx,
-        sim,
-        |fill| signing::create_and_sign_payment(&wallet, &account, &payment, fill),
+        fill,
+        |f| signing::create_and_sign_payment(&wallet, &account, &payment, f),
         submit_err,
         |hash| {
             vec![
@@ -2368,8 +2383,11 @@ mod tests {
         let rpc = RpcClient::connect("http://127.0.0.1:1").expect("rpc client");
         let credential = test_credential();
         let signer = credential.address().expect("address");
-        let xaddr =
+        let xaddr_tag =
             xrpl::core::addresscodec::classic_address_to_xaddress(SA_GENESIS, Some(1), true)
+                .expect("xaddr");
+        let xaddr_notag =
+            xrpl::core::addresscodec::classic_address_to_xaddress(SA_GENESIS, None, true)
                 .expect("xaddr");
 
         type Tweak = fn(&mut SmartAccountInstructionParams);
@@ -2452,9 +2470,10 @@ mod tests {
             assert!(rx.try_recv().is_err(), "{name}: exactly one action");
         }
 
-        // X-address operator (carries a tag) and operator == signing account.
+        // X-address operator (with or without tag) and operator == signing account.
         for (name, operator, expect) in [
-            ("x-address operator", xaddr, "no X-address tag"),
+            ("x-address operator (tagged)", xaddr_tag, "no X-address"),
+            ("x-address operator (tagless)", xaddr_notag, "no X-address"),
             ("operator is signer", signer, "matches source account"),
         ] {
             let mut params = sa_params(false, 1_000_000, 200_000);
@@ -3308,6 +3327,43 @@ mod tests {
                     ["server_info", "account_info", "simulate"]
                 );
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn payment_rejects_half_set_iou_before_rpc() {
+        const DEST: &str = "rrrrrrrrrrrrrrrrrrrrrhoLvTp";
+        let rpc = RpcClient::connect("http://127.0.0.1:1").expect("rpc client");
+        let credential = test_credential();
+        for (iou_currency, iou_issuer) in [
+            (Some("USD".to_string()), None),
+            (None, Some(DEST.to_string())),
+        ] {
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            submit_payment_transaction(
+                &rpc,
+                &Network::Testnet,
+                PaymentSubmitParams {
+                    destination: DEST.into(),
+                    amount: "1".into(),
+                    iou_currency,
+                    iou_issuer,
+                    destination_tag: None,
+                    send_max: None,
+                    skip_mainnet_prompt: false,
+                    network: Network::Testnet,
+                },
+                &tx,
+                Some(&credential),
+            )
+            .await;
+            match rx.try_recv() {
+                Ok(Action::PaymentSubmitErr(m)) => {
+                    assert!(m.contains("both currency and issuer"), "{m}");
+                }
+                other => panic!("expected PaymentSubmitErr, got {other:?}"),
+            }
+            assert!(rx.try_recv().is_err(), "exactly one action");
         }
     }
 }

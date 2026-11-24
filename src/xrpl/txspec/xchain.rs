@@ -21,7 +21,7 @@ use xrpl::models::{Amount, Currency, IssuedCurrency, XChainBridge, XRP, XRPAmoun
 
 use super::{
     Confirm, FieldKind, FieldSpec, Fields, TxSpec, address, common_fields, flag_bits, no_check,
-    parse_drops, required, tx_fns, val,
+    parse_drops, positive_drops, required, tx_fns, val,
 };
 use crate::signing::parse_offer_amount;
 
@@ -150,11 +150,8 @@ fn reward_drops(v: &str) -> Result<(), String> {
     parse_drops(v).map(|_| ())
 }
 
-fn positive_drops(v: &str) -> Result<(), String> {
-    match parse_drops(v)? {
-        0 => Err("XRP drops must be greater than zero".into()),
-        _ => Ok(()),
-    }
+fn positive_drops_ok(v: &str) -> Result<(), String> {
+    positive_drops(v).map(|_| ())
 }
 
 /// `XChainClaimID` is a UInt64 shown in hex (`13f`); never 0.
@@ -263,7 +260,7 @@ pub const CREATE_BRIDGE: TxSpec = TxSpec {
         ),
         field(
             "MinAccountCreateAmount",
-            FieldKind::Custom(positive_drops),
+            FieldKind::Custom(positive_drops_ok),
             false,
             "drops; XRP-XRP bridges only; enables XChainAccountCreateCommit",
         ),
@@ -325,7 +322,7 @@ pub const MODIFY_BRIDGE: TxSpec = TxSpec {
         ),
         field(
             "MinAccountCreateAmount",
-            FieldKind::Custom(positive_drops),
+            FieldKind::Custom(positive_drops_ok),
             false,
             "new minimum in drops; XRP-XRP bridges only",
         ),
@@ -427,7 +424,7 @@ fn create_claim_id_tx(
 ) -> color_eyre::Result<XChainCreateClaimID<'static>> {
     Ok(XChainCreateClaimID {
         common_fields: common_fields!(account, XChainCreateClaimID, sequence, fee_lls),
-        other_chain_source: address(f, "OtherChainSource")?
+        other_chain_source: address(f, "OtherChainSource")
             .ok_or_else(|| eyre!("OtherChainSource: required"))?
             .into(),
         signature_reward: drops_required(f, "SignatureReward")?,
@@ -546,7 +543,7 @@ fn claim_tx(
     Ok(XChainClaim {
         common_fields: common_fields!(account, XChainClaim, sequence, fee_lls),
         amount: amount(f)?,
-        destination: address(f, "Destination")?
+        destination: address(f, "Destination")
             .ok_or_else(|| eyre!("Destination: required"))?
             .into(),
         xchain_bridge: bridge_model(f)?,
@@ -575,7 +572,7 @@ pub const ACCOUNT_CREATE_COMMIT: TxSpec = TxSpec {
         ),
         field(
             "Amount",
-            FieldKind::Custom(positive_drops),
+            FieldKind::Custom(positive_drops_ok),
             true,
             "drops; at least the bridge's MinAccountCreateAmount (XRP-XRP bridges only)",
         ),
@@ -616,7 +613,7 @@ fn account_create_commit_tx(
     Ok(XChainAccountCreateCommit {
         common_fields: common_fields!(account, XChainAccountCreateCommit, sequence, fee_lls),
         amount: xrp(drops_required(f, "Amount")?),
-        destination: address(f, "Destination")?
+        destination: address(f, "Destination")
             .ok_or_else(|| eyre!("Destination: required"))?
             .into(),
         xchain_bridge: bridge_model(f)?,

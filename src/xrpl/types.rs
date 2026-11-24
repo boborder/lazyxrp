@@ -1,6 +1,10 @@
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
+
+use crate::config::FALLBACK_CURRENCY_CODE;
+use crate::network::Network;
 
 /// Seconds between Unix epoch (1970-01-01) and Ripple epoch (2000-01-01).
 pub(crate) const RIPPLE_EPOCH_UNIX: i64 = 946_684_800;
@@ -45,12 +49,6 @@ impl<'de> serde::Deserialize<'de> for ArcValue {
         serde_json::Value::deserialize(deserializer).map(|v| Self(Arc::new(v)))
     }
 }
-
-use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
-
-use crate::config::FALLBACK_CURRENCY_CODE;
-use crate::network::Network;
 
 /// Validator list reported by the connected `rippled` (`server_info.info.validator_list`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

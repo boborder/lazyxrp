@@ -17,7 +17,8 @@ use xrpl::models::transactions::nftoken_mint::{NFTokenMint, NFTokenMintFlag};
 
 use super::{
     Confirm, FieldKind, FieldSpec, Fields, ID_LEN, MAX_TRANSFER_FEE, TxSpec, address,
-    common_fields, flag_bits, id_list, is_nonzero, no_check, required, tx_fns, uint, val,
+    common_fields, flag_bits, id_list, is_nonzero, no_check, required, text_hex, tx_fns, uint,
+    upper, val,
 };
 use crate::signing::parse_offer_amount;
 
@@ -32,10 +33,6 @@ const SELL_FLAG: &[(&str, u32)] = &[("sell", 0x1)];
 const TRANSFERABLE: u32 = 0x8;
 
 pub static SPECS: &[TxSpec] = &[MINT, BURN, CREATE_OFFER, ACCEPT_OFFER, CANCEL_OFFER];
-
-fn id(fields: &Fields, name: &str) -> Option<String> {
-    val(fields, name).map(str::to_ascii_uppercase)
-}
 
 // ---------------------------------------------------------------- NFTokenMint
 
@@ -106,9 +103,9 @@ fn mint_tx(
         common_fields: common_fields!(account, NFTokenMint, sequence, fee_lls)
             .with_flags(NFTokenMintFlag::from_bits(bits)),
         nftoken_taxon: uint(f, "NFTokenTaxon")?.ok_or_else(|| eyre!("NFTokenTaxon: required"))?,
-        issuer: address(f, "Issuer")?.map(Into::into),
+        issuer: address(f, "Issuer").map(Into::into),
         transfer_fee: uint(f, "TransferFee")?,
-        uri: val(f, "URI").map(|u| hex::encode_upper(u.as_bytes()).into()),
+        uri: text_hex(f, "URI").map(Into::into),
     })
 }
 
@@ -153,10 +150,10 @@ fn burn_tx(
 ) -> color_eyre::Result<NFTokenBurn<'static>> {
     Ok(NFTokenBurn {
         common_fields: common_fields!(account, NFTokenBurn, sequence, fee_lls),
-        nftoken_id: id(f, "NFTokenID")
+        nftoken_id: upper(f, "NFTokenID")
             .ok_or_else(|| eyre!("NFTokenID: required"))?
             .into(),
-        owner: address(f, "Owner")?.map(Into::into),
+        owner: address(f, "Owner").map(Into::into),
     })
 }
 
@@ -244,13 +241,13 @@ fn create_offer_tx(
     Ok(NFTokenCreateOffer {
         common_fields: common_fields!(account, NFTokenCreateOffer, sequence, fee_lls)
             .with_flags(flags),
-        nftoken_id: id(f, "NFTokenID")
+        nftoken_id: upper(f, "NFTokenID")
             .ok_or_else(|| eyre!("NFTokenID: required"))?
             .into(),
         amount: parse_offer_amount(required(f, "Amount")?)?,
-        owner: address(f, "Owner")?.map(Into::into),
+        owner: address(f, "Owner").map(Into::into),
         expiration: uint(f, "Expiration")?,
-        destination: address(f, "Destination")?.map(Into::into),
+        destination: address(f, "Destination").map(Into::into),
     })
 }
 
@@ -322,8 +319,8 @@ fn accept_offer_tx(
 ) -> color_eyre::Result<NFTokenAcceptOffer<'static>> {
     Ok(NFTokenAcceptOffer {
         common_fields: common_fields!(account, NFTokenAcceptOffer, sequence, fee_lls),
-        nftoken_sell_offer: id(f, "NFTokenSellOffer").map(Into::into),
-        nftoken_buy_offer: id(f, "NFTokenBuyOffer").map(Into::into),
+        nftoken_sell_offer: upper(f, "NFTokenSellOffer").map(Into::into),
+        nftoken_buy_offer: upper(f, "NFTokenBuyOffer").map(Into::into),
         nftoken_broker_fee: val(f, "NFTokenBrokerFee")
             .map(parse_offer_amount)
             .transpose()?,

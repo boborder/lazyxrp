@@ -1,6 +1,6 @@
 //! Identity family: CredentialCreate / CredentialAccept / CredentialDelete, DIDSet / DIDDelete,
 //! OracleSet / OracleDelete, PermissionedDomainSet / PermissionedDomainDelete. Same pattern as
-//! `nft.rs`; this file also owns the small helpers `mpt.rs` reuses.
+//! `nft.rs`.
 //!
 //! Blob fields (CredentialType, URI, DID Data / DIDDocument / URI, Oracle Provider / URI /
 //! AssetClass) are typed as plain text and hex-encoded; blank cannot clear a field (DIDSet's
@@ -28,8 +28,8 @@ use xrpl::models::transactions::permissioned_domain_set::PermissionedDomainSet;
 use xrpl::models::transactions::{Credential, PriceData};
 
 use super::{
-    Confirm, FieldKind, FieldSpec, Fields, ID_LEN, TxSpec, address, common_fields, no_check,
-    required, split_list, tx_fns, uint, upper, val,
+    Confirm, FieldKind, FieldSpec, Fields, TxSpec, address, common_fields, no_check, non_zero_id,
+    required, split_entries, text_hex, tx_fns, uint, upper, val,
 };
 
 const FAMILY: &str = "Identity";
@@ -56,19 +56,6 @@ pub static SPECS: &[TxSpec] = &[
     DOMAIN_SET,
     DOMAIN_DELETE,
 ];
-
-pub(super) fn text_hex(fields: &Fields, name: &str) -> Option<String> {
-    val(fields, name).map(|t| hex::encode_upper(t.as_bytes()))
-}
-
-/// 64-hex ledger-object id that is not all zeros (the crate rejects the zero hash).
-pub(super) fn non_zero_id(v: &str) -> Result<(), String> {
-    FieldKind::Hex(ID_LEN).validate(v)?;
-    if v.bytes().all(|b| b == b'0') {
-        return Err("must not be the zero hash".into());
-    }
-    Ok(())
-}
 
 const fn field(
     name: &'static str,
@@ -235,8 +222,8 @@ fn credential_delete_tx(
 ) -> color_eyre::Result<CredentialDelete<'static>> {
     Ok(CredentialDelete {
         common_fields: common_fields!(account, CredentialDelete, sequence, fee_lls),
-        subject: address(f, "Subject")?.map(Into::into),
-        issuer: address(f, "Issuer")?.map(Into::into),
+        subject: address(f, "Subject").map(Into::into),
+        issuer: address(f, "Issuer").map(Into::into),
         credential_type: text_hex(f, "CredentialType")
             .ok_or_else(|| eyre!("CredentialType: required"))?
             .into(),
@@ -396,7 +383,7 @@ fn price_series_ok(v: &str) -> Result<(), String> {
 fn parse_price_series(v: &str) -> Result<Vec<PriceData>, String> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
-    for entry in split_list(v) {
+    for entry in split_entries(v) {
         let (pair, rest) = match entry.split_once('=') {
             Some((p, r)) => (p, Some(r)),
             None => (entry, None),
@@ -540,7 +527,7 @@ fn credentials_ok(v: &str) -> Result<(), String> {
 /// `rIssuer:CredentialType` entries → crate `Credential` (type hex-encoded from text).
 fn parse_credentials(v: &str) -> Result<Vec<Credential>, String> {
     let mut out: Vec<Credential> = Vec::new();
-    for entry in split_list(v) {
+    for entry in split_entries(v) {
         let (issuer, ctype) = entry
             .split_once(':')
             .ok_or_else(|| format!("{entry:?}: expected rIssuer:CredentialType"))?;
@@ -938,6 +925,12 @@ pub(super) mod tests {
         assert_eq!(
             (creds[0].issuer.as_str(), creds[0].credential_type.as_str()),
             (B, "4B5943")
+        );
+        let plus = parse_credentials(&format!("{B}:KYC+AML")).unwrap();
+        assert_eq!(plus.len(), 1);
+        assert_eq!(
+            (plus[0].issuer.as_str(), plus[0].credential_type.as_str()),
+            (B, "4B59432B414D4C")
         );
         for (bad, needle) in [
             (format!("{B}:KYC,{B}:KYC"), "twice"),

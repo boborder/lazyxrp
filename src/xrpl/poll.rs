@@ -9,7 +9,8 @@ use tracing::warn;
 use crate::action::Action;
 use crate::network::Network;
 
-use super::client::{RPC_TIMEOUT, RpcClient, path_find_snapshot};
+use super::client::{RPC_TIMEOUT, RpcClient};
+use super::format::path_find_snapshot;
 use super::submit::*;
 use super::types::{BookPair, OracleId, PollCommand, PollContext};
 use super::util::next_backoff_secs;
@@ -120,10 +121,10 @@ async fn dispatch_account_tx(
 ) {
     match tokio::time::timeout(RPC_TIMEOUT, rpc.account_tx(watch_address, 20, marker)).await {
         Ok(result) => {
-            send_account_tx_action(action_tx, action_from_account_tx_result(result, append))
+            send_action(action_tx, action_from_account_tx_result(result, append));
         }
         Err(_) => {
-            send_account_tx_action(action_tx, Action::XrplError("account_tx: timeout".into()))
+            send_action(action_tx, Action::XrplError("account_tx: timeout".into()));
         }
     }
 }
@@ -143,7 +144,7 @@ struct PollBatchInputs<'a> {
     smart_account_owner: &'a str,
     flare_fassets_execute: bool,
     flare_evm_key_set: bool,
-    /// When a signing seed is configured, `poll_wallet_overview` fetches `account_tx` once.
+    /// When the signing seed matches `watch_address`, `poll_wallet_overview` fetches `account_tx` once.
     skip_account_tx: bool,
     active_tab: usize,
 }
@@ -337,10 +338,10 @@ async fn poll_xrpl(inputs: &PollBatchInputs<'_>, action_tx: &UnboundedSender<Act
                 ) {
                     any_rpc_succeeded = true;
                 }
-                send_account_tx_action(action_tx, action);
+                send_action(action_tx, action);
             }
             Err(_) => {
-                send_account_tx_action(action_tx, Action::XrplError("account_tx: timeout".into()))
+                send_action(action_tx, Action::XrplError("account_tx: timeout".into()));
             }
         }
     }
@@ -531,30 +532,55 @@ async fn poll_flare(
 async fn poll_wallet_overview(
     rpc: &RpcClient,
     seed_address: &str,
+    include_tx_history: bool,
     action_tx: &UnboundedSender<Action>,
 ) -> bool {
+    if !include_tx_history {
+        return match tokio::time::timeout(RPC_TIMEOUT, rpc.account_info(seed_address)).await {
+            Ok(Ok(acc)) => {
+                send_action(action_tx, Action::XrplWalletOverview(Some(acc)));
+                true
+            }
+            Ok(Err(e)) if super::parse::is_not_found(&e) => {
+                send_action(action_tx, Action::XrplWalletOverview(None));
+                true
+            }
+            Ok(Err(e)) => {
+                send_action(
+                    action_tx,
+                    Action::XrplError(format!("wallet_overview: {e}")),
+                );
+                false
+            }
+            Err(_) => {
+                send_action(
+                    action_tx,
+                    Action::XrplError("wallet_overview: timeout".into()),
+                );
+                false
+            }
+        };
+    }
     match tokio::time::timeout(RPC_TIMEOUT, rpc.account_overview(seed_address)).await {
         Ok(Ok((acc, txs, marker))) => {
             let page = crate::xrpl::types::AccountTxPage { rows: txs, marker };
             let tx_action = action_from_account_tx_result(Ok(page), false);
-            if let Err(e) = action_tx.send(Action::XrplWalletOverview(acc)) {
-                warn!(?e, "action channel closed");
-            }
-            if let Err(e) = action_tx.send(tx_action) {
-                warn!(?e, "action channel closed");
-            }
+            send_action(action_tx, Action::XrplWalletOverview(acc));
+            send_action(action_tx, tx_action);
             true
         }
         Ok(Err(e)) => {
-            if let Err(e) = action_tx.send(Action::XrplError(format!("wallet_overview: {e}"))) {
-                warn!(?e, "action channel closed");
-            }
+            send_action(
+                action_tx,
+                Action::XrplError(format!("wallet_overview: {e}")),
+            );
             false
         }
         Err(_) => {
-            if let Err(e) = action_tx.send(Action::XrplError("wallet_overview: timeout".into())) {
-                warn!(?e, "action channel closed");
-            }
+            send_action(
+                action_tx,
+                Action::XrplError("wallet_overview: timeout".into()),
+            );
             false
         }
     }
@@ -585,7 +611,7 @@ where
         Ok(Err(e)) => (xrpl_error(label, e), false),
         Err(_) => (xrpl_error(label, "timeout"), false),
     };
-    send_account_tx_action(action_tx, action);
+    send_action(action_tx, action);
     ok
 }
 
@@ -634,10 +660,11 @@ async fn execute_scheduled_poll(
     flare_backoff: &mut Backoff,
 ) -> Instant {
     // Overlap wallet overview with the main batch (same RpcClient, independent RPCs).
+    let include_tx_history = seed_address == Some(inputs.watch_address);
     let wallet_fut = async {
         match seed_address {
             Some(addr) if should_poll_account_panels(active_tab) => {
-                poll_wallet_overview(rpc, addr, action_tx).await
+                poll_wallet_overview(rpc, addr, include_tx_history, action_tx).await
             }
             _ => false,
         }
@@ -646,12 +673,6 @@ async fn execute_scheduled_poll(
         tokio::join!(poll_batch(inputs, action_tx, flare_backoff), wallet_fut);
     backoff.record(batch_succeeded || wallet_overview_succeeded);
     Instant::now()
-}
-
-fn send_account_tx_action(action_tx: &UnboundedSender<Action>, action: Action) {
-    if let Err(e) = action_tx.send(action) {
-        warn!(?e, "action channel closed");
-    }
 }
 
 /// A write carries the XRPL network it was composed on. A network switch rebinds the RPC client
@@ -710,7 +731,7 @@ fn batch_inputs<'a>(
         smart_account_owner: ctx.seed_address.as_deref().unwrap_or(&ctx.watch_address),
         flare_fassets_execute: ctx.flare_fassets_execute,
         flare_evm_key_set: ctx.flare_evm_key.is_some(),
-        skip_account_tx: ctx.seed_address.is_some(),
+        skip_account_tx: ctx.seed_address.as_deref() == Some(ctx.watch_address.as_str()),
         active_tab,
     }
 }
@@ -783,6 +804,8 @@ async fn drive_poll_loop(
                 match RpcClient::connect(new_network.rpc_url()) {
                     Ok(new_rpc) => {
                         *rpc_cell.write().await = new_rpc;
+                        backoff = Backoff::default();
+                        last_poll = None;
                         warn!(network = ?new_network, "rpc client rebound");
                         send_action(&action_tx, Action::RefreshAccount);
                         send_action(&action_tx, Action::RefreshBook);
@@ -1095,9 +1118,9 @@ mod tests {
 
     use super::*;
 
-    /// TC-350: stale write refused after network switch
-    /// TC-362: a write composed on one network is refused (nothing signed) when another is
-    /// active at dequeue; the refusal is the command's own error action. Reads pass.
+    /// TC-350: stale write refused after network switch. A write composed on one network is
+    /// refused (nothing signed) when another is active at dequeue; the refusal is the command's
+    /// own error action. Reads pass.
     #[test]
     fn stale_write_refusal_on_network_switch() {
         use crate::xrpl::{FxrpExecuteDirectMintParams, OfferCancelSubmitParams};
@@ -1368,27 +1391,32 @@ mod tests {
     #[tokio::test]
     async fn fetch_amm_info_maps_pool_and_no_pool() {
         use crate::test_support::rpc_mock;
-        use serde_json::{Value, json};
+        use serde_json::json;
+        use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
         use tokio::net::TcpListener;
 
-        static SERVED_POOL: AtomicBool = AtomicBool::new(false);
-        fn result_for(method: &str) -> Value {
-            assert_eq!(method, "amm_info");
-            if SERVED_POOL.swap(true, Ordering::SeqCst) {
-                return json!({"error": "actNotFound", "error_code": 19,
-                    "error_message": "Account not found.", "status": "error"});
+        let served_pool = Arc::new(AtomicBool::new(false));
+        let served_pool_srv = Arc::clone(&served_pool);
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("addr"));
+        let server = tokio::spawn(rpc_mock::serve_raw(listener, 2, move |req| {
+            assert_eq!(req["method"].as_str(), Some("amm_info"));
+            if served_pool_srv.swap(true, Ordering::SeqCst) {
+                return json!({"result": {
+                    "error": "actNotFound",
+                    "error_code": 19,
+                    "error_message": "Account not found.",
+                    "status": "error"
+                }});
             }
-            json!({"amm": {
+            json!({"result": {"amm": {
                 "amount": "5000000",
                 "amount2": {"currency": "USD", "issuer": "rIss", "value": "10"},
                 "lp_token": {"currency": "03AB", "issuer": "rAmm", "value": "7"},
                 "trading_fee": 500
-            }})
-        }
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
-        let url = format!("http://{}", listener.local_addr().expect("addr"));
-        let server = tokio::spawn(rpc_mock::serve(listener, 2, result_for));
+            }}})
+        }));
         let rpc = RpcClient::connect(&url).expect("rpc client");
         let pair = BookPair {
             base: "XRP".into(),

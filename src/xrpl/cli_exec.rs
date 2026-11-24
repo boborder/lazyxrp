@@ -4,9 +4,8 @@ use crate::signing::{self, SigningCredential, prompt_production_confirmation};
 
 use super::client::{RpcClient, xrp_to_drops};
 
-/// `-x tx` / `nft-mint` / `nft-burn` → spec + prepared fields (validated, `Time` fields absolute).
-/// Runs before any RPC.
-fn cmd_tx_request(
+/// `-x tx` / `nft-mint` / `nft-burn` → spec + raw fields. Runs before any RPC.
+fn cmd_tx_raw(
     cmd: &Cmd,
 ) -> color_eyre::Result<(&'static super::txspec::TxSpec, super::txspec::Fields)> {
     use super::txspec::{self, Fields};
@@ -55,13 +54,10 @@ fn cmd_tx_request(
         }
         _ => color_eyre::eyre::bail!("not a spec'd transaction command"),
     };
-    let fields = spec
-        .prepare(&raw, super::submit::ripple_now_secs())
-        .map_err(|e| eyre!(e))?;
-    Ok((spec, fields))
+    Ok((spec, raw))
 }
 
-fn validate_cmd_account_and_issuer_addresses(cmd: &Cmd) -> color_eyre::Result<()> {
+fn validate_cmd_inputs(cmd: &Cmd) -> color_eyre::Result<()> {
     use crate::signing::require_classic_address_shape;
 
     match cmd {
@@ -109,7 +105,9 @@ fn validate_cmd_account_and_issuer_addresses(cmd: &Cmd) -> color_eyre::Result<()
             super::address::resolve_payment_destination(destination.trim())?;
         }
         Cmd::Tx { .. } | Cmd::NftMint { .. } | Cmd::NftBurn { .. } => {
-            cmd_tx_request(cmd)?;
+            let (spec, raw) = cmd_tx_raw(cmd)?;
+            spec.validate(&raw)
+                .map_err(|e| color_eyre::eyre::eyre!(e))?;
         }
         Cmd::Faucet {
             address: Some(address),
@@ -288,7 +286,7 @@ impl WriteFlow<'_> {
 
     /// Simulate (never sign without it) → `describe` prints the summary and returns the confirmation
     /// prompt → confirm → sign → submit → optionally wait for validation. `Ok` on user cancel.
-    /// `describe(engine_result, fee_drops, tx_sequence)`; `sign(tx_sequence, fee_drops, last_ledger_sequence)`.
+    /// `describe(engine_result, fee_drops, tx_sequence)`; `sign(fill: SimulatedFill)`.
     async fn simulate_confirm_submit(
         &self,
         announce_success: bool,
@@ -344,7 +342,29 @@ pub async fn execute_cli_command(
     yes: bool,
     wait: bool,
 ) -> color_eyre::Result<()> {
-    validate_cmd_account_and_issuer_addresses(&cmd)?;
+    validate_cmd_inputs(&cmd)?;
+    let cmd = match cmd {
+        Cmd::Coverage => {
+            print!("{}", crate::coverage::markdown_table());
+            let (writable, total) = crate::coverage::write_counts(&crate::coverage::rows());
+            println!("\nWritable: {writable} / {total} XRPL transaction types");
+            return Ok(());
+        }
+        Cmd::Faucet { address } => return cmd_faucet(network, address).await,
+        Cmd::Fxrp { .. }
+        | Cmd::FxrpExecute { .. }
+        | Cmd::FxrpRedeem { .. }
+        | Cmd::FxrpTagReserve
+        | Cmd::FxrpTagSet { .. }
+        | Cmd::FxrpTagTransfer { .. }
+        | Cmd::SaMemo { .. }
+        | Cmd::SaCall { .. }
+        | Cmd::SaStatus { .. }
+        | Cmd::SaVault { .. } => {
+            color_eyre::eyre::bail!("this Flare subcommand is handled before the XRPL client")
+        }
+        other => other,
+    };
     let rpc = RpcClient::connect(rpc_url)?;
     let flow = WriteFlow {
         rpc: &rpc,
@@ -430,12 +450,9 @@ pub async fn execute_cli_command(
         Cmd::AmmWithdraw { asset, asset2, lp } => {
             cmd_amm_withdraw(&flow, asset, asset2, lp).await?
         }
-        Cmd::Coverage => {
-            print!("{}", crate::coverage::markdown_table());
-            let (writable, total) = crate::coverage::write_counts(&crate::coverage::rows());
-            println!("\nWritable: {writable} / {total} XRPL transaction types");
-        }
-        Cmd::Fxrp { .. }
+        Cmd::Coverage
+        | Cmd::Faucet { .. }
+        | Cmd::Fxrp { .. }
         | Cmd::FxrpExecute { .. }
         | Cmd::FxrpRedeem { .. }
         | Cmd::FxrpTagReserve
@@ -444,14 +461,11 @@ pub async fn execute_cli_command(
         | Cmd::SaMemo { .. }
         | Cmd::SaCall { .. }
         | Cmd::SaStatus { .. }
-        | Cmd::SaVault { .. } => {
-            color_eyre::eyre::bail!("this Flare subcommand is handled before the XRPL client")
-        }
+        | Cmd::SaVault { .. } => unreachable!("handled before RpcClient::connect"),
         Cmd::AccountDelete { destination } => cmd_account_delete(&flow, destination).await?,
         generic @ (Cmd::Tx { .. } | Cmd::NftMint { .. } | Cmd::NftBurn { .. }) => {
             cmd_generic_tx(&flow, generic).await?
         }
-        Cmd::Faucet { address } => cmd_faucet(network, address).await?,
         Cmd::Send {
             destination,
             amount,
@@ -554,7 +568,7 @@ async fn cmd_amm_withdraw(
 ) -> color_eyre::Result<()> {
     let wallet = flow.wallet()?;
     let (account, account_info) = flow.load_account(&wallet).await?;
-    let lp_token = match lp.as_deref().map(str::trim) {
+    let lp_token = match lp.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(value) => Some((flow.rpc.amm_lp_token(&asset, &asset2).await?, value)),
         None => None,
     };
@@ -628,8 +642,15 @@ async fn cmd_account_delete(flow: &WriteFlow<'_>, destination: String) -> color_
 }
 
 async fn cmd_generic_tx(flow: &WriteFlow<'_>, generic: Cmd) -> color_eyre::Result<()> {
-    let (spec, fields) = cmd_tx_request(&generic)?;
+    let (spec, raw) = cmd_tx_raw(&generic)?;
     let wallet = flow.wallet()?;
+    let fields = spec
+        .prepare_for_account(
+            &wallet.classic_address,
+            &raw,
+            super::submit::ripple_now_secs(),
+        )
+        .map_err(|e| color_eyre::eyre::eyre!(e))?;
     let (account, account_info) = flow.load_account(&wallet).await?;
     let tx_json = (spec.build_json)(&account, &fields, account_info.sequence)?;
     let summary = spec.summary_line(&fields);
@@ -713,12 +734,11 @@ async fn cmd_send(
 async fn cmd_faucet(network: &Network, address: Option<String>) -> color_eyre::Result<()> {
     let url = faucet_url(network)?;
     // No address: keys are generated here; only the address goes to the faucet.
-    let (address, seed) = match address {
+    let (address, keys) = match address {
         Some(address) => (address, None),
         None => {
             let keys = signing::generate_wallet_keys_local("ed25519")?;
-            let seed = secrecy::SecretString::from(keys.master_seed.clone());
-            (keys.account_id.clone(), Some(seed))
+            (keys.account_id.clone(), Some(keys))
         }
     };
     let funded = fund_from_faucet(url, &address).await?;
@@ -726,8 +746,8 @@ async fn cmd_faucet(network: &Network, address: Option<String>) -> color_eyre::R
     if let Some(hash) = funded.tx_hash {
         println!("Transaction Hash: {hash}");
     }
-    if let Some(seed) = seed {
-        println!("Seed: {}", secrecy::ExposeSecret::expose_secret(&seed));
+    if let Some(keys) = keys {
+        println!("Seed: {}", keys.master_seed);
         eprintln!(
             "note: test-network seed shown once and not saved; export XRPL_SEED to sign with it"
         );
@@ -1595,26 +1615,28 @@ mod tests {
                 json!({"currency": LP_CURRENCY, "issuer": AMM_ACCOUNT, "value": "5"})
             );
 
-            let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
-            let url = format!("http://{}", listener.local_addr()?);
-            let server = tokio::spawn(rpc_mock::serve(listener, 4, write_node));
-            execute_cli_command(
-                Cmd::AmmWithdraw {
-                    asset: "XRP".into(),
-                    asset2,
-                    lp: None,
-                },
-                &url,
-                &Network::Testnet,
-                test_credential()?,
-                false,
-                false,
-            )
-            .await?;
-            assert_eq!(
-                rpc_mock::methods(&server.await??),
-                ["server_info", "account_info", "simulate", "submit"]
-            );
+            for lp in [None, Some(String::new()), Some("  ".into())] {
+                let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+                let url = format!("http://{}", listener.local_addr()?);
+                let server = tokio::spawn(rpc_mock::serve(listener, 4, write_node));
+                execute_cli_command(
+                    Cmd::AmmWithdraw {
+                        asset: "XRP".into(),
+                        asset2: asset2.clone(),
+                        lp,
+                    },
+                    &url,
+                    &Network::Testnet,
+                    test_credential()?,
+                    false,
+                    false,
+                )
+                .await?;
+                assert_eq!(
+                    rpc_mock::methods(&server.await??),
+                    ["server_info", "account_info", "simulate", "submit"]
+                );
+            }
             Ok(())
         }
 

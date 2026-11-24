@@ -12,7 +12,7 @@ use xrpl::{
 use crate::action::Action;
 
 use super::types::TxSummary;
-use super::util::{json_u32, next_backoff_secs};
+use super::util::{json_u32, next_backoff_secs, sanitize_text};
 
 /// No frame for this long = dead socket (ledgers close every ~4s): drop it and reconnect.
 /// Shorter under `cfg(test)` so the silent-socket fixture test does not wait the real 30 s.
@@ -115,6 +115,29 @@ async fn drive_ws_reconnect_loop(
     }
 }
 
+/// Resolves only when the watched network switches away from the connected one;
+/// stays pending if no watch is attached or the sender drops.
+async fn wait_network_change(
+    follow: &mut Option<(
+        &mut tokio::sync::watch::Receiver<crate::network::Network>,
+        crate::network::Network,
+    )>,
+) {
+    loop {
+        let Some((watch, connected)) = follow.as_mut() else {
+            return std::future::pending().await;
+        };
+        if watch.changed().await.is_err() {
+            // Sender gone: nobody can switch networks any more; stop watching.
+            *follow = None;
+            return std::future::pending().await;
+        }
+        if *watch.borrow_and_update() != *connected {
+            return;
+        }
+    }
+}
+
 /// `follow`: the network watch + the network this session connected for (`None` for a custom WS
 /// URL, which never follows network switches); a switch ends the session so the loop reconnects.
 async fn connect_and_subscribe(
@@ -132,8 +155,18 @@ async fn connect_and_subscribe(
     let parsed_url = ws_url
         .parse()
         .map_err(|e| color_eyre::eyre::eyre!("invalid ws url: {e}"))?;
-    let mut ws: AsyncWebSocketClient<MultiExecutorMutex, _> =
-        AsyncWebSocketClient::open(parsed_url).await?;
+    let mut ws: AsyncWebSocketClient<MultiExecutorMutex, _> = tokio::select! {
+        _ = cancel.cancelled() => return Ok(()),
+        _ = wait_network_change(&mut follow) => {
+            return Err(color_eyre::eyre::eyre!("network changed"));
+        }
+        res = tokio::time::timeout(WS_READ_TIMEOUT, AsyncWebSocketClient::open(parsed_url)) => {
+            res.map_err(|_| color_eyre::eyre::eyre!(
+                "websocket connect timeout ({}s)",
+                WS_READ_TIMEOUT.as_secs_f32()
+            ))??
+        }
+    };
 
     let accounts = watch_address
         .as_deref()
@@ -149,26 +182,26 @@ async fn connect_and_subscribe(
         None,
         None,
     );
-    ws.xrpl_send(sub.into()).await?;
+    tokio::select! {
+        _ = cancel.cancelled() => return Ok(()),
+        _ = wait_network_change(&mut follow) => {
+            return Err(color_eyre::eyre::eyre!("network changed"));
+        }
+        res = tokio::time::timeout(WS_READ_TIMEOUT, ws.xrpl_send(sub.into())) => {
+            res.map_err(|_| color_eyre::eyre::eyre!(
+                "websocket subscribe timeout ({}s)",
+                WS_READ_TIMEOUT.as_secs_f32()
+            ))??
+        }
+    }
     *subscribed = true;
 
     let mut last_ledger_index = None;
     loop {
         tokio::select! {
             _ = cancel.cancelled() => return Ok(()),
-            changed = async {
-                match follow.as_mut() {
-                    Some((watch, _)) => watch.changed().await.is_ok(),
-                    None => std::future::pending().await,
-                }
-            } => {
-                let Some((watch, connected)) = follow.as_mut() else { continue };
-                if !changed {
-                    // Sender gone: nobody can switch networks any more; stop watching.
-                    follow = None;
-                } else if *watch.borrow_and_update() != *connected {
-                    return Err(color_eyre::eyre::eyre!("network changed"));
-                }
+            _ = wait_network_change(&mut follow) => {
+                return Err(color_eyre::eyre::eyre!("network changed"));
             }
             // Raw frames: `xrpl_receive` re-wraps stream messages as `XRPLResponse`, which
             // drops the top-level `type`, so `ledgerClosed` would never match (TC-227).
@@ -201,8 +234,9 @@ async fn connect_and_subscribe(
                                 .get("transaction")
                                 .and_then(|v| v.get("hash"))
                                 .and_then(Value::as_str)
-                                .unwrap_or("-")
-                                .to_string();
+                                .map(|s| sanitize_text(s, 128))
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or_else(|| "-".into());
                             let _ = action_tx.send(Action::XrplAccountTx(Box::new(TxSummary { hash })));
                         }
                     }

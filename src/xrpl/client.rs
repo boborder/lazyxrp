@@ -1,22 +1,20 @@
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use xrpl::asynch::clients::{AsyncJsonRpcClient, XRPLClient};
 
 use super::dunl::{
     DUNL_RETRY_BACKOFF, XRPLF_DUNL_URL, dunl_cache_get, dunl_cache_mark_failed, dunl_cache_store,
     parse_xrplf_dunl_json,
 };
 use super::format::drops_to_xrp;
-pub use super::format::{path_find_snapshot, xrp_to_drops};
-pub use super::parse::SubmitOutcome;
+pub(super) use super::format::xrp_to_drops;
 use super::parse::{
-    NodeError, book_currency, book_offer_best_price, escrow_offer_sequence_from_tx, is_not_found,
-    is_rate_limited_error, node_error, parse_account_escrows_value, parse_account_lines_value,
-    parse_account_nfts_value, parse_account_objects_value, parse_account_offers_value,
-    parse_account_tx_page, parse_aggregate_price_value, parse_amm_info_value, parse_amm_lp_token,
-    parse_book_offers_value, parse_fee_value, parse_ripple_path_find, parse_server_info_value,
-    parse_simulate_result, parse_submit_success,
+    NodeError, SubmitOutcome, book_currency, book_offer_best_price, escrow_offer_sequence_from_tx,
+    is_not_found, is_rate_limited_error, node_error, parse_account_escrows_value,
+    parse_account_lines_value, parse_account_nfts_value, parse_account_objects_value,
+    parse_account_offers_value, parse_account_tx_page, parse_aggregate_price_value,
+    parse_amm_info_value, parse_amm_lp_token, parse_book_offers_value, parse_fee_value,
+    parse_ripple_path_find, parse_server_info_value, parse_simulate_result, parse_submit_success,
 };
 use super::types::{
     AccountOfferRow, AccountSummary, AccountTxPage, AggregatePrice, AmmSummary, BookMidPrice,
@@ -50,7 +48,7 @@ fn retry_delay_ms(attempt: usize, error: &color_eyre::Report) -> u64 {
 }
 
 pub struct RpcClient {
-    client: AsyncJsonRpcClient,
+    rpc_url: String,
     http: reqwest::Client,
     network_id: std::sync::atomic::AtomicU32,
 }
@@ -60,7 +58,7 @@ pub(crate) async fn read_response_text_capped(
     label: &str,
 ) -> color_eyre::Result<String> {
     if let Some(len) = resp.content_length()
-        && len as usize > MAX_RPC_BODY_BYTES
+        && len > MAX_RPC_BODY_BYTES as u64
     {
         color_eyre::eyre::bail!(
             "{label}: response Content-Length {len} exceeds cap {MAX_RPC_BODY_BYTES}"
@@ -74,7 +72,7 @@ pub(crate) async fn read_response_text_capped(
             .await
             .map_err(|e| color_eyre::eyre::eyre!("{label} response error: {e}"))?
         {
-            if bytes.len() + chunk.len() > MAX_RPC_BODY_BYTES {
+            if bytes.len().saturating_add(chunk.len()) > MAX_RPC_BODY_BYTES {
                 color_eyre::eyre::bail!("{label}: response body exceeds cap {MAX_RPC_BODY_BYTES}");
             }
             bytes.extend_from_slice(&chunk);
@@ -92,7 +90,7 @@ impl RpcClient {
     pub fn connect(rpc_url: &str) -> color_eyre::Result<Self> {
         Ok(Self {
             network_id: std::sync::atomic::AtomicU32::new(0),
-            client: AsyncJsonRpcClient::connect(rpc_url.parse()?),
+            rpc_url: reqwest::Url::parse(rpc_url)?.to_string(),
             // No redirects: an https endpoint must not bounce `submit` (signed blob) elsewhere.
             http: reqwest::Client::builder()
                 .http1_only()
@@ -103,12 +101,14 @@ impl RpcClient {
 
     /// One request/response, no retry (a `submit` must not be replayed blindly).
     async fn rpc_once(&self, method: &str, params: &Value) -> color_eyre::Result<Value> {
-        let url = self.client.get_host().to_string();
         let req_json = json!({ "method": method, "params": [params] });
-        let resp = tokio::time::timeout(RPC_TIMEOUT, self.http.post(&url).json(&req_json).send())
-            .await
-            .map_err(|_| color_eyre::eyre::eyre!("{method} timeout"))?
-            .map_err(|e| color_eyre::eyre::eyre!("{method} request error: {e}"))?;
+        let resp = tokio::time::timeout(
+            RPC_TIMEOUT,
+            self.http.post(&self.rpc_url).json(&req_json).send(),
+        )
+        .await
+        .map_err(|_| color_eyre::eyre::eyre!("{method} timeout"))?
+        .map_err(|e| color_eyre::eyre::eyre!("{method} request error: {e}"))?;
         let status = resp.status();
         let text = read_response_text_capped(resp, method).await?;
         if status.as_u16() == 429 {
@@ -202,6 +202,10 @@ impl RpcClient {
                 .await
                 .map_err(|_| color_eyre::eyre::eyre!("dUNL fetch timeout"))?
                 .map_err(|e| color_eyre::eyre::eyre!("dUNL fetch error: {e}"))?;
+            let status = resp.status();
+            if !status.is_success() {
+                return Err(color_eyre::eyre::eyre!("dUNL HTTP {status}"));
+            }
             let text = read_response_text_capped(resp, "dUNL").await?;
             parse_xrplf_dunl_json(&text)
         };
@@ -212,12 +216,12 @@ impl RpcClient {
             }
             Err(e) => {
                 dunl_cache_mark_failed();
-                // Warn only when a cached summary will actually be served.
-                if dunl_cache_get().is_some() {
+                if let Some(cached) = dunl_cache_get() {
                     tracing::warn!(
-                        "dUNL refresh failed; serving cached manifest for up to {}s",
+                        "dUNL refresh failed ({e}); serving cached manifest for up to {}s",
                         DUNL_RETRY_BACKOFF.as_secs()
                     );
+                    return Ok(cached);
                 }
                 Err(e)
             }
@@ -359,7 +363,6 @@ impl RpcClient {
 
         let (txs, marker) = match tx_res {
             Ok(Ok(page)) => (page.rows, page.marker),
-            Ok(Err(e)) if is_not_found(&e) => (vec![], None),
             Ok(Err(e)) => return Err(e),
             Err(_) => return Err(color_eyre::eyre::eyre!("account_tx timeout")),
         };
@@ -865,8 +868,8 @@ mod tests {
         assert!(!is_not_found(&eyre!("account not found")), "transport text");
     }
 
-    /// `account_tx` not-found is converted once, in the client; a malformed Balance is an RPC
-    /// data error instead of a zero balance that could refuse a valid payment.
+    /// TC-089 (I-7): `account_tx` not-found is converted once, in the client; a malformed
+    /// Balance is an RPC data error instead of a zero balance that could refuse a valid payment.
     #[tokio::test]
     async fn account_tx_not_found_and_strict_balance() {
         use crate::test_support::rpc_mock;
@@ -976,21 +979,25 @@ mod tests {
         // retries transient xrpl error
         {
             use crate::test_support::rpc_mock;
+            use std::sync::Arc;
             use std::sync::atomic::{AtomicUsize, Ordering};
-            static CALLS: AtomicUsize = AtomicUsize::new(0);
-            fn result_for(_: &str) -> Value {
-                if CALLS.fetch_add(1, Ordering::SeqCst) == 0 {
-                    json!({"error": "tooBusy", "error_code": 17,
-                           "error_message": "The server is too busy to help you now."})
-                } else {
-                    json!({"status": "success"})
-                }
-            }
+            let calls = Arc::new(AtomicUsize::new(0));
+            let calls_srv = Arc::clone(&calls);
             let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
                 .await
                 .unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
-            let server = tokio::spawn(rpc_mock::serve(listener, 2, result_for));
+            let server = tokio::spawn(rpc_mock::serve_raw(listener, 2, move |_| {
+                if calls_srv.fetch_add(1, Ordering::SeqCst) == 0 {
+                    json!({"result": {
+                        "error": "tooBusy",
+                        "error_code": 17,
+                        "error_message": "The server is too busy to help you now."
+                    }})
+                } else {
+                    json!({"result": {"status": "success"}})
+                }
+            }));
             let rpc = RpcClient::connect(&url).unwrap();
             let value = rpc.rpc_value("server_info", json!({})).await.unwrap();
             assert_eq!(value["result"]["status"], "success");

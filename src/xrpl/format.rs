@@ -69,10 +69,13 @@ pub fn drops_to_xrp(drops: &str) -> String {
     if let Ok(d) = drops.parse::<u128>() {
         return format!("{}.{:06}", d / 1_000_000, d % 1_000_000);
     }
-    // Not a whole number of drops (decimal XRP strings): best-effort float.
+    // Not a whole number of drops (e.g. fractional drops): best-effort float.
     let Ok(drops_num) = drops.parse::<f64>() else {
         return "-".to_string();
     };
+    if !drops_num.is_finite() {
+        return "-".to_string();
+    }
     format!("{:.6}", drops_num / 1_000_000.0)
 }
 
@@ -254,16 +257,27 @@ pub fn path_find_rows_from(result: &RipplePathFindResult) -> Vec<PathFindRow> {
 /// with an IOU Amount defaults to XRP. An XRP Amount needs a non-XRP source.
 pub fn quote_source_currency(send_max_field: &str, amount_is_iou: bool) -> Result<Value, String> {
     let mut parts = send_max_field.trim().splitn(3, ':');
-    let currency = parts.next().unwrap_or_default().to_ascii_uppercase();
+    let raw_currency = parts.next().unwrap_or_default().trim();
     let issuer = parts.next().map(str::trim).filter(|s| !s.is_empty());
-    match (currency.as_str(), issuer) {
-        ("", _) if amount_is_iou => Ok(serde_json::json!({"currency": "XRP"})),
-        ("", _) => Err("set Send max currency first (CUR:issuer), then quote".into()),
-        ("XRP", _) if amount_is_iou => Ok(serde_json::json!({"currency": "XRP"})),
-        ("XRP", _) => Err("XRP→XRP needs no quote; set Send max to CUR:issuer".into()),
-        (cur, Some(iss)) => Ok(serde_json::json!({"currency": cur, "issuer": iss})),
-        (_, None) => Err("Send max IOU source needs CUR:issuer".into()),
+    if raw_currency.is_empty() {
+        return if amount_is_iou {
+            Ok(serde_json::json!({"currency": "XRP"}))
+        } else {
+            Err("set Send max currency first (CUR:issuer), then quote".into())
+        };
     }
+    if raw_currency.eq_ignore_ascii_case("XRP") {
+        return if amount_is_iou {
+            Ok(serde_json::json!({"currency": "XRP"}))
+        } else {
+            Err("XRP→XRP needs no quote; set Send max to CUR:issuer".into())
+        };
+    }
+    let Some(iss) = issuer else {
+        return Err("Send max IOU source needs CUR:issuer".into());
+    };
+    let cur = super::util::iou_currency_from_input(raw_currency);
+    Ok(serde_json::json!({"currency": cur, "issuer": iss}))
 }
 
 /// Cheapest `ripple_path_find` alternative in the requested source currency + `slippage_bps`
@@ -315,11 +329,17 @@ pub fn send_max_spec_from_quote(
                 .filter(|v: &f64| v.is_finite() && *v > 0.0)
                 .ok_or_else(|| format!("bad source value: {value}"))?;
             let with_slip = v * (1.0 + f64::from(slippage_bps) / 10_000.0);
+            if !with_slip.is_finite() {
+                return Err(format!("source value out of range: {value}"));
+            }
             // ponytail: round up at 6 significant digits in f64 (SendMax is a ceiling, so
             // slight over-allowance is safe); switch to decimal math if users need exact values.
             let decimals = (5 - with_slip.log10().floor() as i32).max(0);
             let scale = 10f64.powi(decimals);
             let rounded = ((with_slip * scale) - 1e-9).ceil() / scale;
+            if !scale.is_finite() || !rounded.is_finite() {
+                return Err(format!("source value out of range: {value}"));
+            }
             let text = format!("{rounded:.*}", decimals as usize);
             let text = if text.contains('.') {
                 text.trim_end_matches('0').trim_end_matches('.')
@@ -599,6 +619,14 @@ mod tests {
         assert_eq!(quote_source_currency("XRP:5", true).unwrap(), xrp);
         assert_eq!(quote_source_currency("usd:rI", false).unwrap(), usd);
         assert_eq!(quote_source_currency("USD:rI:3", false).unwrap(), usd);
+        assert_eq!(
+            quote_source_currency("RLUSD:rI", false).unwrap(),
+            json!({"currency": "524C555344000000000000000000000000000000", "issuer": "rI"})
+        );
+        assert_eq!(
+            quote_source_currency("Rlusd:rI", false).unwrap(),
+            json!({"currency": "526C757364000000000000000000000000000000", "issuer": "rI"})
+        );
         assert!(
             quote_source_currency("", false)
                 .unwrap_err()
@@ -659,5 +687,14 @@ mod tests {
         // Overflowing drops is an error, not a wrapped ceiling.
         let huge = result(vec![json!("340282366920938463463374607431768211455")]);
         assert!(send_max_spec_from_quote(&huge, &xrp_req, 100).is_err());
+        // Extreme IOU values whose slippage or rounding scale overflows f64 → Err.
+        let tiny_iou = result(vec![
+            json!({"currency": "USD", "issuer": "rI", "value": "1e-308"}),
+        ]);
+        assert!(send_max_spec_from_quote(&tiny_iou, &usd_req, 100).is_err());
+        let huge_iou = result(vec![
+            json!({"currency": "USD", "issuer": "rI", "value": "1e308"}),
+        ]);
+        assert!(send_max_spec_from_quote(&huge_iou, &usd_req, 10_000).is_err());
     }
 }

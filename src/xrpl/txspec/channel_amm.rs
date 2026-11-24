@@ -25,7 +25,7 @@ use xrpl::models::{Amount, IssuedCurrencyAmount, XRPAmount};
 
 use super::{
     Confirm, FieldKind, FieldSpec, Fields, ID_LEN, TxSpec, common_fields, flag_bits, no_check,
-    parse_drops, required, tx_fns, uint, upper, val,
+    positive_drops, required, tx_fns, uint, upper, val,
 };
 use crate::signing::{amm_currency, parse_amm_asset, parse_offer_amount};
 
@@ -50,14 +50,6 @@ pub static SPECS: &[TxSpec] = &[
 ];
 
 // ------------------------------------------------------------- field grammars
-
-/// Positive drops (shared strict grammar).
-fn positive_drops(v: &str) -> Result<u64, String> {
-    match parse_drops(v)? {
-        0 => Err("XRP drops must be greater than zero".into()),
-        n => Ok(n),
-    }
-}
 
 fn drops_ok(v: &str) -> Result<(), String> {
     positive_drops(v).map(|_| ())

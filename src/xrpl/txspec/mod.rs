@@ -152,8 +152,22 @@ pub(crate) fn upper(fields: &Fields, name: &str) -> Option<String> {
 }
 
 /// Optional classic address. Required-address callers add their field-specific `required` error.
-pub(crate) fn address(fields: &Fields, name: &str) -> color_eyre::Result<Option<String>> {
-    Ok(val(fields, name).map(str::to_string))
+pub(crate) fn address(fields: &Fields, name: &str) -> Option<String> {
+    val(fields, name).map(str::to_string)
+}
+
+/// Text field typed as plain text, sent as upper-case hex.
+pub(crate) fn text_hex(fields: &Fields, name: &str) -> Option<String> {
+    val(fields, name).map(|t| hex::encode_upper(t.as_bytes()))
+}
+
+/// 64-hex ledger-object id that is not all zeros (the crate rejects the zero hash).
+pub(crate) fn non_zero_id(v: &str) -> Result<(), String> {
+    FieldKind::Hex(ID_LEN).validate(v)?;
+    if v.bytes().all(|b| b == b'0') {
+        return Err("must not be the zero hash".into());
+    }
+    Ok(())
 }
 
 /// `true` when the text parses as an integer other than zero. `FieldKind::Uint` accepts
@@ -182,6 +196,14 @@ pub(crate) fn parse_drops(v: &str) -> Result<u64, String> {
     }
 }
 
+/// [`parse_drops`] that also refuses zero.
+pub(crate) fn positive_drops(v: &str) -> Result<u64, String> {
+    match parse_drops(v)? {
+        0 => Err("XRP drops must be greater than zero".into()),
+        n => Ok(n),
+    }
+}
+
 /// OR of the flag bits named in `names` (validated by [`FieldKind::Flags`]).
 pub(crate) fn flag_bits(table: &[(&str, u32)], names: &str) -> u32 {
     split_list(names)
@@ -200,6 +222,12 @@ fn flag_lookup(table: &[(&str, u32)], name: &str) -> Option<u32> {
 
 fn split_list(s: &str) -> impl Iterator<Item = &str> {
     s.split(|c: char| c == ',' || c == '+' || c.is_whitespace())
+        .filter(|p| !p.is_empty())
+}
+
+/// Entries of a `,` / whitespace separated list whose items may contain `+` (unlike flag lists).
+pub(crate) fn split_entries(s: &str) -> impl Iterator<Item = &str> {
+    s.split(|c: char| c == ',' || c.is_whitespace())
         .filter(|p| !p.is_empty())
 }
 
@@ -306,32 +334,34 @@ impl FieldSpec {
 impl TxSpec {
     /// Field-by-field check plus account-independent cross-field rules. Errors name the field.
     pub fn validate(&self, fields: &Fields) -> Result<(), String> {
-        self.validate_inner(fields, None)
+        self.validate_inner(fields, None).map(|_| ())
     }
 
     /// Validate all rules, including those that depend on the sender (for example AMMBid
     /// `AuthAccounts`). Generic submit builders call this even when preflight only used `validate`.
     pub fn check_for_account(&self, account: &str, fields: &Fields) -> Result<(), String> {
-        self.validate_inner(fields, Some(account))
+        self.validate_inner(fields, Some(account)).map(|_| ())
     }
 
-    fn validate_inner(&self, fields: &Fields, account: Option<&str>) -> Result<(), String> {
+    fn validate_inner(&self, fields: &Fields, account: Option<&str>) -> Result<Fields, String> {
         let prepared = self.trimmed(fields)?;
         for f in self.fields {
             f.validate_value(prepared.get(f.name).map_or("", String::as_str))
                 .map_err(|e| format!("{}: {e}", f.name))?;
         }
-        (self.check)(&prepared, account)
+        (self.check)(&prepared, account)?;
+        Ok(prepared)
     }
 
     /// Validate, then return the fields as signed: trimmed, blanks dropped, `Time` fields turned
     /// into absolute Ripple-epoch seconds (`ripple_now` + duration). Call once per submit.
+    #[cfg(test)]
     pub fn prepare(&self, fields: &Fields, ripple_now: u64) -> Result<Fields, String> {
         self.prepare_inner(fields, ripple_now, None)
     }
 
-    /// Account-aware form of [`prepare`](Self::prepare), including sender-dependent cross-field
-    /// rules before simulation and signing.
+    /// Validate (including sender-dependent cross-field rules), trim, drop blanks, and turn `Time`
+    /// fields into absolute Ripple-epoch seconds (`ripple_now` + duration). Call once per submit.
     pub fn prepare_for_account(
         &self,
         account: &str,
@@ -347,8 +377,7 @@ impl TxSpec {
         ripple_now: u64,
         account: Option<&str>,
     ) -> Result<Fields, String> {
-        self.validate_inner(fields, account)?;
-        let mut out = self.trimmed(fields)?;
+        let mut out = self.validate_inner(fields, account)?;
         for f in self
             .fields
             .iter()
@@ -361,8 +390,10 @@ impl TxSpec {
                 continue;
             }
             let secs = crate::signing::parse_relative_duration(v).map_err(|e| e.to_string())?;
-            let abs = u32::try_from(ripple_now + u64::from(secs))
-                .map_err(|_| format!("{}: time does not fit u32", f.name))?;
+            let abs = ripple_now
+                .checked_add(u64::from(secs))
+                .and_then(|t| u32::try_from(t).ok())
+                .ok_or_else(|| format!("{}: time does not fit u32", f.name))?;
             *v = abs.to_string();
         }
         Ok(out)
@@ -615,11 +646,6 @@ mod tests {
                 .contains("unknown field")
         );
     }
-}
-
-#[cfg(test)]
-mod drops_tests {
-    use super::*;
 
     /// TC-357: parse_drops is strict
     /// One strict drops grammar for every XRP amount: digits only, canonical, `<= 1e17`.

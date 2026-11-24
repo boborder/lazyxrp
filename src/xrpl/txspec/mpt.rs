@@ -1,5 +1,5 @@
 //! Multi-purpose token family: MPTokenIssuanceCreate, MPTokenIssuanceDestroy, MPTokenIssuanceSet,
-//! MPTokenAuthorize. Helpers are shared with `identity.rs`.
+//! MPTokenAuthorize.
 //!
 //! Deliberately omitted (modelled by xrpl-rust 1.3.0, outside the baseline MPT transactions):
 //! `tfMPTCanHoldConfidentialBalance`, `ImmutableFlags`, the `MPTokenIssuanceSet` mutation flags
@@ -16,10 +16,9 @@ use xrpl::models::transactions::mptoken_issuance_set::{
     MPTokenIssuanceSet, MPTokenIssuanceSetFlag,
 };
 
-use super::identity::{non_zero_id, text_hex};
 use super::{
     Confirm, FieldKind, FieldSpec, Fields, MAX_TRANSFER_FEE, TxSpec, address, common_fields,
-    flag_bits, is_nonzero, no_check, tx_fns, uint, upper, val,
+    flag_bits, is_nonzero, no_check, non_zero_id, text_hex, tx_fns, uint, upper, val,
 };
 
 const FAMILY: &str = "MPT";
@@ -244,7 +243,7 @@ fn set_tx(
         common_fields: common_fields!(account, MPTokenIssuanceSet, sequence, fee_lls)
             .with_flags(MPTokenIssuanceSetFlag::from_bits(bits)),
         mptoken_issuance_id: issuance_id(f)?.into(),
-        holder: address(f, "Holder")?.map(Into::into),
+        holder: address(f, "Holder").map(Into::into),
         issuer_encryption_key: None,
         auditor_encryption_key: None,
         domain_id: None,
@@ -292,7 +291,7 @@ fn authorize_tx(
         common_fields: common_fields!(account, MPTokenAuthorize, sequence, fee_lls)
             .with_flags(MPTokenAuthorizeFlag::from_bits(bits)),
         mptoken_issuance_id: issuance_id(f)?.into(),
-        holder: address(f, "Holder")?.map(Into::into),
+        holder: address(f, "Holder").map(Into::into),
     })
 }
 tx_fns!(

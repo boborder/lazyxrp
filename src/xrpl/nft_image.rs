@@ -63,7 +63,15 @@ pub(crate) async fn fetch_via(
         Box<dyn Future<Output = color_eyre::Result<reqwest::Client>> + Send + 'a>,
     >,
 ) -> color_eyre::Result<Fetched> {
-    let limit_msg = || format!("resource exceeds {} MiB limit", max_bytes / (1024 * 1024));
+    let limit_msg = || {
+        if max_bytes >= 1024 * 1024 && max_bytes.is_multiple_of(1024 * 1024) {
+            format!("resource exceeds {} MiB limit", max_bytes / (1024 * 1024))
+        } else if max_bytes >= 1024 && max_bytes.is_multiple_of(1024) {
+            format!("resource exceeds {} KiB limit", max_bytes / 1024)
+        } else {
+            format!("resource exceeds {max_bytes} bytes limit")
+        }
+    };
     for redirect_count in 0..=5 {
         let client = client_for(&current).await?;
         let response = client.get(current.clone()).send().await?;
@@ -249,7 +257,7 @@ pub(crate) async fn client_for_url(url: &Url) -> color_eyre::Result<reqwest::Cli
         // Many CDNs/gateways (Wikimedia, Cloudflare-fronted IPFS gateways) reject UA-less requests.
         .user_agent(concat!("lazyxrp/", env!("CARGO_PKG_VERSION")))
         .no_proxy()
-        .resolve(host, addresses[0])
+        .resolve_to_addrs(host, &addresses)
         .build()?)
 }
 
@@ -288,6 +296,12 @@ fn resolve_uri(uri: &str) -> color_eyre::Result<Url> {
 /// be handed to plain http (the body would travel unauthenticated and spoofable).
 fn next_hop(current: &Url, location: &str) -> color_eyre::Result<Url> {
     let next = current.join(location)?;
+    if !matches!(next.scheme(), "http" | "https") {
+        return Err(color_eyre::eyre::eyre!(
+            "redirect target scheme {} is unsupported",
+            next.scheme()
+        ));
+    }
     if current.scheme() == "https" && next.scheme() != "https" {
         return Err(color_eyre::eyre::eyre!(
             "redirect downgrades https to {}",
@@ -306,6 +320,7 @@ pub(crate) fn is_private_or_loopback(ip: IpAddr) -> bool {
                 || ip.is_link_local()
                 || ip.is_unspecified()
                 || ip.is_broadcast()
+                || ip.is_multicast()
                 || (o[0] == 100 && (o[1] & 0xc0) == 64) // 100.64.0.0/10 shared (CGNAT)
                 || (o[0] == 192 && o[1] == 0 && o[2] == 0) // 192.0.0.0/24 IETF protocol
                 || (o[0] == 198 && (o[1] & 0xfe) == 18) // 198.18.0.0/15 benchmarking
@@ -332,6 +347,7 @@ pub(crate) fn is_private_or_loopback(ip: IpAddr) -> bool {
                 || ip.is_unique_local()
                 || ip.is_unicast_link_local()
                 || ip.is_unspecified()
+                || ip.is_multicast()
                 || (s[0] & 0xffc0) == 0xfec0 // fec0::/10 deprecated site-local
         }
     }
@@ -463,6 +479,8 @@ mod tests {
             "2002:a00:1::1",
             "fec0::1",
             "feff::1",
+            "224.0.0.1",
+            "ff02::1",
         ] {
             assert!(
                 is_private_or_loopback(ip.parse().unwrap()),
@@ -500,6 +518,8 @@ mod tests {
             next_hop(&http, "http://b.example/").unwrap().scheme(),
             "http"
         );
+        assert!(next_hop(&http, "file:///etc/passwd").is_err());
+        assert!(next_hop(&https, "ftp://b.example/img.png").is_err());
     }
 
     #[test]
