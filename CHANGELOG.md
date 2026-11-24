@@ -4,6 +4,19 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 
+### Fixed
+
+- **Flare & signing**: enforce `[flare.fassets] expected_tag_manager` on `fxrp-tag-set` and `fxrp-tag-transfer` in addition to reservations (closing the `IMintingTagManager::transfer` / ERC-20 `transfer` selector `0xa9059cbb` collision); decouple `MAX_TAG_RESERVATION_FEE_WEI` (500 FLR) from the 10 FLR gas cap and add 20% gas headroom before `check_tx_fee`; harden FDC/EVM validation, secret zeroization, and tx invariant checks.
+- **Core & config**: fail closed on invalid non-empty `XRPL_NETWORK` values instead of falling back to mainnet; skip credential decoding for `--watch` with explicit `--account` or `-x` and drop secrets immediately after deriving the watch address; select on both TUI events and `action_rx` in `App::run`; tighten TUI teardown and config error handling.
+- **XRPL & TxSpec**: escalate WebSocket reconnect backoff when sessions flap under 30 s; enforce case-sensitive base58 matching in `parse_xrpl_toml` while keeping case-insensitive hex; group `path_find_rows_from` by currency before numeric sorting; return an error when both `book_mid_price` RPCs fail; reject self-`DepositPreauth`, sender-in-`SignerListSet`, and leading-zero MPT `MaximumAmount`.
+- **TUI**: clear plaintext keygen popup on tab switch; close active wallet composers and detail overlays on `NetworkChange`; allow background data updates while detail overlays are open; replace the two-series order-book chart with a single clamped `Quality×1k` series; widen `HelpOverlay` and split long wallet binding lines.
+
+### Changed
+
+- Extracted shared SSRF-guarded HTTP fetch helpers (`fetch_via`, `client_for_url`, `is_private_or_loopback`) from `src/xrpl/nft_image.rs` into `src/xrpl/safe_http.rs`.
+- Consolidated `src/xrpl/txspec/` test helpers into `txspec::test_support` and added local JSON-RPC mock coverage for minting-tag write guards.
+- Synced bilingual documentation (`docs/{tech,directory,security,architecture,test}{,-ja}.md`) and removed hand-maintained `Cargo.lock` patch version pins from prose.
+
 ## [0.10.2] - 2026-11-11
 
 ### Added

@@ -14,18 +14,20 @@
 
 ## 2. Main libraries
 
+Version requirements below reflect `Cargo.toml`; `Cargo.lock` is the authoritative source for exact resolved patch versions.
+
 ### UI / CLI
 
-- `ratatui` (`0.30` in `Cargo.toml`, `0.30.2` in `Cargo.lock`; `serde`, `macros`, `unstable-rendered-line-info`)
-- `crossterm` (`0.29` in `Cargo.toml`, `0.29.0` in `Cargo.lock`; `serde`, `event-stream`)
-- `clap` (`4` in `Cargo.toml`, `4.6.9` in `Cargo.lock`; `derive`, `cargo`, `wrap_help`, `unicode`, `string`)
-- `ratatui-image` (`11` in `Cargo.toml`, `default-features = false`; `crossterm`. `image-defaults` is not used because it pulls in `image/default` (the AVIF encoder `ravif`, rayon, bmp/tiff, etc.) and slows the build) — Kitty / Sixel / iTerm2 / halfblocks image preview.
-- `image` (`0.25` in `Cargo.toml`, `default-features = false`; PNG/JPEG/GIF/WebP only) — NFT image decode.
+- `ratatui` (`0.30`; `serde`, `macros`, `unstable-rendered-line-info`)
+- `crossterm` (`0.29`; `serde`, `event-stream`)
+- `clap` (`4`; `derive`, `cargo`, `wrap_help`, `unicode`, `string`)
+- `ratatui-image` (`11`; `default-features = false`, `features = ["crossterm"]`. `image-defaults` is not used because it pulls in `image/default` (the AVIF encoder `ravif`, rayon, bmp/tiff, etc.) and slows the build) — Kitty / Sixel / iTerm2 / halfblocks image preview.
+- `image` (`0.25`; `default-features = false`, `features = ["gif", "jpeg", "png", "webp"]`) — NFT image decode.
 
 ### XRPL / networking
-- `reqwest` (`0.13` in `Cargo.toml`, direct dependency `0.13.5` in `Cargo.lock`; `default-features = false`, `features = ["json", "stream", "native-tls", "charset", "http2", "system-proxy"]` — JSON-RPC and bounded NFT metadata/image streaming). TLS is **native-tls**, not the default rustls/`aws-lc-rs` (the C build of `aws-lc-sys` alone dominated a clean build; `reqwest 0.12.x` on the `xrpl-rust` path is also native-tls). On the `xrpl-rust` path, **`reqwest 0.12.x` may coexist in the lock** (`Cargo.lock` is authoritative for resolution).
-- `xrpl-rust` (`1.1` in `Cargo.toml`, `1.3.0` in `Cargo.lock`)
-- `kobe-xrpl = 4` / `kobe-core = 4` (was `kobe-primitives` before 4.0) — BIP39 secp256k1 mnemonic → BIP44 `m/44'/144'/0'/0/0` account derivation.
+- `reqwest` (`0.13`; `default-features = false`, `features = ["json", "stream", "native-tls", "charset", "http2", "system-proxy"]` — JSON-RPC and bounded NFT metadata/image streaming). TLS is **native-tls**, not the default rustls/`aws-lc-rs` (the C build of `aws-lc-sys` alone dominated a clean build; `reqwest 0.12.x` on the `xrpl-rust` path is also native-tls). On the `xrpl-rust` path, **`reqwest 0.12.x` may coexist in the lock** (`Cargo.lock` is authoritative for resolution).
+- `xrpl-rust` (`1.1`)
+- `kobe-xrpl` (`4`) / `kobe-core` (`4`; `default-features = false`, `features = ["bip32", "encoding"]`; was `kobe-primitives` before 4.0) — BIP39 secp256k1 mnemonic → BIP44 `m/44'/144'/0'/0/0` account derivation.
 - `tokio-tungstenite = 0.30` — dev-dependency only (local WS server for `ws.rs` tests; separate from the 0.24 tree xrpl-rust uses). The WS in the main binary goes through xrpl-rust
 - URL parsing uses `reqwest::Url` (a re-export of the `url` crate; there is no direct dependency)
 - `base64 = 0.23` — XRPLF dUNL blob / validator manifest decode (`base64::engine::general_purpose::STANDARD`)
@@ -43,34 +45,42 @@
 
 ### Config / serialization
 
-- `toml` (the user `config.toml` is read with `std::fs` + `toml::from_str`, and the same crate parses the embedded `config.default.toml`; the old `config` crate was removed in 0.6.1)
-- `directories` (`6` in `Cargo.toml`, `6.0.0` in `Cargo.lock` — `ProjectDirs`)
-- `serde` (`1` in `Cargo.toml`, `1.0.229` in `Cargo.lock`, `derive`, `rc`)
-- `serde_json` (`1` in `Cargo.toml`, `1.0.154` in `Cargo.lock`)
+- `toml` (`1`; the user `config.toml` is read with `std::fs` + `toml::from_str`, and the same crate parses the embedded `config.default.toml`; the old `config` crate was removed in 0.6.1)
+- `directories` (`6` — `ProjectDirs`)
+- `serde` (`1`; `derive`, `rc`)
+- `serde_json` (`1`)
 
 ### Observability / failure handling
 
-- `tracing` (`0.1` in `Cargo.toml`, `0.1.44` in `Cargo.lock`)
-- `tracing-subscriber` (`0.3` in `Cargo.toml`, `0.3.23` in `Cargo.lock`; `env-filter`)
-- `color-eyre` (`0.6` in `Cargo.toml`, `0.6.5` in `Cargo.lock`)
+- `tracing` (`0.1`)
+- `tracing-subscriber` (`0.3`; `env-filter`)
+- `color-eyre` (`0.6`)
 
 ### Security
 
-- `secrecy = 0.10.x` (`features = ["serde"]`)
+- `secrecy` (`0.10`; `features = ["serde"]`)
   - Wraps signing credentials (family seed / BIP39 mnemonic) in `SecretString` (= `SecretBox<str>`), masks the secret in `Debug`/`Display`, and zeroizes on drop.
   - Load priority: CLI (`--seed` / `--mnemonic`) > the matching env var (`XRPL_SEED` / `XRPL_MNEMONIC`) > `seed` / `mnemonic` in `config.toml [xrpl.signing]`.
   - Writing a secret into `config.toml` risks plaintext storage on disk, so an env var is recommended.
+
+### Async / OS
+
+- `futures` (`0.3`) — async stream and future combinators (`StreamExt`, `FutureExt`, `join_all` across `tui.rs`, `ws.rs`, `poll.rs`, `fdc.rs`, `safe_http.rs`).
+- `tokio-util` (`0.7`; `default-features = false`) — `CancellationToken` only (skips `codec`/`io`/`time`/`net` default features) for TUI / poll / WS shutdown.
+- `libc` (`0.2`) — Unix `SIGTSTP` (`raise`) for Ctrl-Z suspend in `tui.rs` and `localtime_r` / `localtime_s` local-time formatting in `components/shared/fmt.rs`.
 
 ### Dependency resolution notes (link stability)
 
 - `critical-section = 1.2.0` (`features = ["std"]`)
   - Provides, via `std`, the critical-section implementation that becomes necessary through the `embassy-sync` family.
+- `openssl` (`0.10`; `features = ["vendored"]`, `[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]` only)
+  - Vendored OpenSSL for `linux-gnu` cross targets (`i686` / `aarch64`) so they do not require target OpenSSL dev packages; omitted on macOS/Windows, which use Secure Transport / Schannel via `native-tls`.
 
 ## 3. Build settings
 
 - Build script: `build.rs`
 - build-dependencies:
-  - `vergen-gix` (`10` in `Cargo.toml`, `10.0.4` in `Cargo.lock`; `build`)
+  - `vergen-gix` (`10`; `build`)
 - Release profile:
   - `codegen-units = 1`
   - `lto = "fat"`
@@ -82,7 +92,7 @@
 
 | Variable | Description |
 |---|---|
-| `XRPL_NETWORK` | Network preset (`mainnet` / `testnet` / `devnet` / `xahau` / `xahau-test`) |
+| `XRPL_NETWORK` | Network preset (`mainnet` / `testnet` / `devnet` / `xahau` / `xahau-test`; invalid non-empty values fail closed at startup) |
 | `XRPL_RPC_SERVER` | Custom RPC endpoint (overrides the network preset) |
 | `XRPL_WS_SERVER` | Custom WS endpoint (overrides the network preset) |
 | `XRPL_SEED` | XRPL family seed (for signing) |
@@ -95,7 +105,7 @@
 | `LAZYXRP_DATA` | Explicit override of the data directory |
 | `LAZYXRP_LOG_LEVEL` | Default filter for the file log (`EnvFilter` of `tracing-subscriber`) |
 
-Startup order is `Config::new()` → `logging::init(config.resolved_data_dir())`. `Config::new()` reads `XRPL_SEED` / `XRPL_MNEMONIC`, then `XRPL_NETWORK` / `XRPL_RPC_SERVER` / `XRPL_WS_SERVER`, and applies them to `xrpl` with precedence over the same items in the config file. If both signing credentials are set, startup fails with an error.
+Startup order is `Config::new()` → `logging::init(config.resolved_data_dir())`. `Config::new()` reads `XRPL_SEED` / `XRPL_MNEMONIC`, then `XRPL_NETWORK` / `XRPL_RPC_SERVER` / `XRPL_WS_SERVER`, and applies them to `xrpl` with precedence over the same items in the config file. If both signing credentials are set, startup fails with an error. An invalid non-empty `XRPL_NETWORK` fails closed at startup rather than falling back to mainnet.
 
 ```
 --network CLI > XRPL_NETWORK > config.toml [xrpl] network > default (mainnet)
@@ -113,6 +123,7 @@ Flare keys in `config.toml` (details in [`architecture.md`](architecture.md) §6
 | `[flare.wallet] address` | `0x…` EVM | Overview read-only panel (invalid hex fails startup) |
 | `[flare.fassets] execute` | `true` / `false` | Gate for C3 `executeDirectMinting` (default `false`) |
 | `[flare.fassets] expected_core_vault` | XRPL `r…` | Core Vault destination pin for C2 Direct Mint. Signing is refused if it does not match the value returned by the Flare RPC (unset is also refused). Set a value confirmed through another channel |
+| `[flare.fassets] expected_tag_manager` | `0x…` EVM | Minting Tag Manager pin for all tag writes (`fxrp-tag-reserve` / `fxrp-tag-set` / `fxrp-tag-transfer`). Signing is refused if unset or mismatched with the Flare RPC answer |
 | `[flare.smart_accounts] expected_operator` | XRPL `r…` | Operator destination pin for the Smart Account instruction Payment. Signing is refused if it does not match `getXrplProviderWallets()[0]` from the Flare RPC (unset is also refused). Set a value confirmed through another channel |
 
 `<Ctrl-n>` inside a TUI session cycles the XRPL network via `Network::next_network()` (not persisted to config). `xahau` is subject to the same write guard (`--yes`) as mainnet.

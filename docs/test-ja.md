@@ -54,7 +54,7 @@ cargo deny check
 | TC-037 | P0 | `src/network.rs` | Network::default — Mainnet である（enum の `#[default]`。自動テストなし） |
 | TC-038-040 | P0 | `src/network.rs` | Network::from_str — mainnet/testnet/devnet のラウンドトリップ、大文字小文字非依存、不明はエラー |
 | TC-041 | P1 | `src/network.rs` | Network::is_production — 正しい真偽値 |
-| TC-042 | P0 | `src/config/mod.rs` | `Config::new` で `XRPL_NETWORK` がファイルの network を上書きする。パース不能／`" testnet"` の値は無視される |
+| TC-042 | P0 | `src/config/mod.rs` | `Config::new` で `XRPL_NETWORK`（空白トリム後、例: `" testnet"`）がファイルの network を上書きする。非空のパース不能値はエラーで fail closed する |
 | TC-043/TC-044 | P0 | `src/lib.rs` | resolve_rpc_url/resolve_ws_url — 優先順位 CLI > 環境変数 > 設定ファイル > ネットワークのデフォルト（CLI の `--ws-server` は環境変数に勝つ） |
 | TC-045-046 | P1 | `src/signing.rs` | credential_from_secrets — none / seed / mnemonic / 両方指定は拒否、の結果マトリクス |
 | TC-047 | P1 | `src/signing.rs` | prompt_production_confirmation — testnet/devnet ではスキップ |
@@ -108,7 +108,7 @@ cargo deny check
 | TC-234 | P1 | `src/lib.rs` | `--watch -x <write>`（send / offer-cancel / offer-create / amm-deposit / amm-withdraw / account-delete）は RPC の前に拒否される。read、faucet、TUI 経路は従来通り解決される |
 | TC-235 | P1 | `src/lib.rs` | `enter_watch_mode` は `Config` から seed、mnemonic（平文 + secret）、Flare EVM キーを取り除き、キーのアドレスを返す（キーがなければ None） |
 | TC-236 | P1 | `src/xrpl/util.rs`, `src/components/panels/server_detail.rs` | `sanitize_text`（TUI のサーバーパネル、バリデータ詳細ポップアップ — domain、TOML テキスト、attestation、エラー、Content-Type — および `sanitize_remote` の CLI/エラーテキスト）は制御文字、bidi オーバーライド（`U+202A–202E`、`U+2066–2069`、`U+061C`）、ゼロ幅の書式文字を除去する。通常の Unicode は残り、上限は文字数で数える |
-| TC-237 | P1 | `src/xrpl/nft_image.rs` | リダイレクトのホップ https → http は拒否される（NFT 画像 + `xrp-ledger.toml`）。スキーム相対／相対のホップは https のまま。http → https は許可。SSRF テーブルに `::a.b.c.d`、NAT64、6to4、`fec0::/10`、`0.0.0.0/8` を追加（公開の NAT64 / 6to4 は引き続き許可） |
+| TC-237 | P1 | `src/xrpl/safe_http.rs` | リダイレクトのホップ https → http は拒否される（NFT 画像 + `xrp-ledger.toml`）。スキーム相対／相対のホップは https のまま。http → https は許可。SSRF テーブルに `::a.b.c.d`、NAT64、6to4、`fec0::/10`、`0.0.0.0/8` を追加（公開の NAT64 / 6to4 は引き続き許可） |
 | TC-238 | P2 | `src/components/shared/tx_detail/mod.rs` | tx フィールド由来の Ripple epoch 時刻はオーバーフローせず飽和する。`u64::MAX` は `----` のプレースホルダーを描画する |
 | TC-239 | P0 | `src/signing.rs` | Smart Account の payment reference（32 バイト）: id はバイト 0、walletId は 1、value は 2..12（10 バイト、ビッグエンディアン）、recipient は 12..32。リファレンスエンコーダのベクタ（transfer value 10 `0x01 00 …0a f548…131d`、value 1234567 `…12d687 f548…131d`、redeem 3 `0x02 00 …03` + ゼロ埋めの末尾）と、バイトが互いに異なるオフセットテストに固定。value 0 / ≥ 2^80 は拒否（2^80−1 は収まる）、recipient が不正／ゼロアドレスは拒否、大文字小文字 + 空白は正規化される。`check_smart_account_fee` は 1..=10 XRP を境界とする。`parse_token_amount`: 厳密な整数の 10 進数 → decimals 0 / 6 / 8 / 18 での最小単位。小数桁が多すぎる／decimals > 18／`.5`／`1.`／符号／指数／u128 オーバーフローは拒否される |
 | TC-240 | P0 | `src/flare.rs` | `check_operator`: RPC の operator は `[flare.smart_accounts] expected_operator` と完全一致した場合のみ署名される。不一致／未設定／空白の pin は拒否（R-017） |
@@ -176,10 +176,10 @@ cargo deny check
 | TC-352 | P1 | `src/xrpl/client.rs` | `network_id_is_set_only_above_1024`: 保存された `network_id` が 1024 超の場合のみ、`NetworkID` を tx に注入（simulate と署名）。`NetworkID` 付き `simulate` を Xahau の live が受理するかは**未検証**（problems.md P-007 参照） |
 | TC-353 | P1 | `src/xrpl/parse.rs` | `parse_submit_success_contract`（terQUEUED の部分）: `terQUEUED` はキュー投入成功として扱う |
 | TC-354 | P1 | `src/xrpl/ws.rs` | `ws_silent_socket_times_out_and_reconnects`: 30 s の読み取りタイムアウト（`cfg(test)` では短縮）で無応答ソケットを切断して再接続 |
-| TC-355 | P1 | `src/xrpl/toml.rs` | ドメイン検証は base58 の `nH…` ノードキーと hex を受理し、デコード後のバイト列を比較 |
+| TC-355 | P1 | `src/xrpl/toml.rs` | ドメイン検証は base58 の `nH…` ノードキー（大文字小文字区別）と hex（大文字小文字不区別）を受理し、デコード後のバイト列を比較 |
 | TC-356 | P1 | `src/xrpl/dunl.rs` | dUNL VL のデコード: `field_header_matches_spec_vectors`（1 / 2 バイトのフィールド id）と `vl_length_matches_spec_boundaries`（1 / 2 / 3 バイト長） |
 | TC-357 | P1 | `src/xrpl/txspec/mod.rs` | `parse_drops_is_strict`: 数字のみ、符号 / 空白 / 小数は不可、オーバーフローは拒否 |
-| TC-358 | P1 | `src/xrpl/nft_image.rs` | `client_for_url_refuses_loopback_names_and_literals`（IPv6 リテラルの部分）: IPv6 リテラルの NFT URI が正しく解決 / ピン留めされる |
+| TC-358 | P1 | `src/xrpl/safe_http.rs` | `client_for_url_refuses_loopback_names_and_literals`（IPv6 リテラルの部分）: IPv6 リテラルの URI が正しく解決 / ピン留めされる |
 | TC-359 | P0 | `src/config/mod.rs` | `keybinding_rejects_payload_and_submit_actions`（`is_bindable` による許可リストのアクションのみ。ロード時に拒否）、`config_path_expansion_and_rejection`（`config_dir` / `data_dir` / `LAZYXRP_*` 内の `~`）、`credential_precedence_matrix`（CLI > env > file。下位ソースのもう一方の種別は破棄。同一レベルで両方 = エラー） |
 | TC-360 | P0 | `src/app.rs` | アクティブタブのみへのルーティング: `overview_t_key_does_not_open_hidden_composer`、`account_tab_filter_key_reaches_tx_history`、`composer_open_without_credential_stays_on_tab`。`startup_ends_when_server_info_errors`（`server_info` エラーでスプラッシュが終了） |
 | TC-361 | P0 | `src/components/panels/wallet.rs` | フォームの安全性: `trust_set_composer_queue_and_validation`（TrustSet は空で開始）、`dangerous_account_changes_need_typed_confirmation`（`NOFREEZE` の入力が必要）、`submit_guards`（ローカルエラーや古い結果でもガードは維持。300 s 超または別ネットワークのスナップショットは拒否）、`paste_inserts_only_while_editing_without_hotkeys`（bracketed paste は編集中のみ） |
@@ -244,8 +244,8 @@ cargo deny check
 | TC-142 | P2 | `src/xrpl/toml.rs` | 一致するバリデータは attestation を返す(大文字小文字を区別しない) |
 | TC-143 | P2 | `src/xrpl/toml.rs` | 不正な TOML → Err。VALIDATORS 欠落 → 件数 0 |
 | TC-145 | P1 | `src/xrpl/poll.rs` | ポーリングのバックオフは 0→2→4→8 とエスカレートしウィンドウを設定する。成功で 0/None にリセットされる |
-| TC-146 | P1 | `src/xrpl/nft_image.rs` | `fetch_resource` はリダイレクトを 5 回まで辿り、6 回目を拒否する。ホップごとにクライアントを再検証する |
-| TC-147 | P1 | `src/xrpl/nft_image.rs` | `fetch_resource` は 4 MiB 超をヘッダとストリーム受信バイトの両方で拒否する |
+| TC-146 | P1 | `src/xrpl/safe_http.rs` | `fetch_via` はリダイレクトを 5 回まで辿り、6 回目を拒否する。ホップごとにクライアントを再検証する |
+| TC-147 | P1 | `src/xrpl/safe_http.rs` | `fetch_via` は 4 MiB 超をヘッダとストリーム受信バイトの両方で拒否する |
 | TC-148 | P2 | `src/xrpl/dunl.rs` | dUNL パースのエラー経路 — blob/base64/JSON/sequence/expiration の欠落 |
 | TC-149 | P2 | `src/xrpl/dunl.rs` | dUNL expiration の固定 — ripple epoch の UTC 文字列が正確に一致する |
 | TC-150 | P1 | `src/uninstall.rs` | `is_safe_uninstall_dir` の HOME ガード分岐と、`perform_self_uninstall` が安全なディレクトリを削除すること |
@@ -275,7 +275,7 @@ cargo deny check
 | TC-174 | P2 | `src/components/shared/status_bar.rs` | ステータスバーのヘルス表示 — 鮮度対応の XRPL チップ（30 秒で STALE、`server_info` エラー = OFFLINE）、flare ドット（enabled/failed/stale）、dUNL データ経過時間マーカー |
 | TC-175 | P1 | `src/lib.rs` | Flare RPC URL — `--allow-insecure-rpc` なしの `http://` は拒否。指定ありでも署名には使用不可 |
 | TC-176 | P1 | `src/signing.rs` | ノードが選んだ Fee が `MAX_NODE_FEE_DROPS` 超なら署名前に拒否（上限値ちょうどは受理） |
-| TC-177 | P1 | `src/xrpl/toml.rs`, `src/xrpl/nft_image.rs` | toml ドメインは単純なホスト名のみ受理。プライベート/予約済みリテラル（`100.64/10`、`198.18/15`、`240/4` を含む）はリクエストなしで拒否 |
+| TC-177 | P1 | `src/xrpl/toml.rs`, `src/xrpl/safe_http.rs`, `src/xrpl/nft_image.rs` | toml ドメインは単純なホスト名のみ受理。プライベート/予約済みリテラル（`100.64/10`、`198.18/15`、`240/4` を含む）はリクエストなしで拒否 |
 | TC-178 | P1 | `src/components/shared/fmt.rs`, `src/xrpl/format.rs`, `src/flare.rs` | リモート由来のマルチバイト文字列 / NaN 金額 / 過大な uint256 で表示ヘルパーやソートが panic しない |
 | TC-364 | P1 | `src/xrpl/nft_image.rs`, `src/components/tabs/nft.rs` | `nft_uri_resolution_and_display`（`ipfs://`、`IPFS://`、`ipfs://ipfs/`、`/ipfs/`、素の CIDv0/v1 → 1 つのゲートウェイパス。`data:` URI は base64 のみデコード。IPFS URI は `https://ipfs.io/ipfs/…` として表示、他の URI は変更なし）。NFT タブの URI 列は幅対応（広い端末は URI 全体を表示、狭い端末は `…` で終わる、TC-178 のマルチバイトケース）および `nft_table_draw_sanitizes_and_truncates`（URI から制御文字 / bidi 文字を除去） |
 | TC-179 | P1 | `src/xrpl/client.rs` | 16 MiB 超のチャンク本文はストリーミング中に拒否 |

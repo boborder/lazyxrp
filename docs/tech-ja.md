@@ -14,18 +14,20 @@
 
 ## 2. 主要ライブラリ
 
+以下のバージョン要件は `Cargo.toml` に基づく。解決された正確なパッチバージョンは `Cargo.lock` を正とする。
+
 ### UI / CLI
 
-- `ratatui`（`Cargo.toml` `0.30`、`Cargo.lock` `0.30.2`; `serde`, `macros`, `unstable-rendered-line-info`）
-- `crossterm`（`Cargo.toml` `0.29`、`Cargo.lock` `0.29.0`; `serde`, `event-stream`）
-- `clap`（`Cargo.toml` `4`、`Cargo.lock` `4.6.9`; `derive`, `cargo`, `wrap_help`, `unicode`, `string`）
-- `ratatui-image`（`Cargo.toml` `11`、`default-features = false`; `crossterm`。`image-defaults` は `image/default`（AVIF エンコーダ `ravif`・rayon・bmp/tiff 等）を引き込み、ビルドが遅くなるため使わない）— Kitty / Sixel / iTerm2 / halfblocks 画像プレビュー。
-- `image`（`Cargo.toml` `0.25`、`default-features = false`; PNG/JPEG/GIF/WebP のみ）— NFT 画像デコード。
+- `ratatui`（`0.30`; `serde`, `macros`, `unstable-rendered-line-info`）
+- `crossterm`（`0.29`; `serde`, `event-stream`）
+- `clap`（`4`; `derive`, `cargo`, `wrap_help`, `unicode`, `string`）
+- `ratatui-image`（`11`; `default-features = false`, `features = ["crossterm"]`。`image-defaults` は `image/default`（AVIF エンコーダ `ravif`・rayon・bmp/tiff 等）を引き込み、ビルドが遅くなるため使わない）— Kitty / Sixel / iTerm2 / halfblocks 画像プレビュー。
+- `image`（`0.25`; `default-features = false`, `features = ["gif", "jpeg", "png", "webp"]`）— NFT 画像デコード。
 
 ### XRPL / 通信
-- `reqwest`（`Cargo.toml` `0.13`、`Cargo.lock` 直接依存 `0.13.5`; `default-features = false`, `features = ["json", "stream", "native-tls", "charset", "http2", "system-proxy"]` — JSON-RPC と上限付き NFT metadata/image ストリーミング）。TLS は既定の rustls/`aws-lc-rs` ではなく **native-tls**（`aws-lc-sys` の C ビルドだけでクリーンビルドの大半を占めたため。`xrpl-rust` 経路の `reqwest 0.12.x` も native-tls）。`xrpl-rust` 経路では **`reqwest 0.12.x` がロックに併存**しうる（解決は `Cargo.lock` を正とする）。
-- `xrpl-rust`（`Cargo.toml` `1.1`、`Cargo.lock` `1.3.0`）
-- `kobe-xrpl = 4` / `kobe-core = 4`（4.0 より前は `kobe-primitives`） — BIP39 secp256k1 mnemonic → BIP44 `m/44'/144'/0'/0/0` アカウント導出。
+- `reqwest`（`0.13`; `default-features = false`, `features = ["json", "stream", "native-tls", "charset", "http2", "system-proxy"]` — JSON-RPC と上限付き NFT metadata/image ストリーミング）。TLS は既定の rustls/`aws-lc-rs` ではなく **native-tls**（`aws-lc-sys` の C ビルドだけでクリーンビルドの大半を占めたため。`xrpl-rust` 経路の `reqwest 0.12.x` も native-tls）。`xrpl-rust` 経路では **`reqwest 0.12.x` がロックに併存**しうる（解決は `Cargo.lock` を正とする）。
+- `xrpl-rust`（`1.1`）
+- `kobe-xrpl`（`4`）/ `kobe-core`（`4`; `default-features = false`, `features = ["bip32", "encoding"]`、4.0 より前は `kobe-primitives`） — BIP39 secp256k1 mnemonic → BIP44 `m/44'/144'/0'/0/0` アカウント導出。
 - `tokio-tungstenite = 0.30` — dev-dependency のみ（`ws.rs` テスト用ローカル WS サーバ。xrpl-rust が使う 0.24 とは別ツリー）。本体の WS は xrpl-rust 経由。
 - URL 解析は `reqwest::Url`（`url` crate の再 export。直接依存は持たない）
 - `base64 = 0.23` — XRPLF dUNL blob / validator manifest decode（`base64::engine::general_purpose::STANDARD`）
@@ -43,34 +45,42 @@
 
 ### 設定・シリアライズ
 
-- `toml`（ユーザー `config.toml` を `std::fs` + `toml::from_str` で読み、同じ crate が埋め込み `config.default.toml` もパースする。旧 `config` crate は 0.6.1 で削除）
-- `directories`（`Cargo.toml` `6`、`Cargo.lock` `6.0.0` — `ProjectDirs`）
-- `serde`（`Cargo.toml` `1`、`Cargo.lock` `1.0.229`、`derive`, `rc`）
-- `serde_json`（`Cargo.toml` `1`、`Cargo.lock` `1.0.154`）
+- `toml`（`1`、ユーザー `config.toml` を `std::fs` + `toml::from_str` で読み、同じ crate が埋め込み `config.default.toml` もパースする。旧 `config` crate は 0.6.1 で削除）
+- `directories`（`6` — `ProjectDirs`）
+- `serde`（`1`; `derive`, `rc`）
+- `serde_json`（`1`）
 
 ### 監視性・障害対応
 
-- `tracing`（`Cargo.toml` `0.1`、`Cargo.lock` `0.1.44`）
-- `tracing-subscriber`（`Cargo.toml` `0.3`、`Cargo.lock` `0.3.23`; `env-filter`）
-- `color-eyre`（`Cargo.toml` `0.6`、`Cargo.lock` `0.6.5`）
+- `tracing`（`0.1`）
+- `tracing-subscriber`（`0.3`; `env-filter`）
+- `color-eyre`（`0.6`）
 
 ### セキュリティ
 
-- `secrecy = 0.10.x`（`features = ["serde"]`）
+- `secrecy`（`0.10`; `features = ["serde"]`）
   - 署名資格情報（family seed / BIP39 mnemonic）を `SecretString`（= `SecretBox<str>`）でラップし、`Debug`/`Display` で秘密値をマスク。drop 時にゼロ化する。
   - 読み込み優先順: CLI (`--seed` / `--mnemonic`) > 対応する env var (`XRPL_SEED` / `XRPL_MNEMONIC`) > `config.toml [xrpl.signing]` の `seed` / `mnemonic`。
   - `config.toml` に秘密値を書く場合は平文ディスク保存のリスクがあるため、env var を推奨。
+
+### 非同期・OS
+
+- `futures`（`0.3`）— 非同期ストリーム・フューチャのコンビネータ（`tui.rs`・`ws.rs`・`poll.rs`・`fdc.rs`・`safe_http.rs` の `StreamExt` / `FutureExt` / `join_all`）。
+- `tokio-util`（`0.7`; `default-features = false`）— `CancellationToken` のみ（`codec`/`io`/`time`/`net` の既定 feature を除外）で TUI / poll / WS の終了キャンセルを扱う。
+- `libc`（`0.2`）— `tui.rs` での Unix Ctrl-Z サスペンド用 `SIGTSTP`（`raise`）と、`components/shared/fmt.rs` でのローカル時刻変換（`localtime_r` / `localtime_s`）。
 
 ### 依存解決メモ（リンク安定化）
 
 - `critical-section = 1.2.0`（`features = ["std"]`）
   - `embassy-sync` 系経由で必要になる critical section 実装を `std` で提供する目的。
+- `openssl`（`0.10`; `features = ["vendored"]`、`[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]` のみ）
+  - `linux-gnu` クロスビルド（`i686` / `aarch64`）でターゲット側の OpenSSL dev パッケージを不要にするための vendored OpenSSL。macOS / Windows は `native-tls` 経由で Secure Transport / Schannel を使うため対象外。
 
 ## 3. ビルド設定
 
 - ビルドスクリプト: `build.rs`
 - build-dependencies:
-  - `vergen-gix`（`Cargo.toml` `10`、`Cargo.lock` `10.0.4`; `build`）
+  - `vergen-gix`（`10`; `build`）
 - Release profile:
   - `codegen-units = 1`
   - `lto = "fat"`
@@ -82,7 +92,7 @@
 
 | 変数 | 内容 |
 |---|---|
-| `XRPL_NETWORK` | ネットワークプリセット（`mainnet` / `testnet` / `devnet` / `xahau` / `xahau-test`） |
+| `XRPL_NETWORK` | ネットワークプリセット（`mainnet` / `testnet` / `devnet` / `xahau` / `xahau-test`。空でない無効値は起動時に fail closed でエラー終了） |
 | `XRPL_RPC_SERVER` | カスタム RPC エンドポイント（ネットワークプリセットを上書き） |
 | `XRPL_WS_SERVER` | カスタム WS エンドポイント（ネットワークプリセットを上書き） |
 | `XRPL_SEED` | XRPL family seed（署名用） |
@@ -95,7 +105,7 @@
 | `LAZYXRP_DATA` | データディレクトリの明示オーバーライド |
 | `LAZYXRP_LOG_LEVEL` | ファイルログの既定フィルタ（`tracing-subscriber` の `EnvFilter`） |
 
-起動順は `Config::new()` → `logging::init(config.resolved_data_dir())`。`Config::new()` は `XRPL_SEED` / `XRPL_MNEMONIC` に続けて `XRPL_NETWORK` / `XRPL_RPC_SERVER` / `XRPL_WS_SERVER` を読み、設定ファイルの同項目より優先して `xrpl` に反映する。両方の署名資格情報が設定された場合は起動時にエラーにする。
+起動順は `Config::new()` → `logging::init(config.resolved_data_dir())`。`Config::new()` は `XRPL_SEED` / `XRPL_MNEMONIC` に続けて `XRPL_NETWORK` / `XRPL_RPC_SERVER` / `XRPL_WS_SERVER` を読み、設定ファイルの同項目より優先して `xrpl` に反映する。両方の署名資格情報が設定された場合は起動時にエラーにする。空でない無効な `XRPL_NETWORK` は mainnet へフォールバックせず起動時にエラー終了（fail closed）する。
 
 ```
 --network CLI > XRPL_NETWORK > config.toml [xrpl] network > デフォルト (mainnet)
@@ -113,6 +123,7 @@ FLARE_FEEDS env > FLARE_FEED env > DEFAULT_FLARE_FEEDS (`FXRP/USD`, `FLR/USD`, `
 | `[flare.wallet] address` | `0x…` EVM | Overview 読み取りパネル（invalid hex は起動失敗） |
 | `[flare.fassets] execute` | `true` / `false` | C3 `executeDirectMinting` ゲート（既定 `false`） |
 | `[flare.fassets] expected_core_vault` | XRPL `r…` | C2 Direct Mint の Core Vault 宛先ピン。Flare RPC が返す値と一致しなければ署名拒否（未設定も拒否）。別経路で確認した値を設定 |
+| `[flare.fassets] expected_tag_manager` | `0x…` EVM | 全 minting-tag 書き込み（`fxrp-tag-reserve` / `fxrp-tag-set` / `fxrp-tag-transfer`）用の Minting Tag Manager ピン。未設定または Flare RPC の回答と不一致なら署名拒否 |
 | `[flare.smart_accounts] expected_operator` | XRPL `r…` | Smart Account instruction Payment の operator 宛先ピン。Flare RPC の `getXrplProviderWallets()[0]` と一致しなければ署名拒否（未設定も拒否）。別経路で確認した値を設定 |
 
 TUI セッション内の `<Ctrl-n>` は `Network::next_network()` で XRPL ネットワークを循環（config へは永続化しない）。`xahau` は mainnet 同等の書き込みガード（`--yes`）対象。

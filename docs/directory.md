@@ -66,8 +66,9 @@ lazyxrp/
 │   │   ├── dunl.rs
 │   │   ├── format.rs
 │   │   ├── parse.rs
-│   │   ├── nft_image.rs          # NFT metadata/image fetch and limits
+│   │   ├── nft_image.rs          # NFT metadata/image fetch and limits (via safe_http)
 │   │   ├── poll.rs               # poll loop + read batch; PollCommand dispatch
+│   │   ├── safe_http.rs          # SSRF-guarded HTTP fetch helpers (shared by nft_image.rs / toml.rs)
 │   │   ├── submit.rs             # write paths: guard → simulate → sign → submit, quote
 │   │   ├── txspec/               # declarative tx specs
 │   │   │   ├── mod.rs            # TxSpec / FieldSpec / registry
@@ -77,7 +78,7 @@ lazyxrp/
 │   │   │   ├── identity.rs       # Credential / DID / Oracle / PermissionedDomain
 │   │   │   ├── mpt.rs            # MPT family
 │   │   │   └── xchain.rs         # XChain bridge family
-│   │   ├── toml.rs
+│   │   ├── toml.rs               # xrp-ledger.toml fetch (via safe_http) & parser
 │   │   ├── types.rs
 │   │   ├── util.rs               # JSON path helpers + reconnect backoff
 │   │   └── ws.rs
@@ -183,7 +184,7 @@ lazyxrp/
 - `bin/rp.rs`: thin entry of the `rp` binary (`lazyxrp::run_rp()`). Always shipped with `cargo install` / release tarballs.
 - `uninstall.rs`: `lazyxrp --self-uninstall` — removes the running binary, the `{name}.bak` beside it, the `rp` beside it (file/symlink), and the config/data directories resolved via `Config` (does not call `cargo uninstall`).
 - `app.rs`: the TUI application itself. Event loop, component management, and launching background work.
-- `xrpl/`: everything XRPL-related. `mod.rs` only re-exports. `address.rs` (classic/X-Address resolution, network-match check), `client.rs` (`RpcClient` façade, JSON-RPC / HTTPS dUNL fetch, `tx` lookup), `dunl.rs` (XRPLF dUNL JSON, manifest ST), `format.rs` (amount / path / ripple-time formatting, `xrp_to_drops` / `hex_to_ascii` / `path_find_*`), `parse.rs` (JSON-RPC response parsers, book helpers), `util.rs` (JSON path helpers + reconnect backoff), `types.rs` (row data types, `BookPair`, `PollContext` / `PollCommand`), `poll.rs` (periodic polling, `PollCommand` dispatch), `submit.rs` (wallet submit path: mainnet guard → simulate → sign → submit, the various `submit_*`, `simulate_tx_requiring_tes_success`, Payment quote), `ws.rs` (WebSocket), `cli_exec.rs` (non-TUI `execute_cli_command` / `execute_rp_lookup`), `toml.rs` (`xrp-ledger.toml` parser).
+- `xrpl/`: everything XRPL-related. `mod.rs` only re-exports. `address.rs` (classic/X-Address resolution, network-match check), `client.rs` (`RpcClient` façade, JSON-RPC / HTTPS dUNL fetch, `tx` lookup), `dunl.rs` (XRPLF dUNL JSON, manifest ST), `format.rs` (amount / path / ripple-time formatting, `xrp_to_drops` / `hex_to_ascii` / `path_find_*`), `parse.rs` (JSON-RPC response parsers, book helpers), `util.rs` (JSON path helpers + reconnect backoff), `types.rs` (row data types, `BookPair`, `PollContext` / `PollCommand`), `poll.rs` (periodic polling, `PollCommand` dispatch), `safe_http.rs` (shared SSRF-guarded HTTP fetch helpers used by `nft_image.rs` and `toml.rs`), `nft_image.rs` (NFT metadata/image fetch and limits via `safe_http`), `submit.rs` (wallet submit path: mainnet guard → simulate → sign → submit, the various `submit_*`, `simulate_tx_requiring_tes_success`, Payment quote), `ws.rs` (WebSocket), `cli_exec.rs` (non-TUI `execute_cli_command` / `execute_rp_lookup`), `toml.rs` (`xrp-ledger.toml` fetch via `safe_http` and parser).
 - `cli.rs`: command-line arguments and subcommand definitions (`Cli`), and `RpCli` for `rp`.
 - `action.rs`: the `Action` passed around inside the app.
 - `config/`: defaults + config-file load and merge, and applying `XRPL_*` environment variables (seed, RPC/WS, network).

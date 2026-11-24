@@ -54,7 +54,7 @@ cargo deny check
 | TC-037 | P0 | `src/network.rs` | Network::default — is Mainnet (`#[default]` on the enum; no automated test) |
 | TC-038-040 | P0 | `src/network.rs` | Network::from_str — roundtrip mainnet/testnet/devnet, case-insensitive, unknown errors |
 | TC-041 | P1 | `src/network.rs` | Network::is_production — correct boolean |
-| TC-042 | P0 | `src/config/mod.rs` | `XRPL_NETWORK` overrides the file's network in `Config::new`; unparsable / `" testnet"` values are ignored |
+| TC-042 | P0 | `src/config/mod.rs` | `XRPL_NETWORK` overrides the file's network in `Config::new` (trimmed, e.g. `" testnet"`); unparsable non-empty values fail closed with an error |
 | TC-043/TC-044 | P0 | `src/lib.rs` | resolve_rpc_url/resolve_ws_url — precedence CLI > env > config file > network default (CLI `--ws-server` beats env) |
 | TC-045-046 | P1 | `src/signing.rs` | credential_from_secrets — none / seed / mnemonic / both-rejected outcome matrix |
 | TC-047 | P1 | `src/signing.rs` | prompt_production_confirmation — testnet/devnet skips |
@@ -108,7 +108,7 @@ cargo deny check
 | TC-234 | P1 | `src/lib.rs` | `--watch -x <write>` (send / offer-cancel / offer-create / amm-deposit / amm-withdraw / account-delete) refused before any RPC; reads, faucet and the TUI path still resolve |
 | TC-235 | P1 | `src/lib.rs` | `enter_watch_mode` drops seed, mnemonic (plaintext + secret) and Flare EVM key from `Config`, returns the key's address (None without a key) |
 | TC-236 | P1 | `src/xrpl/util.rs`, `src/components/panels/server_detail.rs` | `sanitize_text` (TUI server panel, validator detail popup — domain, TOML text, attestation, errors, Content-Type — and `sanitize_remote` CLI/error text) strips controls, bidi overrides (`U+202A–202E`, `U+2066–2069`, `U+061C`) and zero-width format chars; ordinary Unicode kept, cap counts chars |
-| TC-237 | P1 | `src/xrpl/nft_image.rs` | Redirect hop https → http refused (NFT image + `xrp-ledger.toml`); scheme-relative / relative hops stay https; http → https allowed. SSRF table adds `::a.b.c.d`, NAT64, 6to4, `fec0::/10`, `0.0.0.0/8` (public NAT64 / 6to4 still allowed) |
+| TC-237 | P1 | `src/xrpl/safe_http.rs` | Redirect hop https → http refused (NFT image + `xrp-ledger.toml`); scheme-relative / relative hops stay https; http → https allowed. SSRF table adds `::a.b.c.d`, NAT64, 6to4, `fec0::/10`, `0.0.0.0/8` (public NAT64 / 6to4 still allowed) |
 | TC-238 | P2 | `src/components/shared/tx_detail/mod.rs` | Ripple-epoch time from a tx field saturates instead of overflowing; `u64::MAX` renders the `----` placeholder |
 | TC-239 | P0 | `src/signing.rs` | Smart Account payment reference (32 bytes): id at byte 0, walletId at 1, value at 2..12 (10 bytes big-endian), recipient at 12..32; pinned to the reference-encoder vectors (transfer value 10 `0x01 00 …0a f548…131d`, value 1234567 `…12d687 f548…131d`, redeem 3 `0x02 00 …03` + zero tail) and distinct-byte offsets; value 0 / ≥ 2^80 refused (2^80−1 fits), recipient malformed / zero address refused, case + whitespace normalized; `check_smart_account_fee` bounds 1..=10 XRP; `parse_token_amount`: exact integer decimal → base units for decimals 0 / 6 / 8 / 18, too many fraction digits / decimals > 18 / `.5` / `1.` / sign / exponent / u128 overflow refused |
 | TC-240 | P0 | `src/flare.rs` | `check_operator`: RPC operator signed only on exact match with `[flare.smart_accounts] expected_operator`; mismatch / unset / blank pin → refused (R-017) |
@@ -176,10 +176,10 @@ cargo deny check
 | TC-352 | P1 | `src/xrpl/client.rs` | `network_id_is_set_only_above_1024`: `NetworkID` injected into the tx (simulate and signing) only when the stored `network_id` > 1024. Live Xahau acceptance of `simulate` with `NetworkID` is **not verified** (see problems.md P-007) |
 | TC-353 | P1 | `src/xrpl/parse.rs` | `parse_submit_success_contract` (terQUEUED part): `terQUEUED` is a queued success |
 | TC-354 | P1 | `src/xrpl/ws.rs` | `ws_silent_socket_times_out_and_reconnects`: 30 s read timeout (shortened under `cfg(test)`) drops a silent socket and reconnects |
-| TC-355 | P1 | `src/xrpl/toml.rs` | Domain verification accepts a base58 `nH…` node key and hex, comparing decoded bytes |
+| TC-355 | P1 | `src/xrpl/toml.rs` | Domain verification accepts a base58 `nH…` node key (case-sensitive) and hex (case-insensitive), comparing decoded bytes |
 | TC-356 | P1 | `src/xrpl/dunl.rs` | dUNL VL decoding: `field_header_matches_spec_vectors` (1-/2-byte field ids) and `vl_length_matches_spec_boundaries` (1/2/3-byte lengths) |
 | TC-357 | P1 | `src/xrpl/txspec/mod.rs` | `parse_drops_is_strict`: digits only, no sign / whitespace / fraction, overflow refused |
-| TC-358 | P1 | `src/xrpl/nft_image.rs` | `client_for_url_refuses_loopback_names_and_literals` (IPv6 literal part): IPv6 literal NFT URIs resolve / pin correctly |
+| TC-358 | P1 | `src/xrpl/safe_http.rs` | `client_for_url_refuses_loopback_names_and_literals` (IPv6 literal part): IPv6 literal URIs resolve / pin correctly |
 | TC-359 | P0 | `src/config/mod.rs` | `keybinding_rejects_payload_and_submit_actions` (only allowlisted actions via `is_bindable`; rejected at load), `config_path_expansion_and_rejection` (`~` in `config_dir` / `data_dir` / `LAZYXRP_*`), `credential_precedence_matrix` (CLI > env > file; lower source's other kind dropped; same-level both = error) |
 | TC-360 | P0 | `src/app.rs` | Active-tab-only routing: `overview_t_key_does_not_open_hidden_composer`, `account_tab_filter_key_reaches_tx_history`, `composer_open_without_credential_stays_on_tab`; `startup_ends_when_server_info_errors` (splash ends on `server_info` error) |
 | TC-361 | P0 | `src/components/panels/wallet.rs` | Form safety: `trust_set_composer_queue_and_validation` (TrustSet starts empty), `dangerous_account_changes_need_typed_confirmation` (typed `NOFREEZE`), `submit_guards` (local errors and stale results keep the guard; snapshot > 300 s or other network refused), `paste_inserts_only_while_editing_without_hotkeys` (bracketed paste is edit-only) |
@@ -244,8 +244,8 @@ cargo deny check
 | TC-142 | P2 | `src/xrpl/toml.rs` | Matching validator returns attestation (case-insensitive) |
 | TC-143 | P2 | `src/xrpl/toml.rs` | Invalid TOML → Err; missing VALIDATORS → count 0 |
 | TC-145 | P1 | `src/xrpl/poll.rs` | Poll backoff escalates 0→2→4→8 and arms window; success resets to 0/None |
-| TC-146 | P1 | `src/xrpl/nft_image.rs` | `fetch_resource` follows ≤5 redirects, rejects 6th; per-hop client revalidation |
-| TC-147 | P1 | `src/xrpl/nft_image.rs` | `fetch_resource` rejects >4 MiB by header and by streamed bytes |
+| TC-146 | P1 | `src/xrpl/safe_http.rs` | `fetch_via` follows ≤5 redirects, rejects 6th; per-hop client revalidation |
+| TC-147 | P1 | `src/xrpl/safe_http.rs` | `fetch_via` rejects >4 MiB by header and by streamed bytes |
 | TC-148 | P2 | `src/xrpl/dunl.rs` | dUNL parse error paths — missing blob/base64/JSON/sequence/expiration |
 | TC-149 | P2 | `src/xrpl/dunl.rs` | dUNL expiration pin — exact ripple-epoch UTC string |
 | TC-150 | P1 | `src/uninstall.rs` | `is_safe_uninstall_dir` HOME guard branches + `perform_self_uninstall` removes safe dirs |
@@ -275,7 +275,7 @@ cargo deny check
 | TC-174 | P2 | `src/components/shared/status_bar.rs` | Status bar health — staleness-aware XRPL chip (STALE after 30 s, `server_info` error = OFFLINE), flare dot (enabled/failed/stale), dUNL data-age marker |
 | TC-175 | P1 | `src/lib.rs` | Flare RPC URL — `http://` rejected without `--allow-insecure-rpc`; refused for signing even with it |
 | TC-176 | P1 | `src/signing.rs` | Node-chosen Fee > `MAX_NODE_FEE_DROPS` rejected before signing (cap itself accepted) |
-| TC-177 | P1 | `src/xrpl/toml.rs`, `src/xrpl/nft_image.rs` | toml domain accepts only plain hostnames; private/reserved literals (incl. `100.64/10`, `198.18/15`, `240/4`) refused with no request |
+| TC-177 | P1 | `src/xrpl/toml.rs`, `src/xrpl/safe_http.rs`, `src/xrpl/nft_image.rs` | toml domain accepts only plain hostnames; private/reserved literals (incl. `100.64/10`, `198.18/15`, `240/4`) refused with no request |
 | TC-178 | P1 | `src/components/shared/fmt.rs`, `src/xrpl/format.rs`, `src/flare.rs` | Remote multibyte strings / NaN amounts / oversized uint256 do not panic display helpers or sort |
 | TC-364 | P1 | `src/xrpl/nft_image.rs`, `src/components/tabs/nft.rs` | `nft_uri_resolution_and_display` (`ipfs://`, `IPFS://`, `ipfs://ipfs/`, `/ipfs/`, bare CIDv0/v1 → one gateway path; `data:` URIs decode base64 only; IPFS URIs are displayed as `https://ipfs.io/ipfs/…`, other URIs unchanged); NFT tab URI column is width-aware (wide terminal shows the whole URI, narrow one ends in `…`, TC-178 multibyte case) and `nft_table_draw_sanitizes_and_truncates` (control / bidi characters stripped from the URI) |
 | TC-179 | P1 | `src/xrpl/client.rs` | Chunked body over 16 MiB is rejected while streaming |
