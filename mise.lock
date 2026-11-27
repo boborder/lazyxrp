@@ -2,17 +2,6 @@
 
 lockfile_version = 4
 
-[[tools."aqua:charmbracelet/vhs"]]
-version = "0.12.1"
-backend = "aqua:charmbracelet/vhs"
-specifiers = ["latest"]
-
-[tools."aqua:charmbracelet/vhs"."platforms.macos-arm64"]
-checksum = "sha256:b5b524ed60c949eb80dfb685a18eeb135eb863c97f7279689b4e153363cd27c5"
-url = "https://github.com/charmbracelet/vhs/releases/download/v0.12.1/vhs_0.12.1_Darwin_arm64.tar.gz"
-url_api = "https://api.github.com/repos/charmbracelet/vhs/releases/assets/585610194"
-provenance = "cosign"
-
 [[tools."cargo:cargo-audit"]]
 version = "0.23.0"
 backend = "cargo:cargo-audit"
@@ -28,12 +17,29 @@ version = "0.20.2"
 backend = "cargo:cargo-deny"
 specifiers = ["latest"]
 
-[[tools."cargo:hyperfine"]]
+[[tools.hyperfine]]
 version = "2.0.0"
-backend = "cargo:hyperfine"
+backend = "aqua:sharkdp/hyperfine"
 specifiers = ["latest"]
+
+[tools.hyperfine."platforms.macos-arm64"]
+checksum = "sha256:590b839cfea386b384ce0b42d16daf2910277cf30950656194bb3a5f20dea81e"
+checksum_source = "mise-versions"
+url = "https://github.com/sharkdp/hyperfine/releases/download/v2.0.0/hyperfine-v2.0.0-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/sharkdp/hyperfine/releases/assets/619831330"
 
 [[tools.rust]]
 version = "1.99.1"
 backend = "core:rust"
 specifiers = ["stable"]
+
+[[tools.vhs]]
+version = "0.12.1"
+backend = "aqua:charmbracelet/vhs"
+specifiers = ["latest"]
+
+[tools.vhs."platforms.macos-arm64"]
+checksum = "sha256:b5b524ed60c949eb80dfb685a18eeb135eb863c97f7279689b4e153363cd27c5"
+url = "https://github.com/charmbracelet/vhs/releases/download/v0.12.1/vhs_0.12.1_Darwin_arm64.tar.gz"
+url_api = "https://api.github.com/repos/charmbracelet/vhs/releases/assets/585610194"
+provenance = "cosign"

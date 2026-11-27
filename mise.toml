@@ -3,15 +3,14 @@
 # provisions the same channel via mise (its shims shadow rustup's).
 [tools]
 rust = "stable"
-# cargo backend: the prebuilt GitHub asset resolves to x86_64 on arm64 macOS (no Rosetta → "Bad CPU type").
-"cargo:hyperfine" = "latest"
+hyperfine = "latest"
 # CI security-advisories parity (`.github/workflows/ci.yml`): cargo-audit and cargo-deny (ignores in deny.toml and .cargo/audit.toml).
 "cargo:cargo-audit" = "latest"
 "cargo:cargo-deny" = "latest"
 # benchmark.sh --full runs cargo bloat; without it that step SKIPs.
 "cargo:cargo-bloat" = "latest"
 # `mise run demo` renders docs/demo.gif with vhs (it also needs ttyd and ffmpeg on PATH, plus a Nerd Font).
-"aqua:charmbracelet/vhs" = "latest"
+vhs = "latest"
 
 # https://mise.jdx.dev/tasks/ — run from repo root: mise run install
 [tasks.install]
