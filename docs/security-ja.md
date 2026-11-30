@@ -152,6 +152,7 @@ needs_validation 4 件（Core Vault ピン・simulate の Sequence/LLS 照合・
 - **RUSTSEC-2026-0285: rustls 0.23.44 TLS 1.3 handshake 暗号化レベル検証不備（2026-09-14 公表, Medium）**: `cargo update -p rustls` で **0.23.45** に更新（0.23.x 系内パッチ）。
 - いずれも ignore 追加ではなく依存更新で解決。`mise run audit`（cargo-audit + cargo-deny）が CI の security-advisories と同一基準でローカル検知できるようになった初回実行で発見。
 - **RUSTSEC-2026-0387: crypto-bigint 0.5.5 定数時間演算のタイミング変動**: `k256`/`ecdsa` 0.16（`xrpl-rust`・`kobe-xrpl`・`alloy-signer`）経由。修正版 0.7.6 は semver 非互換で `cargo update` では届かない。上流が `elliptic-curve` 0.14 系へ移るまで `deny.toml` と `.cargo/audit.toml` で ignore し、移行後に両方削除する（deny 側は `unused-ignored-advisory = "deny"` が古い ignore を検出する）。影響: `k256` 署名はユーザーのローカルで実行され、遠隔から計測できる経路はないが、共有ホストでは残存リスクとなる。
+- **RUSTSEC-2026-0620: curve25519-dalek 4.1.3 の AVX-512 バックエンドにおけるスカラー乗算の算術バグ**（2026-11-29 公開）: `ed25519-dalek` 2.2（`xrpl-rust` 1.3.0）経由。修正版 5.1.0 は semver 非互換で `cargo update` では届かない。上流が `curve25519-dalek` 5.x へ移るまで `deny.toml` と `.cargo/audit.toml` で ignore し、移行後に両方削除する（deny 側は `unused-ignored-advisory = "deny"` が古い ignore を検出する）。影響: AVX-512 経路のみ。AVX-512 対応ホストでの Ed25519 署名に残存リスクがある。
 
 ## 未対応・確認事項
 

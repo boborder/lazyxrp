@@ -13,6 +13,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Changed
 
+- `RUSTSEC-2026-0620` (`curve25519-dalek` 4.1.3, AVX-512 scalar multiplication bug) is ignored in `deny.toml` and `.cargo/audit.toml`: it is pinned by `ed25519-dalek` 2.2 (xrpl-rust 1.3.0) and the fixed 5.1.0 is semver-incompatible. Remove both entries once upstream moves to `curve25519-dalek` 5.x (security.md).
 - Extracted shared SSRF-guarded HTTP fetch helpers (`fetch_via`, `client_for_url`, `is_private_or_loopback`) from `src/xrpl/nft_image.rs` into `src/xrpl/safe_http.rs`.
 - Consolidated `src/xrpl/txspec/` test helpers into `txspec::test_support` and added local JSON-RPC mock coverage for minting-tag write guards.
 - Synced bilingual documentation (`docs/{tech,directory,security,architecture,test}{,-ja}.md`) and removed hand-maintained `Cargo.lock` patch version pins from prose.
