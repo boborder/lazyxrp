@@ -8,7 +8,10 @@
 network = "testnet"
 account = "rUMrVJ4KXphFcekqLaYhNWha5f4h2ZdQPk"
 currency = "RLUSD"
-currency_code = "524C555344000000000000000000000000000000"
+# Without `issuer` the mainnet RLUSD issuer applies, which does not exist on testnet: set the
+# issuer of the testnet IOU you want to watch (testnet resets wipe issuers; look one up first).
+# issuer = "r..."
+# currency_code = "524C555344000000000000000000000000000000"
 offer_limit = 5
 poll_interval_ms = 5000
 

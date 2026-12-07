@@ -34,7 +34,7 @@ Generated: 2026-05-01 | Scope: コードベース全体（`src/`、`install.sh`�
 | S-011 | CLI の資格情報が `ps` から見える | R-001 | env/ファイルを推奨。起動時に警告 |
 | S-006 | `Tui::drop` の panic / raw mode | R-005, I-8 | `exit()` 失敗時は `eprintln!` |
 | S-009 | `--self-uninstall` のデータ削除 | — | ユーザー主導。R 項目なし |
-| S-004, S-005, S-007, S-008 | R-007 (merge), — | 下表を参照 |
+| S-004, S-005, S-007, S-008 | 複数の項目（下表を参照） | R-007 (merge), — | — |
 | S-012, S-013 | R-012 | NFT の DNS 解決とメタデータの上限 |
 | S-014 | R-013 | ウォレット submit の直列化 |
 | S-015 | R-014 | 署名 seed を持つ状態での平文 RPC |
@@ -140,6 +140,7 @@ Generated: 2026-05-01 | Scope: コードベース全体（`src/`、`install.sh`�
 needs_validation 4 件（Core Vault ピン・simulate の Sequence/LLS 照合・quote 通貨照合・simulate 文字列 sanitize）は上の 2026-10-04 節の各項目を参照。以下はハードニング（テストは `docs/test.md` TC-204〜214）。
 
 - **env 秘密の取得**: `XRPL_SEED` / `XRPL_MNEMONIC` / Flare EVM 鍵（`[flare.fassets] evm_key_env`）は `config::take_secret_env` が `Config::new()` で一度だけ取り出して env から削除し、`SecretString` で保持、生 `String` は zeroize。`lib.rs::run` は CLI 資格情報の適用直後に `Config::take_secrets()` で seed / mnemonic / EVM 鍵を `Config` から `Secrets` へ移し（`Config` 側は `None`）、`Arc<Config>` を共有する panel / status bar / splash には秘密が渡らない。`Secrets` は署名経路（`App` → poll task、`run_flare_command`）だけが受け取り、UI には `App::new` が一度だけ導出した address（`AccountWalletTab::new` → `WalletPanel`）だけが渡る。EVM 鍵は以前は初回 execute 時に poll task 内で `remove_var`（他タスクが env を読み得る実行中の変更、失敗すると以後使えない）だった。**Linux では `remove_var` は初期 `/proc/self/environ` を書き換えない**（同一 uid からは読める）。env 渡しは引き続き同一ユーザー内の信頼が前提。
+- **設定ファイルの秘密**: `Config::new()` は `config.toml` を `Zeroizing<String>` に読み、`toml::Value` へ 1 回だけ parse し、deserialize 後にその値の文字列を zeroize する。toml パーサ内部のバッファには届かず、未知のキー配下で clone された `Config` 側の値に残る文字列は zeroize されない。
 - **JSON-RPC client は redirect を追わない**（`client.rs`、`Policy::none()`）。https endpoint が `submit`（署名済み blob）を http へ 307 で転送する経路を閉じた。system proxy はそのまま（運用者の選択）。faucet も redirect なし + 本文上限。
 - **tx hash** は署名済み blob からローカル計算。TUI の送信結果に simulate 由来の署名済み Fee を表示（`<hash> · fee N drops`）。署名前の確認ステップは無い（Fee 上限 `MAX_NODE_FEE_DROPS` が担保）。
 - **入力**: `XRP:100:tail` のような余分な区切りを拒否。CLI `send` も composer と同じ `validate_payment_input`（amount > 0 など）を RPC 前に実行。空でない無効な `XRPL_NETWORK` は mainnet へフォールバックせず、`Config::new()` で起動時にエラー終了（fail closed）する。

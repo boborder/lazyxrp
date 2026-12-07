@@ -157,7 +157,7 @@
 ## 6. 開発ステータス
 
 - Phase 1（読み取り拡張）+ Phase 2（ネットワーク抽象化 + Xahau / Flare multichain）: **実装完了**
-- Phase 3（書き込み系 TX）: **実装済み**。TUI コンポーザーと CLI で Payment / AccountSet / SetRegularKey / OfferCreate / OfferCancel / TrustSet / FXRP Mint / FXRP Execute / AMMDeposit（two-asset）/ AMMWithdraw（全額 or LP 量）/ AccountDelete（TUI は `DELETE` 入力の確認必須）に対応。EscrowCreate / EscrowFinish / EscrowCancel は TUI コンポーザーのみ（時間条件のみ、crypto-condition 非対応）。残りは本番動作確認とエッジケース対応。
+- Phase 3（書き込み系 TX）: **実装済み**。TUI コンポーザーと CLI で Payment / OfferCreate / OfferCancel / FXRP Execute / AMMDeposit（two-asset）/ AMMWithdraw（全額 or LP 量）/ AccountDelete（TUI は `DELETE` 入力の確認必須）に対応。AccountSet / SetRegularKey / TrustSet / FXRP Mint / EscrowCreate / EscrowFinish / EscrowCancel は TUI コンポーザーのみ（時間条件のみ、crypto-condition 非対応）。残りは本番動作確認とエッジケース対応。
 - Phase 3b（宣言的 TX spec、FR-18）: FR-18 に挙げた family を共通経路（composer `m` / `-x tx`）で**実装済み**。新しい family は `txspec/` に 1 ファイル + `FAMILIES` に 1 行で追加（`architecture-ja.md` §2.1）。
 
 ## 7. スコープ注記: 未対応・計画中

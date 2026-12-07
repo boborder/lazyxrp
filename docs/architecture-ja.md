@@ -22,7 +22,7 @@
 
 ## システム境界
 
-lazyxrp はローカルで動く**単一の Rust バイナリ**である。読み取りには公開 **XRP Ledger** エンドポイント（JSON-RPC / WebSocket）に接続し、設定時は署名付き submit も行う。任意で **Flare** RPC 読み取り（FTSO、FXRP AssetManager）と、明示的に有効化した場合のみ C3 execute を行う。
+lazyxrp はローカルで動く**2 つのバイナリ（`lazyxrp` と CLI ヘルパー `rp`）を持つ Rust パッケージ**である。読み取りには公開 **XRP Ledger** エンドポイント（JSON-RPC / WebSocket）に接続し、設定時は署名付き submit も行う。任意で **Flare** RPC 読み取り（FTSO、FXRP AssetManager）と、明示的に有効化した場合のみ C3 execute を行う。
 
 ## ランタイム構造（単一プロセス）
 
@@ -96,7 +96,7 @@ XRPL トランザクション型ごとに宣言的な `TxSpec` を 1 つ置く�
 | レジストリ | `txspec::FAMILIES` | spec'd 型を列挙する唯一の場所（`registry()`、`lookup()`） |
 | Submit | `submit::submit_generic_transaction` | `GenericTxSubmitParams{tx_type, fields, skip_mainnet_prompt}` → `TxSpec::prepare`（検証、trim、`Time` → 絶対時刻に**一度だけ**変換）→ `run_submit`（mainnet `--yes` ゲート → `ensure_network` → `account_info` → リクエストに束縛された simulate `tesSUCCESS` → Fee 上限 → sign → submit。poll の `submit_lock` 下）。Action 3 点組 `GenericTxSubmit/Ok/Err` が 1 組、`PollCommand::GenericTx` が 1 つ |
 | TUI | `wallet.rs` / `wallet_composer.rs` | `ComposerPhase::TxPick` / `Tx`（§2） |
-| CLI | `cli_exec.rs::cmd_tx_request` | `Cmd::Tx` / `NftMint` / `NftBurn` → あらゆる RPC の前に同じ `prepare` → `simulate_confirm_submit` |
+| CLI | `cli_exec.rs::cmd_tx_raw` | `Cmd::Tx` / `NftMint` / `NftBurn` → あらゆる RPC の前に同じ `prepare` → `simulate_confirm_submit` |
 | カバレッジ | `src/coverage.rs` | `rows()` = `Existing`（手書き、`EXISTING` に列挙）+ `Spec`（レジストリから導出）+ `Planned`（xrpl-rust 1.3.0 に型付きモデルあり、未配線）+ `Unsupported`（型付きモデル無し）。`read` = TX 詳細パーサ登録済み。`lazyxrp -x coverage` は ROADMAP-ja.md「XRPL coverage」に貼る表を出力する。`roadmap_table_matches_registry`（TC-248）はずれを検知して失敗し、README の `**N / M**` の数も検査する |
 
 NFT family（TC-249–251）: NFTokenMint（`NFTokenTaxon` u32、`URI` はプレーンテキスト ≤ 256 バイト → 大文字 hex、`Flags` burnable / onlyXRP / transferable、`TransferFee` 0..=50000 かつ transferable 時のみ、任意の `Issuer`）、NFTokenBurn（`NFTokenID` 64 hex、任意の `Owner`。confirm `BURN`）、NFTokenCreateOffer（`Amount`、`Flags=sell`、`Owner` は buy offer で必須・sell offer では拒否、`Destination`、`Expiration`）、NFTokenAcceptOffer（sell と buy のいずれか一方または両方の offer id、`NFTokenBrokerFee` は両方指定時のみ。confirm `ACCEPT`）、NFTokenCancelOffer（異なる offer id を 1..=500 個）。非対応: `tfMutable` ミント（xrpl-rust の `NFTokenMintFlag` に `0x10` が無い）、価格ゼロの offer（共有 amount パーサが 0 を拒否）。`NFTokenMinter` は AccountSet のフィールド（手書き AccountSet 経路）であり NFTokenMint のフィールドではない。別の issuer のためにミントする場合は `Issuer` を使う。
@@ -157,7 +157,7 @@ WebSocket の ledger close は poll トリガーを集約する（`MIN_POLL_INTE
 ### 設定ファイル（`Config::xrpl`）
 
 - 設定ファイル探索: `LAZYXRP_CONFIG` 設定時は `$LAZYXRP_CONFIG/config.toml`。未設定なら `XDG_CONFIG_HOME` 設定時は `$XDG_CONFIG_HOME/lazyxrp/config.toml`、その他は Linux/XDG が `~/.config/lazyxrp/config.toml`、macOS が `~/Library/Application Support/lazyxrp/config.toml`、Windows が `%LOCALAPPDATA%\lazyxrp\config.toml`。最終フォールバックは `./.config/config.toml`
-- `[paths]`（`Config::paths`。TOML ではルートに flatten）: 任意の `data_dir` / `config_dir`。既定は Linux/XDG のデータが `$XDG_DATA_HOME/lazyxrp` または `~/.local/share/lazyxrp`、設定は上記の探索先、macOS はともに `~/Library/Application Support/lazyxrp`、Windows はともに `%LOCALAPPDATA%\lazyxrp`。`LAZYXRP_DATA` / `LAZYXRP_CONFIG` が優先
+- ルートの `data_dir` / `config_dir`（`Config::paths`。TOML ではルートに flatten され `[paths]` テーブルは無い）: 任意の `data_dir` / `config_dir`。既定は Linux/XDG のデータが `$XDG_DATA_HOME/lazyxrp` または `~/.local/share/lazyxrp`、設定は上記の探索先、macOS はともに `~/Library/Application Support/lazyxrp`、Windows はともに `%LOCALAPPDATA%\lazyxrp`。`LAZYXRP_DATA` / `LAZYXRP_CONFIG` が優先。`config.toml` 内の `config_dir` は読み込み元のファイル自体を移せず、読むのは `--self-uninstall` だけ（`resolved_config_dir`）
 - 不明なキーは stderr に警告するが、ファイルを拒否しない。非 `Splash` keybinding section は破棄される旨を警告する
 - フィールド: `network`、`account`、`issuer`、`currency`、`currency_code`、`offer_limit`、`poll_interval_ms`（既定 5000。24/7 ダッシュボードでは上げる）、`slippage_bps`（Payment quote、既定 100 = 1%）、`oracles`、`oracle_pairs`、`[xrpl.signing]`、任意の `rpc_server` / `ws_server`
 - 既定 issuer のフォールバック（mainnet Bitstamp USD）: `rvYAfWj5gh67oV6fW32ZzP3Aw4Eubs59B`
@@ -178,7 +178,7 @@ WebSocket の ledger close は poll トリガーを集約する（`MIN_POLL_INTE
 
 ## 5. 読み取り API とパネル（FR-08–FR-11）
 
-型、RPC メソッド、`Action` バリアント: `src/xrpl/types.rs`。UX レイアウト: [`DESIGN.md`](../DESIGN.md) §4。
+型: `src/xrpl/types.rs`、`Action` バリアント: `src/action.rs`、RPC メソッド: `src/xrpl/client.rs`。UX レイアウト: [`DESIGN.md`](../DESIGN.md) §4。
 
 ### 5.1 パネル一覧
 
@@ -216,12 +216,12 @@ poll はタブが非アクティブのときタブ固有の取得をスキップ
 1. **ヘッダ** — `Result` は常に。`hash` / `ledger` / `date` は JSON にあれば。
 2. **型付き分岐** — `typed_detail_lines` が `TX_DETAIL_PARSERS` から `TransactionType` を引く。パーサは整形済み `Line` のリストまたは `None` を返す。
 3. **フォールバック** — `detail_lines_for` が既知のフィールド名を走査し、未列挙のキーは `format_value` で出す。`Amount2` は AMM の型付きセクションで既知（「Other fields」では重複させない）。
-4. **キャッシュ** — TX ごとの最初のオープンで `cached_lines` を構築し、再描画はキャッシュを再利用、スクロールは段落オフセットを動かすだけ。新しい TX でキャッシュは無効化される。
+4. **キャッシュ** — TX ごとの最初のオープンで `cached_paragraph` を構築し、再描画はキャッシュを再利用、スクロールは段落オフセットを動かすだけ。新しい TX でキャッシュは無効化される。
 
 **オーバーレイのガード**（`TxDetailState::handle_action`）
 
 - **閉**のとき: パネルは選択行から事前解決した `(tx, meta)` で `TxDetailToggle` を処理する。
-- **開**のとき: `Quit`、データ更新、`Tick`、ナビゲーション系 Action を消費し、ポップアップの下で背景のテーブルの選択が変わらないようにする。
+- **開**のとき: `Quit`、データ更新、ナビゲーション系 Action を消費する（`Tick` は素通し、`NetworkChange` はオーバーレイを閉じるが消費しない）。ポップアップの下で背景のテーブルの選択が変わらないようにする。
 - `SelectNext` / `FocusNext`（および prev）は飽和算術で詳細テキストをスクロールする。
 
 **登録済みの型（49）**
@@ -319,7 +319,7 @@ expected_operator = "r…"   # verified out of band; required for Smart Account 
 
 ### 6.8 Flare ウォレット読み取りパネル（FR-16）
 
-- 設定: `[flare.wallet] address`（任意の EVM `0x…`）。
+- 設定: `[flare.wallet] address`（任意の EVM `0x…`。大文字混在は正しい EIP-55 であること。`signing::normalize_evm_address_hex` と同じ規則）。
 - Overview の右列: `display != off` のとき `CombinedOraclePanel`（上）+ `FlareWalletPanel`（下）。分割: [`DESIGN.md`](../DESIGN.md) §4。
 - Poll: `fetch_flare_wallet_balance` は Overview タブのみ。`Action::FlareWalletBalance` を発行する。アドレス未設定 → パネル内にセットアップ案内（RPC 無し）。
 - 読み取り専用: ネイティブ FLR、FXRP ERC20 残高、`[flare.fassets] execute` の設定、executor の env 鍵インジケータを表示する。Flare への書き込みは無い。

@@ -22,7 +22,7 @@ issuer = "rMxCKbEDwqr76QuheSUMdEGf4B9xJ8m5De"
 currency = "RLUSD"
 # 160-bit hexadecimal currency code used in XRPL RPC book_offers/price requests.
 # When left empty, the code is derived from `currency` (RLUSD → 524C555344…).
-currency_code = "524C555344000000000000000000000000000000"
+# currency_code = "524C555344000000000000000000000000000000"
 # Number of offers to display in book/summary views.
 offer_limit = 5
 # Polling interval in milliseconds for watch mode.

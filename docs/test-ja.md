@@ -4,7 +4,7 @@
 
 **役割:** テスト設計・テストガイド（重要 TC カタログと FR / architecture へのトレース）。
 
-> 最終更新: 2026-10-30（1 コントラクト 1 テスト: 同じ関数のケースは 1 つの `#[test]` のセクションにまとめる。lib スイートの件数はここでは管理しない — 現在の件数は `cargo test` で確認する）
+> 最終更新: 2026-12-08（1 コントラクト 1 テスト: 同じ関数のケースは 1 つの `#[test]` のセクションにまとめる。lib スイートの件数はここでは管理しない — 現在の件数は `cargo test` で確認する）
 > 対象: lazyxrp（XRPL 向け Rust TUI）
 > カタログ: 重要ケース一覧（すべての `#[test]` との 1:1 索引ではない）
 
@@ -68,7 +68,7 @@ cargo deny check
 | TC-055 | P1 | `src/xrpl/cli_exec.rs` | CLI lines — ローカル JSON-RPC で成功 |
 | TC-056 | P2 | `src/xrpl/cli_exec.rs` | CLI amm — ローカル JSON-RPC で成功 |
 | TC-057 | P2 | `src/xrpl/cli_exec.rs` | CLI tx-history — ローカル JSON-RPC で成功 |
-| TC-058 | P1 | `src/cli.rs` | CLI — 不正なパラメータはエラー。削除済みの `watch` サブコマンドはもうパースされない |
+| TC-058 | P1 | `src/cli.rs` | CLI — 不正なパラメータはエラー |
 | TC-059 | P2 | `src/xrpl/cli_exec.rs` | CLI — 不正なクラシックアドレスは RPC 接続前に失敗する |
 | TC-060 | P3 | `src/app.rs` | Watch モード — タブ巡回／終了／更新は TC-061–065 でカバー（旧 4 タブ構築テストは、コンストラクタのデフォルトを検証するだけだったため削除）。この行自体の自動テストなし |
 | TC-061 | P1 | `src/app.rs` | Watch モード — `q` キーで `should_quit` が立つ |
@@ -80,7 +80,7 @@ cargo deny check
 | TC-069 | P1 | `src/xrpl/parse.rs` | XRPL submit レスポンス — `tesSUCCESS` と hash が必須 |
 | TC-070 | P1 | `src/xrpl/types.rs` | book_offers — issued の quote は `currency_code` を使う |
 | TC-071-072 | P1 | `src/xrpl/parse.rs` | account_objects — 空配列をパースできる。Check / Ticket / MPT / PayChannel / Escrow の混在 |
-| TC-076 | P1 | `src/cli.rs` | CLI — `--self-uninstall` フラグをパースする。バックアップパスのヘルパー |
+| TC-076 | P1 | `src/lib.rs`, `src/uninstall.rs` | `--self-uninstall` とサブコマンドの併用は拒否される。バックアップパスのヘルパーは `.bak` 接尾辞を付ける |
 | TC-077-079 | P2 | `src/components/panels/tx_history.rs` | TxHistoryPanel — tx_type／hash の部分一致でフィルタ。空フィルタは全件表示 |
 | TC-080-082 | P2 | `src/xrpl/parse.rs` | ripple_path_find — alternatives、空の alternatives、XRP drops 文字列としての `source_amount` |
 | TC-083 | P2 | `src/xrpl/format.rs` | summarize_paths_computed — ホップ連鎖の省略表記 |
@@ -208,7 +208,7 @@ cargo deny check
 | TC-310 | P0 | `src/xrpl/txspec/mpt.rs` | ローカル RPC モックに対する MPTokenIssuanceCreate の汎用 submit: canTransfer なしの transfer fee は RPC に到達しない。simulate リクエストと署名済み blob に flags / metadata / Sequence / Fee / LastLedgerSequence を含む |
 | TC-088 / 190 / 234 | P0 | （拡張） | TC-088 の mainnet ゲートテーブルに `generic_nft_mint` / `generic_nft_burn` を追加。TC-190 `spec_subcommands_parse`。TC-234 `--watch` は `tx` / `nft-mint` / `nft-burn` を拒否し、`coverage` は引き続き許可 |
 | TC-106 | P1 | `src/xrpl/submit.rs`, `src/app.rs` | submit 失敗時にエラーとアカウント再同期を発行。ユーザー操作は dirty にマーク |
-| TC-107 | P1 | `src/xrpl/submit.rs`, `src/app.rs` | クローズ済みのアクションチャネルはパニックせず失敗を返す。tick で再描画 |
+| TC-107 | P1 | `src/xrpl/submit.rs`, `src/app.rs` | クローズ済みのアクションチャネルはパニックせず warn を記録する。tick で再描画 |
 | TC-108 | P1 | `src/app.rs` | Dirty 描画 — `run()` は `needs_draw` のとき、ループ 1 回につき 1 度描画する（`draw_frame`: dirty をクリアし、FPS にカウント）。自動テストなし（実端末が必要）: PTY 経由のスモーク — リサイズなしでスプラッシュとメイン UI が表示されること |
 | TC-109 | P2 | `src/components/tabs/nft.rs` | URI を持つ NFT は `NftImageRequest` を発行 |
 | TC-110 | P2 | `src/components/tabs/nft.rs` | URI のない NFT はプレビューリクエストを発行しない |
@@ -240,7 +240,7 @@ cargo deny check
 | TC-137 | P1 | `src/xrpl/parse.rs` | `book_offer_best_price` — 文字列の quality、反転、非数値 → None、offers 欠落 → None |
 | TC-139 | P2 | `src/xrpl/format.rs` | `format_ripple_time_utc` — 既知の値、epoch ゼロ、u64::MAX のクランプが panic しない |
 | TC-140 | P2 | `src/xrpl/parse.rs` | 非数値の quality 行は `price = "-"` で描画され、数値行の描画には影響しない |
-| TC-141 | P2 | `src/xrpl/format.rs` | `xrp_to_drops` の小数部最大境界 → u64::MAX。オーバーフロー → Err |
+| TC-141 | P2 | `src/xrpl/format.rs` | `xrp_to_drops` は `parse_token_amount` と同じ文法（trim、`"1."` は拒否）。`MAX_DROPS` 超 → Err |
 | TC-142 | P2 | `src/xrpl/toml.rs` | 一致するバリデータは attestation を返す(大文字小文字を区別しない) |
 | TC-143 | P2 | `src/xrpl/toml.rs` | 不正な TOML → Err。VALIDATORS 欠落 → 件数 0 |
 | TC-145 | P1 | `src/xrpl/poll.rs` | ポーリングのバックオフは 0→2→4→8 とエスカレートしウィンドウを設定する。成功で 0/None にリセットされる |

@@ -4,7 +4,7 @@
 
 **Role:** Test design and test guide (catalog of important TCs with traces to FR / architecture).
 
-> Last Updated: 2026-10-30 (one test per contract: cases of the same function are sections of one `#[test]`; the lib suite size is not tracked here — run `cargo test` for the live count)
+> Last Updated: 2026-12-08 (one test per contract: cases of the same function are sections of one `#[test]`; the lib suite size is not tracked here — run `cargo test` for the live count)
 > Target: lazyxrp (Rust TUI for XRPL)
 > Catalog: important-case roster (not a 1:1 index of every `#[test]`)
 
@@ -68,7 +68,7 @@ cargo deny check
 | TC-055 | P1 | `src/xrpl/cli_exec.rs` | CLI lines — local JSON-RPC succeeds |
 | TC-056 | P2 | `src/xrpl/cli_exec.rs` | CLI amm — local JSON-RPC succeeds |
 | TC-057 | P2 | `src/xrpl/cli_exec.rs` | CLI tx-history — local JSON-RPC succeeds |
-| TC-058 | P1 | `src/cli.rs` | CLI — invalid parameters error; removed `watch` subcommand no longer parses |
+| TC-058 | P1 | `src/cli.rs` | CLI — invalid parameters error |
 | TC-059 | P2 | `src/xrpl/cli_exec.rs` | CLI — invalid classic account address fails before RPC connect |
 | TC-060 | P3 | `src/app.rs` | Watch mode — tab cycling/quit/refresh covered by TC-061–065 (former 4-tab construction test removed: asserted constructor defaults); no automated test of its own |
 | TC-061 | P1 | `src/app.rs` | Watch mode — `q` key sets `should_quit` |
@@ -80,7 +80,7 @@ cargo deny check
 | TC-069 | P1 | `src/xrpl/parse.rs` | XRPL submit response — requires `tesSUCCESS` and hash |
 | TC-070 | P1 | `src/xrpl/types.rs` | book_offers — issued quote uses `currency_code` |
 | TC-071-072 | P1 | `src/xrpl/parse.rs` | account_objects — empty array parses; mixed Check / Ticket / MPT / PayChannel / Escrow |
-| TC-076 | P1 | `src/cli.rs` | CLI — `--self-uninstall` flag parses; backup path helper |
+| TC-076 | P1 | `src/lib.rs`, `src/uninstall.rs` | `--self-uninstall` with a subcommand is refused; backup path helper appends the `.bak` suffix |
 | TC-077-079 | P2 | `src/components/panels/tx_history.rs` | TxHistoryPanel — filter by tx_type / hash partial; empty filter shows all |
 | TC-080-082 | P2 | `src/xrpl/parse.rs` | ripple_path_find — alternatives, empty alternatives, `source_amount` as XRP drops string |
 | TC-083 | P2 | `src/xrpl/format.rs` | summarize_paths_computed — hop chain abbreviation |
@@ -208,7 +208,7 @@ cargo deny check
 | TC-310 | P0 | `src/xrpl/txspec/mpt.rs` | Generic submit of MPTokenIssuanceCreate vs local RPC mock: transfer fee without canTransfer never reaches RPC; flags / metadata / Sequence / Fee / LastLedgerSequence in simulate request and signed blob |
 | TC-088 / 190 / 234 | P0 | (extended) | TC-088 mainnet-gate table gains `generic_nft_mint` / `generic_nft_burn`; TC-190 `spec_subcommands_parse`; TC-234 `--watch` refuses `tx` / `nft-mint` / `nft-burn`, still allows `coverage` |
 | TC-106 | P1 | `src/xrpl/submit.rs`, `src/app.rs` | Submit failure emits error + account resync; user actions mark dirty |
-| TC-107 | P1 | `src/xrpl/submit.rs`, `src/app.rs` | Closed action channel returns failure without panic; ticks redraw |
+| TC-107 | P1 | `src/xrpl/submit.rs`, `src/app.rs` | Closed action channel is logged without panic; ticks redraw |
 | TC-108 | P1 | `src/app.rs` | Dirty-render — `run()` draws once per loop iteration when `needs_draw` (`draw_frame`: clears dirty, counts toward FPS). No automated test (needs a real terminal): smoke via PTY — splash and main UI must appear without a resize |
 | TC-109 | P2 | `src/components/tabs/nft.rs` | NFT with URI emits `NftImageRequest` |
 | TC-110 | P2 | `src/components/tabs/nft.rs` | NFT without URI emits no preview request |
@@ -240,7 +240,7 @@ cargo deny check
 | TC-137 | P1 | `src/xrpl/parse.rs` | `book_offer_best_price` — string quality, invert, non-numeric → None, missing offers → None |
 | TC-139 | P2 | `src/xrpl/format.rs` | `format_ripple_time_utc` — known value, epoch zero and u64::MAX clamp without panic |
 | TC-140 | P2 | `src/xrpl/parse.rs` | Non-numeric quality rows render `price = "-"` without breaking numeric rows |
-| TC-141 | P2 | `src/xrpl/format.rs` | `xrp_to_drops` max fractional boundary → u64::MAX; overflow → Err |
+| TC-141 | P2 | `src/xrpl/format.rs` | `xrp_to_drops` shares `parse_token_amount`'s grammar (trimmed, `"1."` rejected); above `MAX_DROPS` → Err |
 | TC-142 | P2 | `src/xrpl/toml.rs` | Matching validator returns attestation (case-insensitive) |
 | TC-143 | P2 | `src/xrpl/toml.rs` | Invalid TOML → Err; missing VALIDATORS → count 0 |
 | TC-145 | P1 | `src/xrpl/poll.rs` | Poll backoff escalates 0→2→4→8 and arms window; success resets to 0/None |

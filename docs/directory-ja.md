@@ -23,7 +23,7 @@ lazyxrp/
 ├── install.sh
 ├── mise.toml
 ├── mise.lock               # mise ツールのロックファイル（追跡対象）
-├── .graphifyignore         # graphify ローカル構造レポートの除外（graphify CLI が直接読む。repo 内参照なし）
+├── .graphifyignore         # graphify ローカル構造レポートの除外（ローカル専用で git 管理外。graphify CLI が直接読む）
 ├── deny.toml
 ├── AGENTS.md
 ├── LICENSE
@@ -201,7 +201,7 @@ lazyxrp/
 - `components/` が import してよいのは `action`・`config`（`Arc<Config>`）・`network`・`xrpl` の行型 / 純粋ヘルパ（`xrpl::sanitize_text` / `xrp_to_drops` / `hex_to_ascii` / `txspec`）・`signing` の純粋な検証・エンコード関数（`validate_*` / `parse_*` / `encode_fxrp_*`）・`flare` の型と純粋ヘルパ（`format_token_units` / `classify_mint` / `check_operator` など）。`xrpl/client`・`xrpl/poll`・`xrpl/submit`・`app` は import しない（`RpcClient` を持たず、I/O は `Action` 経由）。
 - `xrpl/` が import してよい内部モジュールは `action`・`network`・`signing`・`config`・`cli`・`flare`・`coverage`（`cli_exec.rs` / `poll.rs` から）。`components/` と `app` は import しない。`xrpl/types.rs` は UI / poll に依存しない leaf。
 - `coverage.rs` は `components::shared::tx_detail`（parser 登録）と `xrpl::txspec`（registry）を import する逆向き依存を持つ。`xrpl/cli_exec.rs` が `coverage` を呼ぶため、`xrpl/` → `coverage` → `components` の経路が存在する（読み取り専用の登録情報のみ）。
-- `config/` は `action` の `Action` を import する（keybinding デシリアライズ用）。
+- `config/` は `action` の `Action` を import する（keybinding デシリアライズ用）。ほかに `xrpl` / `signing` / `flare` にも依存する。
 - `signing.rs` は `network`・`secrecy`・XRPL SDK crate と `xrpl` の純粋ヘルパ（`xrp_to_drops` / `resolve_payment_destination` / `GeneratedWalletKeys`）に依存し、`components/` と `app` を import しない。
 - 新しい TX 種別の write は共有パイプライン（`xrpl/submit.rs` の resolve / simulate / sign / submit、`poll.rs` の handler）を再利用し、種別ごとに独自の simulate・署名を書かない。宣言的な型は `xrpl/txspec/`（architecture-ja.md §2.1）。
 - パネルを追加したら同じ変更で `app::TAB_TITLES` を更新する（タブ index とパネル順を一致させる、security-ja.md I-9）。
@@ -210,6 +210,7 @@ lazyxrp/
 ## 4. `src/components/panels/` 配下の責務
 
 - `server.rs`: サーバー状態表示パネル。
+  - `server_detail.rs` / `server_dunl.rs`: `server` の子モジュール（サーバー詳細表示、DUNL 一覧）。
 - `account.rs`: アカウント情報表示パネル。
 - `book.rs`: オーダーブック表示パネル。
 - `path_find.rs`: `ripple_path_find` ルート一覧（送信額・ホップ・経路、安い順）。
@@ -219,6 +220,7 @@ lazyxrp/
 - `trust_lines.rs`: TrustLine 一覧パネル（Table + Scrollbar、残高で色分け）。
 - `tx_history.rs`: TX 履歴パネル（Table + Scrollbar、tesSUCCESS で色分け）。
 - `wallet.rs`: seed 由来アカウントのサマリ + composer（取引一覧は `tx_history.rs`）。
+  - `wallet_composer.rs` / `wallet_keygen.rs` / `wallet_keys.rs`: `wallet` の子モジュール（composer、キー生成、キー管理）。
 - `ledger_objects.rs`: `account_objects` の一覧表示（各パネルが種別でフィルタ）。
 
 ## 5. `src/components/tabs/` 配下の責務
@@ -240,7 +242,7 @@ lazyxrp/
 - `theme.rs`: 共通テーマ・色定義（`ACCENT` に加え `SECONDARY` でハッシュ列などを区別）。
 - `tx_detail/`: トランザクション詳細オーバーレイ（`TxDetailState` + `render_tx_detail`）— 全 XRPL トランザクション型をパースしてポップアップ表示。
   - `mod.rs`: 状態管理 (`TxDetailState`) とレンダリング (`render_tx_detail`, `detail_lines_for`)。
-  - `format.rs`: 共通フォーマット関数（`fmt_xrpl_amount_from_value`, `push_common_lines_from_value`, `format_value`）。URI hex は `xrpl::hex_to_ascii`。
+  - `format.rs`: 共通フォーマット関数（`format_xrpl_amount_from_value`, `push_common_lines_from_value`, `format_value`）。URI hex は `xrpl::hex_to_ascii`。
   - `parsers.rs`: 49 種類の XRPL トランザクション型をパースする `*_detail_lines` 関数群。
 - `widgets.rs`: 共通 UI ヘルパー（`titled_block_with_count`、`tx_table`、`spinner`、`render_loading` / `render_empty` / `render_error`、`centered_popup_rect`）。履歴テーブルは更新時に構築し、`render_selectable_table` で再利用する。
 

@@ -34,7 +34,7 @@ This file tracks **security review findings (S-xxx)** and **implementation risks
 | S-011 | CLI credentials visible in `ps` | R-001 | Prefer env/file; startup warning |
 | S-006 | `Tui::drop` panic / raw mode | R-005, I-8 | `eprintln!` on `exit()` failure |
 | S-009 | `--self-uninstall` data deletion | — | User-driven; not an R entry |
-| S-004, S-005, S-007, S-008 | R-007 (merge), — | See table below |
+| S-004, S-005, S-007, S-008 | Several topics (see table below) | R-007 (merge), — | — |
 | S-012, S-013 | R-012 | NFT DNS resolution and metadata bounds |
 | S-014 | R-013 | Wallet submit serialization |
 | S-015 | R-014 | Plaintext RPC with signing seed |
@@ -140,6 +140,7 @@ Investigated but **not fixed** (same-operator actions / hardening): mismatch bet
 The 4 needs_validation items (Core Vault pin, simulate Sequence/LLS check, quote currency check, simulate string sanitize) are covered by the items in the 2026-10-04 section above. The following are hardening (tests in `docs/test.md` TC-204 to 214).
 
 - **Taking env secrets**: `XRPL_SEED` / `XRPL_MNEMONIC` / the Flare EVM key (`[flare.fassets] evm_key_env`) are taken out exactly once by `config::take_secret_env` in `Config::new()` and removed from the env, held as `SecretString`, and the raw `String` is zeroized. Right after applying CLI credentials, `lib.rs::run` moves the seed / mnemonic / EVM key from `Config` into `Secrets` via `Config::take_secrets()` (`None` on the `Config` side), so no secret reaches the panels / status bar / splash that share the `Arc<Config>`. `Secrets` is received only by the signing paths (`App` → poll task, `run_flare_command`), and the UI receives only the address derived once by `App::new` (`AccountWalletTab::new` → `WalletPanel`). The EVM key was previously `remove_var`ed inside the poll task at first execute (a mutation while running, during which other tasks may read the env, and if it failed the key was unusable afterwards). **On Linux `remove_var` does not rewrite the initial `/proc/self/environ`** (readable from the same uid): passing via env still assumes trust within the same user.
+- **Config file secrets**: `Config::new()` reads `config.toml` into a `Zeroizing<String>`, parses it once into a `toml::Value`, and zeroizes that value's strings after deserializing. The toml parser's internal buffers are out of reach, and strings under unknown keys that end up in the cloned `Config` value are not zeroized.
 - **The JSON-RPC client does not follow redirects** (`client.rs`, `Policy::none()`). This closes the path where an https endpoint forwards `submit` (the signed blob) to http via 307. The system proxy is left as is (the operator's choice). The faucet also has no redirects plus a body cap.
 - **The tx hash** is computed locally from the signed blob. The TUI submit result shows the signed Fee from simulate (`<hash> · fee N drops`). There is no confirmation step before signing (the Fee cap `MAX_NODE_FEE_DROPS` covers it).
 - **Input**: extra separators such as `XRP:100:tail` are rejected. CLI `send` also runs the same `validate_payment_input` as the composer (amount > 0 etc.) before any RPC. An invalid non-empty `XRPL_NETWORK` fails closed at startup in `Config::new()` rather than falling back to mainnet.

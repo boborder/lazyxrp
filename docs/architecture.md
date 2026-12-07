@@ -22,7 +22,7 @@ From [`requirements.md`](requirements.md). Tests in [`test.md`](test.md) trace h
 
 ## System boundary
 
-lazyxrp is a **single Rust binary** run locally. It connects to public **XRP Ledger** endpoints (JSON-RPC / WebSocket) for reads and signed submission when configured. Optional **Flare** RPC reads (FTSO, FXRP AssetManager) and optional C3 execute when explicitly enabled.
+lazyxrp is a **Rust package with two binaries** (`lazyxrp` and the CLI helper `rp`) run locally. It connects to public **XRP Ledger** endpoints (JSON-RPC / WebSocket) for reads and signed submission when configured. Optional **Flare** RPC reads (FTSO, FXRP AssetManager) and optional C3 execute when explicitly enabled.
 
 ## Runtime structure (single process)
 
@@ -96,7 +96,7 @@ One declarative `TxSpec` per XRPL transaction type replaces the per-type Action 
 | Registry | `txspec::FAMILIES` | The only place a spec'd type is listed (`registry()`, `lookup()`) |
 | Submit | `submit::submit_generic_transaction` | `GenericTxSubmitParams{tx_type, fields, skip_mainnet_prompt}` → `TxSpec::prepare` (validate, trim, `Time` → absolute **once**) → `run_submit` (mainnet `--yes` gate → `ensure_network` → `account_info` → simulate `tesSUCCESS` bound to the request → Fee cap → sign → submit, under the poll `submit_lock`). One Action trio `GenericTxSubmit/Ok/Err`, one `PollCommand::GenericTx` |
 | TUI | `wallet.rs` / `wallet_composer.rs` | `ComposerPhase::TxPick` / `Tx` (§2) |
-| CLI | `cli_exec.rs::cmd_tx_request` | `Cmd::Tx` / `NftMint` / `NftBurn` → same `prepare` before any RPC → `simulate_confirm_submit` |
+| CLI | `cli_exec.rs::cmd_tx_raw` | `Cmd::Tx` / `NftMint` / `NftBurn` → same `prepare` before any RPC → `simulate_confirm_submit` |
 | Coverage | `src/coverage.rs` | `rows()` = `Existing` (hand-written, listed in `EXISTING`) + `Spec` (derived from the registry) + `Planned` (typed model in xrpl-rust 1.3.0, not wired) + `Unsupported` (no typed model); `read` = TX detail parser registered. `lazyxrp -x coverage` prints the table pasted into ROADMAP.md "XRPL coverage"; `roadmap_table_matches_registry` (TC-248) fails on drift and checks the README `**N / M**` count |
 
 NFT family (TC-249–251): NFTokenMint (`NFTokenTaxon` u32, `URI` plain text ≤ 256 bytes → upper-case hex, `Flags` burnable / onlyXRP / transferable, `TransferFee` 0..=50000 and only with transferable, optional `Issuer`), NFTokenBurn (`NFTokenID` 64 hex, optional `Owner`; confirm `BURN`), NFTokenCreateOffer (`Amount`, `Flags=sell`, `Owner` required for buy offers and refused for sell offers, `Destination`, `Expiration`), NFTokenAcceptOffer (sell and/or buy offer id, `NFTokenBrokerFee` only with both; confirm `ACCEPT`), NFTokenCancelOffer (1..=500 distinct offer ids). Not supported: `tfMutable` minting (xrpl-rust's `NFTokenMintFlag` has no `0x10`), zero-price offers (the shared amount parser rejects 0). `NFTokenMinter` is an AccountSet field (hand-written AccountSet path), not an NFTokenMint field; minting for another issuer uses `Issuer`.
@@ -157,7 +157,7 @@ WebSocket ledger close coalesces poll triggers (`MIN_POLL_INTERVAL`). Scheduled 
 ### Config file (`Config::xrpl`)
 
 - Config file lookup: `$LAZYXRP_CONFIG/config.toml` when `LAZYXRP_CONFIG` is set; otherwise `$XDG_CONFIG_HOME/lazyxrp/config.toml` when `XDG_CONFIG_HOME` is set; otherwise `~/.config/lazyxrp/config.toml` on Linux/XDG systems, `~/Library/Application Support/lazyxrp/config.toml` on macOS, or `%LOCALAPPDATA%\lazyxrp\config.toml` on Windows. Final fallback: `./.config/config.toml`
-- `[paths]` (`Config::paths`, flattened at the TOML root): optional `data_dir` / `config_dir`. Defaults on Linux/XDG are `$XDG_DATA_HOME/lazyxrp` or `~/.local/share/lazyxrp` for data and the lookup above for config; both use `~/Library/Application Support/lazyxrp` on macOS and `%LOCALAPPDATA%\lazyxrp` on Windows. `LAZYXRP_DATA` / `LAZYXRP_CONFIG` take priority
+- Root-level `data_dir` / `config_dir` (`Config::paths`, flattened at the TOML root, no `[paths]` table): optional `data_dir` / `config_dir`. Defaults on Linux/XDG are `$XDG_DATA_HOME/lazyxrp` or `~/.local/share/lazyxrp` for data and the lookup above for config; both use `~/Library/Application Support/lazyxrp` on macOS and `%LOCALAPPDATA%\lazyxrp` on Windows. `LAZYXRP_DATA` / `LAZYXRP_CONFIG` take priority. The `config_dir` key inside `config.toml` cannot move the file it is read from; only `--self-uninstall` reads it (`resolved_config_dir`)
 - Unknown keys warn on stderr but do not reject the file. Non-`Splash` keybinding sections warn that their bindings are discarded
 - Fields: `network`, `account`, `issuer`, `currency`, `currency_code`, `offer_limit`, `poll_interval_ms` (default 5000; raise for 24/7 dashboards), `slippage_bps` (Payment quote, default 100 = 1%), `oracles`, `oracle_pairs`, `[xrpl.signing]`, optional `rpc_server` / `ws_server`
 - Default issuer fallback (mainnet Bitstamp USD): `rvYAfWj5gh67oV6fW32ZzP3Aw4Eubs59B`
@@ -178,7 +178,7 @@ WebSocket ledger close coalesces poll triggers (`MIN_POLL_INTERVAL`). Scheduled 
 
 ## 5. Read APIs & panels (FR-08–FR-11)
 
-Types, RPC methods, `Action` variants: `src/xrpl/types.rs`. UX layout: [`DESIGN.md`](../DESIGN.md) §4.
+Types: `src/xrpl/types.rs`; `Action` variants: `src/action.rs`; RPC methods: `src/xrpl/client.rs`. UX layout: [`DESIGN.md`](../DESIGN.md) §4.
 
 ### 5.1 Panel inventory
 
@@ -216,12 +216,12 @@ Any table row carrying `raw_json: ArcValue` (tx + meta) can open the overlay via
 1. **Header** — `Result` always; `hash` / `ledger` / `date` when present in JSON.
 2. **Typed branch** — `typed_detail_lines` looks up `TransactionType` in `TX_DETAIL_PARSERS`; parser returns formatted `Line` list or `None`.
 3. **Fallback** — `detail_lines_for` walks known field names; unlisted keys via `format_value`. `Amount2` is known for AMM typed sections (not duplicated under “Other fields”).
-4. **Cache** — First open per TX builds `cached_lines`; redraw reuses cache; scroll only moves paragraph offset. New TX invalidates cache.
+4. **Cache** — First open per TX builds `cached_paragraph`; redraw reuses cache; scroll only moves paragraph offset. New TX invalidates cache.
 
 **Overlay guard** (`TxDetailState::handle_action`)
 
 - While **closed**: panels handle `TxDetailToggle` with pre-resolved `(tx, meta)` from selected row.
-- While **open**: consumes `Quit`, data refresh, `Tick`, and navigation actions so background tables do not change selection under the popup.
+- While **open**: consumes `Quit`, data refresh, and navigation actions (`Tick` passes through; `NetworkChange` closes the overlay and is not consumed) so background tables do not change selection under the popup.
 - `SelectNext` / `FocusNext` (and prev) scroll detail text with saturating arithmetic.
 
 **Registered types (49)**
@@ -319,7 +319,7 @@ Pixels / focus counts: [`DESIGN.md`](../DESIGN.md) §4.
 
 ### 6.8 Flare wallet read panel (FR-16)
 
-- Config: `[flare.wallet] address` (optional EVM `0x…`).
+- Config: `[flare.wallet] address` (optional EVM `0x…`; mixed case must be valid EIP-55, same rule as `signing::normalize_evm_address_hex`).
 - Overview right column: `CombinedOraclePanel` (top) + `FlareWalletPanel` (bottom) when `display != off`. Split: [`DESIGN.md`](../DESIGN.md) §4.
 - Poll: `fetch_flare_wallet_balance` on Overview tab only; emits `Action::FlareWalletBalance`. Unconfigured address → in-panel setup guidance (no RPC).
 - Read-only: shows native FLR, FXRP ERC20 balance, `[flare.fassets] execute` gate, executor env key indicator. No Flare writes.

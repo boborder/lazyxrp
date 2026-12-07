@@ -121,7 +121,7 @@ Guard: `TAB_TITLES.len() == panels.len() == 4` (`debug_assert_eq!` in `App::new`
 | Loading | `render_loading` | Accent braille spinner (`⠋…`) + muted message |
 | Empty | `render_empty` | Muted paragraph in titled block |
 | Error | `render_error` | `error: ` in `ERROR` + message |
-| Help overlay | `help_overlay.rs` | Centered ~58-col popup, `Clear` + `panel_block("Keybindings", true)` |
+| Help overlay | `help_overlay.rs` | Centered ~86-col popup, `Clear` + `panel_block("Keybindings", true)` |
 | TX / dUNL overlay | `centered_popup_rect` | ~80% of area, clamped; never panics on tiny terminals |
 | Composer preview | `payment_preview` | Green `▸ Send/Pay …` when valid; orange need-/invalid copy when not |
 | Splash | `splash.rs` | Focused `LazyXRP` block; spinner + italic `Connecting` |

@@ -23,7 +23,7 @@ lazyxrp/
 ├── install.sh
 ├── mise.toml
 ├── mise.lock               # mise tool lockfile (tracked)
-├── .graphifyignore         # graphify local structural-report exclusions (read directly by graphify CLI; no repo references)
+├── .graphifyignore         # graphify local structural-report exclusions (local only, git-ignored; read directly by graphify CLI)
 ├── deny.toml
 ├── AGENTS.md
 ├── LICENSE
@@ -201,7 +201,7 @@ lazyxrp/
 - `components/` may import `action`, `config` (`Arc<Config>`), `network`, row types / pure helpers of `xrpl` (`xrpl::sanitize_text` / `xrp_to_drops` / `hex_to_ascii` / `txspec`), pure validation/encoding functions of `signing` (`validate_*` / `parse_*` / `encode_fxrp_*`), and types and pure helpers of `flare` (`format_token_units` / `classify_mint` / `check_operator`, etc.). It does not import `xrpl/client`, `xrpl/poll`, `xrpl/submit`, or `app` (it holds no `RpcClient`; I/O goes through `Action`).
 - `xrpl/` may import the internal modules `action`, `network`, `signing`, `config`, `cli`, `flare`, and `coverage` (from `cli_exec.rs` / `poll.rs`). It does not import `components/` or `app`. `xrpl/types.rs` is a leaf with no dependency on UI / poll.
 - `coverage.rs` has a reverse dependency: it imports `components::shared::tx_detail` (parser registration) and `xrpl::txspec` (registry). Because `xrpl/cli_exec.rs` calls `coverage`, a path `xrpl/` → `coverage` → `components` exists (read-only registration info only).
-- `config/` imports `Action` from `action` (for keybinding deserialization).
+- `config/` imports `Action` from `action` (for keybinding deserialization), and from `xrpl`, `signing` and `flare`.
 - `signing.rs` depends on `network`, `secrecy`, the XRPL SDK crate, and pure helpers of `xrpl` (`xrp_to_drops` / `resolve_payment_destination` / `GeneratedWalletKeys`); it does not import `components/` or `app`.
 - A write for a new TX type reuses the shared pipeline (resolve / simulate / sign / submit in `xrpl/submit.rs`, handlers in `poll.rs`); do not write per-type simulate or signing. Declarative types go in `xrpl/txspec/` (architecture.md §2.1).
 - When adding a panel, update `app::TAB_TITLES` in the same change (keep tab index and panel order consistent, security.md I-9).
@@ -210,6 +210,7 @@ lazyxrp/
 ## 4. Responsibilities under `src/components/panels/`
 
 - `server.rs`: server status panel.
+  - `server_detail.rs` / `server_dunl.rs`: child modules of `server` (server detail view, DUNL list).
 - `account.rs`: account info panel.
 - `book.rs`: order book panel.
 - `path_find.rs`: `ripple_path_find` route list (send amount, hops, path; cheapest first).
@@ -219,6 +220,7 @@ lazyxrp/
 - `trust_lines.rs`: TrustLine list panel (Table + Scrollbar, colored by balance).
 - `tx_history.rs`: TX history panel (Table + Scrollbar, colored by tesSUCCESS).
 - `wallet.rs`: summary of the seed-derived account + composer (transaction list is in `tx_history.rs`).
+  - `wallet_composer.rs` / `wallet_keygen.rs` / `wallet_keys.rs`: child modules of `wallet` (composer, key generation, key handling).
 - `ledger_objects.rs`: `account_objects` list (each panel filters by type).
 
 ## 5. Responsibilities under `src/components/tabs/`
@@ -240,7 +242,7 @@ lazyxrp/
 - `theme.rs`: common theme and color definitions (`SECONDARY` in addition to `ACCENT`, used to distinguish e.g. hash columns).
 - `tx_detail/`: transaction detail overlay (`TxDetailState` + `render_tx_detail`) — parses every XRPL transaction type and shows it as a popup.
   - `mod.rs`: state management (`TxDetailState`) and rendering (`render_tx_detail`, `detail_lines_for`).
-  - `format.rs`: common formatting functions (`fmt_xrpl_amount_from_value`, `push_common_lines_from_value`, `format_value`). URI hex uses `xrpl::hex_to_ascii`.
+  - `format.rs`: common formatting functions (`format_xrpl_amount_from_value`, `push_common_lines_from_value`, `format_value`). URI hex uses `xrpl::hex_to_ascii`.
   - `parsers.rs`: the `*_detail_lines` functions that parse 49 XRPL transaction types.
 - `widgets.rs`: common UI helpers (`titled_block_with_count`, `tx_table`, `spinner`, `render_loading` / `render_empty` / `render_error`, `centered_popup_rect`). The history table is built on update and reused via `render_selectable_table`.
 

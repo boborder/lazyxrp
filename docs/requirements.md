@@ -157,7 +157,7 @@ Product **requirements** (what). Behavioral design: [`architecture.md`](architec
 ## 6. Development status
 
 - Phase 1 (read expansion) + Phase 2 (network abstraction + Xahau / Flare multichain): **implemented**
-- Phase 3 (write TX): **implemented**: supports Payment / AccountSet / SetRegularKey / OfferCreate / OfferCancel / TrustSet / FXRP Mint / FXRP Execute / AMMDeposit (two-asset) / AMMWithdraw (full or LP amount) / AccountDelete (the TUI requires typing `DELETE` to confirm) in the TUI composer + CLI. EscrowCreate / EscrowFinish / EscrowCancel are TUI composer only (time conditions only, no crypto-conditions). What remains is production verification and edge-case handling.
+- Phase 3 (write TX): **implemented**: supports Payment / OfferCreate / OfferCancel / FXRP Execute / AMMDeposit (two-asset) / AMMWithdraw (full or LP amount) / AccountDelete (the TUI requires typing `DELETE` to confirm) in the TUI composer + CLI. AccountSet / SetRegularKey / TrustSet / FXRP Mint / EscrowCreate / EscrowFinish / EscrowCancel are TUI composer only (time conditions only, no crypto-conditions). What remains is production verification and edge-case handling.
 - Phase 3b (declarative TX spec, FR-18): **implemented** for the families listed in FR-18, through the common path (composer `m` / `-x tx`). A new family is one file under `txspec/` plus one row in `FAMILIES` (`architecture.md` §2.1).
 
 ## 7. Scope notes: not yet supported / planned
