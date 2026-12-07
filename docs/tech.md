@@ -21,7 +21,7 @@ Version requirements below reflect `Cargo.toml`; `Cargo.lock` is the authoritati
 - `ratatui` (`0.30`; `serde`, `macros`, `unstable-rendered-line-info`)
 - `crossterm` (`0.29`; `serde`, `event-stream`)
 - `clap` (`4`; `derive`, `cargo`, `wrap_help`, `unicode`, `string`)
-- `ratatui-image` (`11`; `default-features = false`, `features = ["crossterm"]`. `image-defaults` is not used because it pulls in `image/default` (the AVIF encoder `ravif`, rayon, bmp/tiff, etc.) and slows the build) — Kitty / Sixel / iTerm2 / halfblocks image preview.
+- `ratatui-image` (`12`; `default-features = false`, `features = ["crossterm"]`. `image-defaults` is not used because it pulls in `image/default` (the AVIF encoder `ravif`, rayon, bmp/tiff, etc.) and slows the build) — Kitty / Sixel / iTerm2 / halfblocks image preview.
 - `image` (`0.25`; `default-features = false`, `features = ["gif", "jpeg", "png", "webp"]`) — NFT image decode.
 
 ### XRPL / networking

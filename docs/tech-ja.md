@@ -21,7 +21,7 @@
 - `ratatui`（`0.30`; `serde`, `macros`, `unstable-rendered-line-info`）
 - `crossterm`（`0.29`; `serde`, `event-stream`）
 - `clap`（`4`; `derive`, `cargo`, `wrap_help`, `unicode`, `string`）
-- `ratatui-image`（`11`; `default-features = false`, `features = ["crossterm"]`。`image-defaults` は `image/default`（AVIF エンコーダ `ravif`・rayon・bmp/tiff 等）を引き込み、ビルドが遅くなるため使わない）— Kitty / Sixel / iTerm2 / halfblocks 画像プレビュー。
+- `ratatui-image`（`12`; `default-features = false`, `features = ["crossterm"]`。`image-defaults` は `image/default`（AVIF エンコーダ `ravif`・rayon・bmp/tiff 等）を引き込み、ビルドが遅くなるため使わない）— Kitty / Sixel / iTerm2 / halfblocks 画像プレビュー。
 - `image`（`0.25`; `default-features = false`, `features = ["gif", "jpeg", "png", "webp"]`）— NFT 画像デコード。
 
 ### XRPL / 通信
