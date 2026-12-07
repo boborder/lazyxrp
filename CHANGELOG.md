@@ -4,12 +4,16 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-08
+
 ### Fixed
 
 - **Flare & signing**: enforce `[flare.fassets] expected_tag_manager` on `fxrp-tag-set` and `fxrp-tag-transfer` in addition to reservations (closing the `IMintingTagManager::transfer` / ERC-20 `transfer` selector `0xa9059cbb` collision); decouple `MAX_TAG_RESERVATION_FEE_WEI` (500 FLR) from the 10 FLR gas cap and add 20% gas headroom before `check_tx_fee`; harden FDC/EVM validation, secret zeroization, and tx invariant checks.
 - **Core & config**: fail closed on invalid non-empty `XRPL_NETWORK` values instead of falling back to mainnet; skip credential decoding for `--watch` with explicit `--account` or `-x` and drop secrets immediately after deriving the watch address; select on both TUI events and `action_rx` in `App::run`; tighten TUI teardown and config error handling.
 - **XRPL & TxSpec**: escalate WebSocket reconnect backoff when sessions flap under 30 s; enforce case-sensitive base58 matching in `parse_xrpl_toml` while keeping case-insensitive hex; group `path_find_rows_from` by currency before numeric sorting; return an error when both `book_mid_price` RPCs fail; reject self-`DepositPreauth`, sender-in-`SignerListSet`, and leading-zero MPT `MaximumAmount`.
 - **TUI**: clear plaintext keygen popup on tab switch; close active wallet composers and detail overlays on `NetworkChange`; allow background data updates while detail overlays are open; replace the two-series order-book chart with a single clamped `Quality×1k` series; widen `HelpOverlay` and split long wallet binding lines.
+- **Review fixes**: the status-bar price label follows the configured book pair instead of a hard-coded `XRP/RLUSD`; the Server panel keeps the `ledgerClosed` reference fee out of the open-ledger fee history and shows both (`Fee: N drops (open) · M ref`); an amount object without `value` renders as `-` instead of a false `0`; spendable balance is computed in integer drops; the config file text and its parsed TOML are zeroized after reading.
+- **Input rules**: XRP amounts use the same grammar as token amounts (`"1."` is rejected, values above the 100 billion XRP supply are refused); `[flare.wallet] address` with mixed case must be valid EIP-55, like every other EVM address input.
 
 ### Changed
 
@@ -274,7 +278,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 See [GitHub Releases](https://github.com/boborder/lazyxrp/releases) for 0.2.11 and older.
 
-[Unreleased]: https://github.com/boborder/lazyxrp/compare/v0.10.2...HEAD
+[Unreleased]: https://github.com/boborder/lazyxrp/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/boborder/lazyxrp/compare/v0.10.2...v0.11.0
 [0.10.2]: https://github.com/boborder/lazyxrp/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/boborder/lazyxrp/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/boborder/lazyxrp/compare/v0.9.1...v0.10.0
@@ -282,11 +287,11 @@ See [GitHub Releases](https://github.com/boborder/lazyxrp/releases) for 0.2.11 a
 [0.9.0]: https://github.com/boborder/lazyxrp/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/boborder/lazyxrp/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/boborder/lazyxrp/compare/v0.6.1...v0.7.0
-[0.6.1]: https://github.com/boborder/lazyxrp/compare/v0.4.1...v0.6.1
-[0.6.0]: https://github.com/boborder/lazyxrp/compare/v0.4.1...v0.6.0
-[0.5.0]: https://github.com/boborder/lazyxrp/compare/v0.4.1...v0.5.0
+[0.6.1]: https://github.com/boborder/lazyxrp/compare/v0.6.0...v0.6.1
+[0.6.0]: https://github.com/boborder/lazyxrp/compare/v0.5.0...v0.6.0
+[0.5.0]: https://github.com/boborder/lazyxrp/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/boborder/lazyxrp/compare/v0.4.1...v0.4.2
-[0.4.1]: https://github.com/boborder/lazyxrp/compare/v0.3.0...v0.4.1
-[0.4.0]: https://github.com/boborder/lazyxrp/compare/v0.3.0...v0.4.0
+[0.4.1]: https://github.com/boborder/lazyxrp/compare/v0.4.0...v0.4.1
+[0.4.0]: https://github.com/boborder/lazyxrp/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/boborder/lazyxrp/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/boborder/lazyxrp/compare/v0.2.11...v0.3.0

@@ -6,8 +6,8 @@
 
 **計画ビュー。** 要件 → [`requirements-ja.md`](docs/requirements-ja.md) · システム挙動 → [`architecture-ja.md`](docs/architecture-ja.md) · UI/UX → [`DESIGN.md`](DESIGN.md) · 進路変更記録 → [`roadmap-log-ja.md`](docs/roadmap-log-ja.md)。
 
-**現行バージョン:** `Cargo.toml` → 0.10.2（2026-11-11 公開）
-**最終更新:** 2026-11-11
+**現行バージョン:** `Cargo.toml` → 0.11.0（2026-12-08）
+**最終更新:** 2026-12-08
 
 **優先度:** P0 = リリースブロッカー · P1 = 次マイルストーンの主目標 · P2 = 計画済み · P3 = 余力・需要次第 · 「Later」= 未スケジュール。各 horizon 内は上から着手。
 
@@ -242,6 +242,7 @@ Unsupported / Planned の種別の理由別グルーピングは [A](#a-xrpl-ト
 | — | 0.7.0 | 監査 run-2 の残り 5 件 | **済**。https→http redirect・IPv6 埋め込み IPv4 / `fec0::/10` SSRF・bidi / 書式文字・tx 時刻 overflow・`install.sh` https 限定（TC-236–238） |
 | 2026-10-28 | 0.10.0 | レビュー + 修正 + 依存更新 | **済**。リポジトリ全体のコメント / テスト / ドキュメントレビュー。全 TC 行をソースのタグに対応付けるか自動テストなしと明記。TUI のキー取りこぼし競合を修正（イベントストリームはコンポーネント `init` 後に開始）。CLI の `book` / `amm` 読み取り、`offer-create` / `amm-deposit` / `amm-withdraw` の spec、TUI の Payment / TrustSet composer が `RLUSD` のような通貨シンボルを受け付ける（TC-368–370）。`config.rs` を分割（P-005）。`kobe-xrpl` 4 / `kobe-core` 4、`vergen-gix` 10、MSRV 1.99。`mise run e2e-testnet` 成功。ニーモニック署名と composer の TrustSet を testnet で実機確認 |
 | 2026-11-11 | 0.10.2 | レビュー後続: セキュリティ + 正確性 | **済**。フィールドなし composer のクラッシュと poll タスクのスピンを修正。残高/drops の厳密な解析、型付き接続エラー、`[xrpl]` のフィールド別デフォルトと未知キー警告、未使用 `[styles]` の削除。タグ予約には `expected_tag_manager` と手数料上限を必須化。Direct Mint の安全読み取りを fail-closed 化。FDC proof を tx/owner/round に束縛。署名時不変条件と panic 安全な NetworkID。オーバーレイのスクロール/キャッシュと txspec helper/validation を整理 |
+| 2026-12-08 | 0.11.0 | 全体レビュー: 修正 + 整理 | **済**。ステータスバーのペア表示を設定に追従。Server パネルで open-ledger fee と reference fee を分離。設定ファイルの秘密を zeroize。XRP 金額の文法を統一し `MAX_DROPS` で上限。`[flare.wallet] address` に EIP-55。submit の重複解消、`SmartAccountOp` enum、1 契約 1 テスト、docs 同期 |
 | 2026-10-30 | — | 構造の整理（レビューのフォローアップ） | **済**。composer のピッカーを 1 つのテーブル `ComposerKind` に集約（TC-371）。`render_composer`（983 → 104 行）、wallet の `key_action`、CLI の `execute_cli_command`（483 → 123、`WriteFlow`）をフェーズ / コマンドごとに分割し、挙動は不変（描画結果と 8 万キーステップのトレースを変更前のコードと比較）。不要になった `#[allow(clippy::too_many_arguments)]` を削除。docs ゲートから `--examples` を外した（`examples/` は無い）。コメントは英語のみ。未着手: P-011〜P-013 |
 | 2026-10-30 | — | テストの統合 | **済**。同じ対象のテストを 1 つの `#[test]` のセクションにまとめた（lib 448 → 341。アサーション・`#[ignore]`・属性は不変: `assert*` 2,159、`matches!` 99、エラー期待 110。本番コードの行カバレッジは前後とも 12,947 / 18,280 で、失った行はない）。`docs/test.md` は統合後のテスト名を参照。`docs/test.md` に規則を追加: RAII ガードを持つセクションは独自のブロックに入れる（統合で `env_lock()` が一度デッドロックした） |
 | 2026-10-30 | — | 署名 API の構造体化 | **済**。`(sequence, fee_drops, last_ledger_sequence)` の 3 つ組をすべての受け渡しで `SimulatedFill` に置き換え（P-012）。`PaymentSpec` / `AccountSetChanges` が長い位置引数リストを置き換える。`signing.rs` に `too_many_arguments` の allow は残っていない。署名済み blob・simulate JSON・拒否メッセージは変更前のコードとバイト単位で一致（31 件、フィールドごとに異なる値）。未着手: P-011、P-013、P-014 |
