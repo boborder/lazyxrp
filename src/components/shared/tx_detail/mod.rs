@@ -706,7 +706,6 @@ mod tests {
             rendered_rows - content_height as usize
         );
         assert!(out.contains("TAIL_MARKER"), "tail must be reachable: {out}");
-        assert!(state.cached_paragraph.is_some());
 
         state.scroll = u16::MAX;
         let scrolled = crate::test_support::render_to_string(40, 12, |frame| {

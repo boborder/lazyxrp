@@ -19,6 +19,8 @@ use crate::xrpl::{
 };
 
 pub const DEFAULT_FLARE_RPC: &str = "https://flare-api.flare.network/ext/C/rpc";
+pub const SONGBIRD_RPC: &str = "https://songbird-api.flare.network/ext/C/rpc";
+pub const COSTON2_RPC: &str = "https://coston2-api.flare.network/ext/C/rpc";
 pub const DEFAULT_FLARE_FEED: &str = "FXRP/USD";
 pub const DEFAULT_FLARE_FEEDS: &[&str] = &["FXRP/USD", "FLR/USD", "BTC/USD", "ETH/USD"];
 const FLARE_CONTRACT_REGISTRY: Address = address!("aD67FE66660Fb8dFE9d6b1b4240d8650e30F6019");
@@ -633,7 +635,7 @@ pub struct MemoState {
 
 /// Read `getNonce`, `getExecutor` and (optionally) `isTransactionIdUsed(target)` for the
 /// personal account of `xrpl_address` (read-only).
-pub async fn read_memo_state(
+pub async fn fetch_memo_state(
     rpc_url: &str,
     xrpl_address: &str,
     target: Option<[u8; 32]>,
@@ -1447,15 +1449,13 @@ fn compare_smart_account_terms(
                 .into(),
         );
     }
-    if p.vault.is_none() {
-        let live = if p.redeem {
-            info.redeem_fee_drops
-        } else {
-            info.transfer_fee_drops
-        };
-        if live != p.fee_drops {
-            return Err("Smart Account instruction fee changed on Flare since the form was filled; refresh and retry".into());
-        }
+    let live = match p.op {
+        crate::xrpl::SmartAccountOp::Vault { .. } => None,
+        crate::xrpl::SmartAccountOp::Redeem { .. } => Some(info.redeem_fee_drops),
+        crate::xrpl::SmartAccountOp::Transfer { .. } => Some(info.transfer_fee_drops),
+    };
+    if live.is_some_and(|live| live != p.fee_drops) {
+        return Err("Smart Account instruction fee changed on Flare since the form was filled; refresh and retry".into());
     }
     Ok(())
 }
@@ -1639,11 +1639,11 @@ async fn fetch_mint_limits<P: Provider + Clone>(
         .ok_or_else(|| color_eyre::eyre::eyre!("no latest block"))?
         .header
         .timestamp;
-    let chk = |v: U256| -> color_eyre::Result<u128> {
+    let to_u128 = |v: U256| -> color_eyre::Result<u128> {
         u128::try_from(v)
             .map_err(|_| color_eyre::eyre::eyre!("Flare RPC returned out-of-range limit"))
     };
-    let granule = chk(granularity)?;
+    let granule = to_u128(granularity)?;
     if granule == 0 {
         color_eyre::eyre::bail!("Flare RPC returned zero asset minting granularity");
     }
@@ -1651,8 +1651,8 @@ async fn fetch_mint_limits<P: Provider + Clone>(
     let cap_uba = u128::from(cap_amg)
         .checked_mul(granule)
         .ok_or_else(|| color_eyre::eyre::eyre!("Flare RPC returned out-of-range minting cap"))?;
-    let supply_uba = chk(supply)?;
-    let (hourly, daily) = (chk(hourly)?, chk(daily)?);
+    let supply_uba = to_u128(supply)?;
+    let (hourly, daily) = (to_u128(hourly)?, to_u128(daily)?);
     // Window sizes: upstream `MintingRateLimiter.State.windowSizeSeconds` is governance-settable
     // (`setWindowSizeSeconds`) and has no getter, so 1 h / 1 d (the documented limiter windows)
     // is assumed; a governance change makes `Max now` wrong until updated here.
@@ -1685,14 +1685,14 @@ async fn fetch_mint_limits<P: Provider + Clone>(
                 .ok_or_else(|| color_eyre::eyre::eyre!("mint cap headroom overflows UBA"))?,
         )
     };
-    let large_delay_secs = u64::try_from(chk(large_delay)?)
+    let large_delay_secs = u64::try_from(to_u128(large_delay)?)
         .map_err(|_| color_eyre::eyre::eyre!("Flare RPC returned out-of-range large-mint delay"))?;
     Ok(MintLimits {
         cap_uba,
         supply_uba,
         cap_headroom_uba,
         window_max_now_uba: hourly_max.min(daily_max),
-        large_threshold_uba: chk(large_threshold)?,
+        large_threshold_uba: to_u128(large_threshold)?,
         large_delay_secs,
         granularity_uba: granule,
     })
@@ -1841,6 +1841,8 @@ mod tests {
     ///
     /// A fee bump / vault change / pause between compose and sign is refused (the composer's
     /// snapshot alone would have let the payment through and minted it all to the fee receiver).
+    ///
+    /// TC-363
     #[test]
     fn terms_drift_is_refused() {
         // direct mint terms drift is refused
@@ -1877,12 +1879,12 @@ mod tests {
             vaults: vec![],
         };
         let p = crate::xrpl::SmartAccountInstructionParams {
-            redeem: false,
-            value: 1,
-            recipient: String::new(),
+            op: crate::xrpl::SmartAccountOp::Transfer {
+                units: 1,
+                recipient: String::new(),
+            },
             operator_xrpl: "rOperator".into(),
             fee_drops: 200_000,
-            vault: None,
             skip_mainnet_prompt: false,
             network: crate::network::Network::Testnet,
         };

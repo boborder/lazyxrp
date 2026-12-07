@@ -87,18 +87,6 @@ pub fn truncate_end(s: &str, max_chars: usize) -> String {
     out
 }
 
-/// Middle-ellipsis for long hex strings (e.g. validator pubkeys).
-pub fn short_hex(hex: &str, head: usize, tail: usize) -> String {
-    // Char-based: remote strings (e.g. dUNL keys) may contain multibyte characters.
-    let n = hex.chars().count();
-    if n <= head + tail + 1 {
-        return hex.to_string();
-    }
-    let head_part: String = hex.chars().take(head).collect();
-    let tail_part: String = hex.chars().skip(n - tail).collect();
-    format!("{head_part}…{tail_part}")
-}
-
 #[cfg(unix)]
 pub fn local_tm_from_secs(secs: i64) -> Option<libc::tm> {
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
@@ -176,7 +164,6 @@ mod tests {
         assert_eq!(group_digits_u64(u64::MAX), "18,446,744,073,709,551,615");
 
         // fmt edge cases for remote and tiny values
-        assert_eq!(short_hex("ééééééééééééééééééé", 3, 3), "ééé…ééé");
         assert_eq!(group_digits(""), "");
         assert_eq!(fmt_xrp(-0.0000001), "0");
     }
@@ -184,11 +171,6 @@ mod tests {
     /// Long keys and domains are shortened in the middle.
     #[test]
     fn text_truncation() {
-        // short hex truncates long keys
-        let key = "ED13AAFCB6A87BCB5D093C2EF37F04431C291126D674293305152D9776C6ABA4D6";
-        assert_eq!(short_hex(key, 10, 8), "ED13AAFCB6…C6ABA4D6");
-        assert_eq!(short_hex("abc", 10, 8), "abc");
-
         // truncate middle shortens long domain
         let s = "validator.xrpl-labs.example.com";
         assert_eq!(truncate_middle(s, 20), "validator…ample.com");

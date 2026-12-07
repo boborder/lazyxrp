@@ -8,13 +8,15 @@ use crate::action::Action;
 use crate::network::Network;
 use crate::signing;
 
-use super::client::{RPC_TIMEOUT, RpcClient, xrp_to_drops};
+use super::client::{RPC_TIMEOUT, RpcClient};
+use super::format::xrp_to_drops;
 use super::types::{
     AccountDeleteSubmitParams, AccountSetSubmitParams, AmmDepositSubmitParams,
     AmmWithdrawSubmitParams, EscrowCloseSubmitParams, EscrowCreateSubmitParams,
     FxrpDirectMintPaymentParams, FxrpExecuteDirectMintParams, GenericTxSubmitParams,
     OfferCancelSubmitParams, OfferCreateSubmitParams, PaymentQuoteParams, PaymentSubmitParams,
-    SetRegularKeySubmitParams, SimulateResult, SmartAccountInstructionParams, TrustSetSubmitParams,
+    SetRegularKeySubmitParams, SimulateResult, SmartAccountInstructionParams, SmartAccountOp,
+    TrustSetSubmitParams,
 };
 use serde_json::Value;
 use tracing::warn;
@@ -75,13 +77,9 @@ where
     }
 }
 
-pub(super) fn send_action(action_tx: &UnboundedSender<Action>, action: Action) -> bool {
-    match action_tx.send(action) {
-        Ok(()) => true,
-        Err(e) => {
-            warn!(?e, "action channel closed");
-            false
-        }
+pub(super) fn send_action(action_tx: &UnboundedSender<Action>, action: Action) {
+    if let Err(e) = action_tx.send(action) {
+        warn!(?e, "action channel closed");
     }
 }
 
@@ -184,17 +182,20 @@ where
     }
 }
 
-/// Shared tail of every XRPL submit: build tx_json, simulate for tesSUCCESS,
-/// then sign + submit via [`finalize_simulate_sign_submit`].
-async fn simulate_then_finalize<E, FS, FO>(
+/// Shared tail of every XRPL submit: build tx_json, simulate for tesSUCCESS, run `check_funds`
+/// on the node-chosen fill (its `Err` text is sent as the failure), then sign + submit via
+/// [`finalize_simulate_sign_submit`].
+async fn simulate_then_finalize<E, FC, FS, FO>(
     rpc: &RpcClient,
     action_tx: &UnboundedSender<Action>,
     submit_err: E,
     tx_json: color_eyre::Result<serde_json::Value>,
+    check_funds: FC,
     sign_blob: FS,
     on_ok: FO,
 ) where
     E: Fn(String) -> Action + Copy,
+    FC: FnOnce(&signing::SimulatedFill) -> Result<(), String>,
     FS: FnOnce(signing::SimulatedFill) -> color_eyre::Result<String>,
     FO: FnOnce(String) -> Vec<Action>,
 {
@@ -219,6 +220,10 @@ async fn simulate_then_finalize<E, FS, FO>(
     ) else {
         return;
     };
+    if let Err(e) = check_funds(&fill) {
+        send_action(action_tx, submit_err(e));
+        return;
+    }
     finalize_simulate_sign_submit(rpc, action_tx, fill, sign_blob, submit_err, on_ok).await;
 }
 
@@ -269,6 +274,7 @@ async fn run_submit_with_wallet<E, B, S, O>(
         action_tx,
         submit_err,
         build(account, account_info.sequence),
+        |_| Ok(()),
         |fill| sign(wallet, account, fill),
         on_ok,
     )
@@ -843,6 +849,7 @@ pub(super) async fn submit_amm_withdraw_transaction(
             lp_in,
             account_info.sequence,
         ),
+        |_| Ok(()),
         |fill| signing::create_and_sign_amm_withdraw(&wallet, &account, asset, asset2, lp_in, fill),
         |hash| {
             vec![
@@ -1150,59 +1157,29 @@ pub(super) async fn submit_payment_transaction(
         destination_tag,
         memo_data: None,
     };
-    let tx_json = match signing::build_payment_tx_json_for_simulate(
-        &account,
-        &payment,
-        account_info.sequence,
-    ) {
-        Ok(j) => j,
-        Err(e) => {
-            send_action(action_tx, submit_err(format!("tx_json: {e}")));
-            return;
-        }
-    };
-
-    let sim = match simulate_tx_requiring_tes_success(rpc, tx_json).await {
-        Ok(s) => s,
-        Err(e) => {
-            send_action(action_tx, submit_err(e));
-            return;
-        }
-    };
-
-    let Some(fill) = unwrap_or_submit_err(
-        signing::sequence_fee_ledger_from_simulate(&sim.tx_json),
-        submit_err,
-        action_tx,
-    ) else {
-        return;
-    };
-    let fee_drops = fill.fee_drops;
-
-    let balance_drops = account_info.balance_drops;
-    let total_need = xrp_debit_drops.saturating_add(u64::from(fee_drops));
-    if balance_drops < total_need {
-        send_action(
-            action_tx,
-            submit_err(if xrp_debit_drops == 0 {
-                format!(
-                    "insufficient XRP for fee: have {balance_drops} drops, need {fee_drops} fee"
-                )
-            } else {
-                format!(
-                    "insufficient balance: have {balance_drops} drops, need {total_need} (amount {xrp_debit_drops} + fee {fee_drops})"
-                )
-            }),
-        );
-        return;
-    }
-
-    finalize_simulate_sign_submit(
+    simulate_then_finalize(
         rpc,
         action_tx,
-        fill,
-        |f| signing::create_and_sign_payment(&wallet, &account, &payment, f),
         submit_err,
+        signing::build_payment_tx_json_for_simulate(&account, &payment, account_info.sequence),
+        |fill| {
+            let fee_drops = fill.fee_drops;
+            let balance_drops = account_info.balance_drops;
+            let total_need = xrp_debit_drops.saturating_add(u64::from(fee_drops));
+            if balance_drops < total_need {
+                return Err(if xrp_debit_drops == 0 {
+                    format!(
+                        "insufficient XRP for fee: have {balance_drops} drops, need {fee_drops} fee"
+                    )
+                } else {
+                    format!(
+                        "insufficient balance: have {balance_drops} drops, need {total_need} (amount {xrp_debit_drops} + fee {fee_drops})"
+                    )
+                });
+            }
+            Ok(())
+        },
+        |f| signing::create_and_sign_payment(&wallet, &account, &payment, f),
         |hash| {
             vec![
                 Action::PaymentSubmitOk(hash),
@@ -1314,53 +1291,23 @@ pub(super) async fn submit_fxrp_direct_mint_payment(
         memo_data: Some(memo.as_str()),
         ..Default::default()
     };
-    let tx_json = match signing::build_payment_tx_json_for_simulate(
-        &account,
-        &payment,
-        account_info.sequence,
-    ) {
-        Ok(j) => j,
-        Err(e) => {
-            send_action(action_tx, submit_err(format!("tx_json: {e}")));
-            return;
-        }
-    };
-
-    let sim = match simulate_tx_requiring_tes_success(rpc, tx_json).await {
-        Ok(s) => s,
-        Err(e) => {
-            send_action(action_tx, submit_err(e));
-            return;
-        }
-    };
-
-    let Some(fill) = unwrap_or_submit_err(
-        signing::sequence_fee_ledger_from_simulate(&sim.tx_json),
-        submit_err,
-        action_tx,
-    ) else {
-        return;
-    };
-    let fee_drops = fill.fee_drops;
-
-    let balance_drops = account_info.balance_drops;
-    let total_need = amount_drops.saturating_add(u64::from(fee_drops));
-    if balance_drops < total_need {
-        send_action(
-            action_tx,
-            submit_err(format!(
-                "insufficient balance: have {balance_drops} drops, need {total_need} (amount {amount_drops} + fee {fee_drops})"
-            )),
-        );
-        return;
-    }
-
-    finalize_simulate_sign_submit(
+    simulate_then_finalize(
         rpc,
         action_tx,
-        fill,
-        |f| signing::create_and_sign_payment(&wallet, &account, &payment, f),
         submit_err,
+        signing::build_payment_tx_json_for_simulate(&account, &payment, account_info.sequence),
+        |fill| {
+            let fee_drops = fill.fee_drops;
+            let balance_drops = account_info.balance_drops;
+            let total_need = amount_drops.saturating_add(u64::from(fee_drops));
+            if balance_drops < total_need {
+                return Err(format!(
+                    "insufficient balance: have {balance_drops} drops, need {total_need} (amount {amount_drops} + fee {fee_drops})"
+                ));
+            }
+            Ok(())
+        },
+        |f| signing::create_and_sign_payment(&wallet, &account, &payment, f),
         |hash| {
             vec![
                 Action::FxrpDirectMintPaymentSubmitOk(hash),
@@ -1423,12 +1370,14 @@ pub(super) async fn submit_smart_account_instruction(
         return;
     }
     // Wallet id 0: "use 0 if unassigned" (Flare Smart Accounts docs).
-    let reference = if let Some(v) = params.vault {
-        signing::encode_vault_instruction(v.instruction_id, 0, params.value, v.vault_id)
-    } else if params.redeem {
-        signing::encode_fxrp_redeem_instruction(0, params.value)
-    } else {
-        signing::encode_fxrp_transfer_instruction(0, params.value, &params.recipient)
+    let reference = match &params.op {
+        SmartAccountOp::Vault { op, value } => {
+            signing::encode_vault_instruction(op.instruction_id, 0, *value, op.vault_id)
+        }
+        SmartAccountOp::Redeem { lots } => signing::encode_fxrp_redeem_instruction(0, *lots),
+        SmartAccountOp::Transfer { units, recipient } => {
+            signing::encode_fxrp_transfer_instruction(0, *units, recipient)
+        }
     };
     let Some(reference) = unwrap_or_submit_err(reference, submit_err, action_tx) else {
         return;
@@ -1494,56 +1443,24 @@ pub(super) async fn submit_smart_account_instruction(
         memo_data: Some(memo.as_str()),
         ..Default::default()
     };
-    let tx_json = match signing::build_payment_tx_json_for_simulate(
-        &account,
-        &payment,
-        account_info.sequence,
-    ) {
-        Ok(j) => j,
-        Err(e) => {
-            send_action(action_tx, submit_err(format!("tx_json: {e}")));
-            return;
-        }
-    };
-
-    let sim = match simulate_tx_requiring_tes_success(rpc, tx_json).await {
-        Ok(s) => s,
-        Err(e) => {
-            send_action(action_tx, submit_err(e));
-            return;
-        }
-    };
-
-    let Some(fill) = unwrap_or_submit_err(
-        signing::sequence_fee_ledger_from_simulate(&sim.tx_json),
-        submit_err,
-        action_tx,
-    ) else {
-        return;
-    };
-    let network_fee_drops = fill.fee_drops;
-
-    let balance_drops = account_info.balance_drops;
-    let total_need = params
-        .fee_drops
-        .saturating_add(u64::from(network_fee_drops));
-    if balance_drops < total_need {
-        send_action(
-            action_tx,
-            submit_err(format!(
-                "insufficient balance: have {balance_drops} drops, need {total_need} (instruction fee {} + network fee {network_fee_drops})",
-                params.fee_drops
-            )),
-        );
-        return;
-    }
-
-    finalize_simulate_sign_submit(
+    let instruction_fee_drops = params.fee_drops;
+    simulate_then_finalize(
         rpc,
         action_tx,
-        fill,
-        |f| signing::create_and_sign_payment(&wallet, &account, &payment, f),
         submit_err,
+        signing::build_payment_tx_json_for_simulate(&account, &payment, account_info.sequence),
+        |fill| {
+            let network_fee_drops = fill.fee_drops;
+            let balance_drops = account_info.balance_drops;
+            let total_need = instruction_fee_drops.saturating_add(u64::from(network_fee_drops));
+            if balance_drops < total_need {
+                return Err(format!(
+                    "insufficient balance: have {balance_drops} drops, need {total_need} (instruction fee {instruction_fee_drops} + network fee {network_fee_drops})"
+                ));
+            }
+            Ok(())
+        },
+        |f| signing::create_and_sign_payment(&wallet, &account, &payment, f),
         |hash| {
             vec![
                 Action::SmartAccountInstructionSubmitOk(hash),
@@ -1693,12 +1610,12 @@ mod tests {
 
     use super::*;
 
-    /// TC-107: closed action channel returns failure without panicking
+    /// TC-107: closed action channel does not panic
     #[test]
-    fn send_action_reports_closed_channel() {
+    fn send_action_survives_closed_channel() {
         let (tx, rx) = mpsc::unbounded_channel();
         drop(rx);
-        assert!(!send_action(&tx, Action::RefreshAccount));
+        send_action(&tx, Action::RefreshAccount);
     }
 
     /// TC-106: submit failure emits error and refreshes account sequence state
@@ -1719,7 +1636,6 @@ mod tests {
     #[tokio::test]
     async fn write_paths_and_quote_against_local_rpc() {
         use crate::test_support::rpc_mock;
-        use secrecy::SecretString;
         use serde_json::{Value, json};
         use tokio::net::TcpListener;
 
@@ -1754,12 +1670,7 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().expect("addr"));
         let server = tokio::spawn(rpc_mock::serve(listener, 10, result_for));
         let rpc = RpcClient::connect(&url).expect("rpc client");
-        let credential = crate::signing::credential_from_secrets(
-            Some(&SecretString::from(crate::test_support::TEST_SEED)),
-            None,
-        )
-        .expect("credential")
-        .expect("seed set");
+        let credential = crate::test_support::credential();
         let (tx, mut rx) = mpsc::unbounded_channel();
         let first = |rx: &mut mpsc::UnboundedReceiver<Action>| {
             let a = rx.try_recv().expect("action");
@@ -1876,7 +1787,6 @@ mod tests {
     #[tokio::test]
     async fn escrow_paths_against_local_rpc() {
         use crate::test_support::rpc_mock;
-        use secrecy::SecretString;
         use serde_json::{Value, json};
         use tokio::net::TcpListener;
 
@@ -1907,12 +1817,7 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().expect("addr"));
         let server = tokio::spawn(rpc_mock::serve(listener, 10, result_for));
         let rpc = RpcClient::connect(&url).expect("rpc client");
-        let credential = crate::signing::credential_from_secrets(
-            Some(&SecretString::from(crate::test_support::TEST_SEED)),
-            None,
-        )
-        .expect("credential")
-        .expect("seed set");
+        let credential = crate::test_support::credential();
         let (tx, mut rx) = mpsc::unbounded_channel();
 
         let before = ripple_now_secs();
@@ -1982,7 +1887,6 @@ mod tests {
     #[tokio::test]
     async fn amm_paths_against_local_rpc() {
         use crate::test_support::rpc_mock;
-        use secrecy::SecretString;
         use serde_json::{Value, json};
         use tokio::net::TcpListener;
 
@@ -2013,12 +1917,7 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().expect("addr"));
         let server = tokio::spawn(rpc_mock::serve(listener, 9, result_for));
         let rpc = RpcClient::connect(&url).expect("rpc client");
-        let credential = crate::signing::credential_from_secrets(
-            Some(&SecretString::from(crate::test_support::TEST_SEED)),
-            None,
-        )
-        .expect("credential")
-        .expect("seed set");
+        let credential = crate::test_support::credential();
         let (tx, mut rx) = mpsc::unbounded_channel();
 
         submit_amm_deposit_transaction(
@@ -2095,7 +1994,6 @@ mod tests {
     #[tokio::test]
     async fn account_delete_against_local_rpc_keeps_xaddress_tag_and_node_fee() {
         use crate::test_support::rpc_mock;
-        use secrecy::SecretString;
         use serde_json::{Value, json};
         use tokio::net::TcpListener;
         use xrpl::core::addresscodec::classic_address_to_xaddress;
@@ -2123,12 +2021,7 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().expect("addr"));
         let server = tokio::spawn(rpc_mock::serve(listener, 4, result_for));
         let rpc = RpcClient::connect(&url).expect("rpc client");
-        let credential = crate::signing::credential_from_secrets(
-            Some(&SecretString::from(crate::test_support::TEST_SEED)),
-            None,
-        )
-        .expect("credential")
-        .expect("seed set");
+        let credential = crate::test_support::credential();
         let (tx, mut rx) = mpsc::unbounded_channel();
         let xaddr = classic_address_to_xaddress(GENESIS, Some(12345), true).expect("xaddr");
 
@@ -2180,7 +2073,6 @@ mod tests {
     #[tokio::test]
     async fn tec_simulate_stops_before_submit() {
         use crate::test_support::rpc_mock;
-        use secrecy::SecretString;
         use serde_json::{Value, json};
         use tokio::net::TcpListener;
 
@@ -2205,12 +2097,7 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().expect("addr"));
         let server = tokio::spawn(rpc_mock::serve(listener, 3, result_for));
         let rpc = RpcClient::connect(&url).expect("rpc client");
-        let credential = crate::signing::credential_from_secrets(
-            Some(&SecretString::from(crate::test_support::TEST_SEED)),
-            None,
-        )
-        .expect("credential")
-        .expect("seed set");
+        let credential = crate::test_support::credential();
         let (tx, mut rx) = mpsc::unbounded_channel();
         submit_payment_transaction(
             &rpc,
@@ -2246,18 +2133,25 @@ mod tests {
 
     fn sa_params(redeem: bool, value: u128, fee_drops: u64) -> SmartAccountInstructionParams {
         SmartAccountInstructionParams {
-            redeem,
-            value,
-            recipient: if redeem {
-                String::new()
+            op: if redeem {
+                SmartAccountOp::Redeem { lots: value }
             } else {
-                SA_RECIPIENT.into()
+                SmartAccountOp::Transfer {
+                    units: value,
+                    recipient: SA_RECIPIENT.into(),
+                }
             },
             operator_xrpl: SA_GENESIS.into(),
             fee_drops,
-            vault: None,
             skip_mainnet_prompt: false,
             network: Network::Testnet,
+        }
+    }
+
+    fn sa_transfer(units: u128, recipient: &str) -> SmartAccountOp {
+        SmartAccountOp::Transfer {
+            units,
+            recipient: recipient.into(),
         }
     }
 
@@ -2415,25 +2309,25 @@ mod tests {
             (
                 "zero recipient",
                 Some(SA_GENESIS),
-                |p| p.recipient = "0x0000000000000000000000000000000000000000".into(),
+                |p| p.op = sa_transfer(1_000_000, "0x0000000000000000000000000000000000000000"),
                 "zero address",
             ),
             (
                 "bad recipient",
                 Some(SA_GENESIS),
-                |p| p.recipient = "0xnope".into(),
+                |p| p.op = sa_transfer(1_000_000, "0xnope"),
                 "Flare recipient",
             ),
             (
                 "zero value",
                 Some(SA_GENESIS),
-                |p| p.value = 0,
+                |p| p.op = sa_transfer(0, SA_RECIPIENT),
                 "greater than zero",
             ),
             (
                 "value over 10 bytes",
                 Some(SA_GENESIS),
-                |p| p.value = crate::signing::SMART_ACCOUNT_VALUE_MAX + 1,
+                |p| p.op = sa_transfer(crate::signing::SMART_ACCOUNT_VALUE_MAX + 1, SA_RECIPIENT),
                 "10-byte",
             ),
             (
@@ -3086,13 +2980,7 @@ mod tests {
     }
 
     fn test_credential() -> crate::signing::SigningCredential {
-        use secrecy::SecretString;
-        crate::signing::credential_from_secrets(
-            Some(&SecretString::from(crate::test_support::TEST_SEED)),
-            None,
-        )
-        .expect("credential")
-        .expect("seed set")
+        crate::test_support::credential()
     }
 
     const NFT_ID: &str = "000B013A95F14B0044F78A264E41713C64B5F89242540EE208C3098E00000D65";

@@ -488,6 +488,35 @@ impl Cmd {
                 | Cmd::SaCall { .. }
         )
     }
+
+    /// Flare subcommands (`fxrp*`, `sa-*`): run before the XRPL client is built.
+    pub fn is_flare(&self) -> bool {
+        matches!(
+            self,
+            Cmd::Fxrp { .. }
+                | Cmd::FxrpExecute { .. }
+                | Cmd::FxrpRedeem { .. }
+                | Cmd::FxrpTagReserve
+                | Cmd::FxrpTagSet { .. }
+                | Cmd::FxrpTagTransfer { .. }
+                | Cmd::SaVault { .. }
+                | Cmd::SaMemo { .. }
+                | Cmd::SaCall { .. }
+                | Cmd::SaStatus { .. }
+        )
+    }
+
+    /// Flare subcommands that send an EVM transaction with the Flare EVM key.
+    pub fn needs_evm_key(&self) -> bool {
+        matches!(
+            self,
+            Cmd::FxrpExecute { .. }
+                | Cmd::FxrpRedeem { .. }
+                | Cmd::FxrpTagReserve
+                | Cmd::FxrpTagSet { .. }
+                | Cmd::FxrpTagTransfer { .. }
+        )
+    }
 }
 
 const VERSION_MESSAGE: &str = concat!(

@@ -7,7 +7,6 @@ use super::dunl::{
     parse_xrplf_dunl_json,
 };
 use super::format::drops_to_xrp;
-pub(super) use super::format::xrp_to_drops;
 use super::parse::{
     NodeError, SubmitOutcome, book_currency, book_offer_best_price, escrow_offer_sequence_from_tx,
     is_not_found, is_rate_limited_error, node_error, parse_account_escrows_value,
@@ -509,6 +508,7 @@ impl RpcClient {
         };
 
         Ok(BookMidPrice {
+            pair: format!("XRP/{quote_currency}"),
             bid: bid_str,
             ask: ask_str,
             mid: mid_str,

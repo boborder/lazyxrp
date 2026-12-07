@@ -95,7 +95,6 @@ pub struct DunlStats {
 /// XRPL Foundation decentralized UNL (`https://unl.xrplf.org`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DunlSummary {
-    pub validator_count: u32,
     pub sequence: u64,
     /// Ripple-epoch seconds from the blob (`expiration` field).
     pub expiration_ripple: u64,
@@ -325,6 +324,8 @@ pub struct AmmSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BookMidPrice {
+    /// Display label of the book pair, e.g. `XRP/RLUSD`.
+    pub pair: String,
     pub bid: String,
     pub ask: String,
     pub mid: String,
@@ -527,21 +528,6 @@ pub struct LedgerObjectRow {
     pub raw_json: ArcValue,
 }
 
-/// True for ledger types shown in the upper «misc objects» panel (excludes PayChannel / Escrow).
-#[must_use]
-pub fn is_misc_ledger_type(t: &str) -> bool {
-    matches!(
-        t,
-        "Check"
-            | "Ticket"
-            | "MPToken"
-            | "MPTokenIssuance"
-            | "DepositPreauth"
-            | "SignerList"
-            | "DID"
-    )
-}
-
 #[derive(Debug, Clone)]
 pub struct BookPair {
     pub base: String,
@@ -688,22 +674,29 @@ pub struct FxrpExecuteDirectMintParams {
     pub network: Network,
 }
 
+/// What a Smart Account instruction does; each variant carries only the fields it uses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SmartAccountOp {
+    /// `0x01` FXRP transfer: `units` are FXRP base units (the raw on-chain `transfer` amount).
+    Transfer { units: u128, recipient: String },
+    /// `0x02` FXRP redeem of `lots` lots.
+    Redeem { lots: u128 },
+    /// Firelight / Upshift vault instruction; `value` is the instruction's value field verbatim.
+    Vault {
+        op: SmartAccountVaultOp,
+        value: u128,
+    },
+}
+
 /// Smart Account proof-based FXRP instruction: Payment to the operator with a 32-byte memo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SmartAccountInstructionParams {
-    /// `false` = `0x01` FXRP transfer, `true` = `0x02` FXRP redeem.
-    pub redeem: bool,
-    /// FXRP base units (transfer; raw on-chain `transfer` amount) or lots (redeem); at most 80 bits.
-    pub value: u128,
-    /// Flare recipient `0x…` (transfer only; ignored for redeem).
-    pub recipient: String,
+    /// The value is at most 80 bits.
+    pub op: SmartAccountOp,
     /// Operator XRPL address from `getXrplProviderWallets()[0]` (pinned before signing).
     pub operator_xrpl: String,
     /// `getInstructionFee(id)` in XRP drops: the exact Payment `Amount`.
     pub fee_drops: u64,
-    /// `Some` → a Firelight / Upshift vault instruction (`redeem` / `recipient` are ignored and
-    /// `value` is the instruction's value field verbatim).
-    pub vault: Option<SmartAccountVaultOp>,
     pub skip_mainnet_prompt: bool,
     pub network: Network,
 }
@@ -881,7 +874,7 @@ pub enum PollCommand {
     /// Sign and submit TrustSet (wallet form).
     TrustSetSubmit(TrustSetSubmitParams),
     /// Generate a new key pair locally ("ed25519" or "secp256k1").
-    GenerateWalletKeys(String),
+    GenerateWalletKeys,
 }
 
 #[derive(Debug)]
@@ -949,7 +942,6 @@ mod tests {
             .expect("clock after 1970")
             .as_secs() as i64;
         let dunl = DunlSummary {
-            validator_count: 0,
             sequence: 0,
             expiration_ripple: (now - 3_600 - RIPPLE_EPOCH_UNIX) as u64,
             expiration_utc: String::new(),

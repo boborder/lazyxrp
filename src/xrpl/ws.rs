@@ -73,7 +73,7 @@ async fn drive_ws_reconnect_loop(
 ) {
     let mut backoff_secs: u64 = 0;
     let mut watching = true;
-    let mut connected = *network_watch.borrow_and_update();
+    let mut connected_network = *network_watch.borrow_and_update();
     loop {
         tokio::select! {
             _ = cancel.cancelled() => return,
@@ -82,7 +82,7 @@ async fn drive_ws_reconnect_loop(
                     // Sender gone: nobody can switch networks any more (and `changed` would
                     // return immediately forever).
                     Err(_) => watching = false,
-                    Ok(()) if !custom_ws && *network_watch.borrow_and_update() != connected => {
+                    Ok(()) if !custom_ws && *network_watch.borrow_and_update() != connected_network => {
                         backoff_secs = 0; // reconnect to the new network at once
                     }
                     Ok(()) => {}
@@ -92,11 +92,11 @@ async fn drive_ws_reconnect_loop(
             _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {}
         }
 
-        connected = *network_watch.borrow_and_update();
+        connected_network = *network_watch.borrow_and_update();
         let url = if custom_ws {
             ws_url.as_str()
         } else {
-            connected.ws_url()
+            connected_network.ws_url()
         };
         let started = Instant::now();
         let mut subscribed = false;
@@ -107,13 +107,13 @@ async fn drive_ws_reconnect_loop(
             &poll_trigger_tx,
             &cancel,
             &mut subscribed,
-            (!custom_ws && watching).then_some((&mut network_watch, connected)),
+            (!custom_ws && watching).then_some((&mut network_watch, connected_network)),
         )
         .await
         {
             Ok(()) => return,
             Err(e) => {
-                if !custom_ws && *network_watch.borrow() != connected {
+                if !custom_ws && *network_watch.borrow() != connected_network {
                     backoff_secs = 0; // the session ended because the network switched
                 } else {
                     backoff_secs =
@@ -138,7 +138,7 @@ async fn wait_network_change(
     )>,
 ) {
     loop {
-        let Some((watch, connected)) = follow.as_mut() else {
+        let Some((watch, connected_network)) = follow.as_mut() else {
             return std::future::pending().await;
         };
         if watch.changed().await.is_err() {
@@ -146,10 +146,49 @@ async fn wait_network_change(
             *follow = None;
             return std::future::pending().await;
         }
-        if *watch.borrow_and_update() != *connected {
+        if *watch.borrow_and_update() != *connected_network {
             return;
         }
     }
+}
+
+/// One raw stream frame: a new `ledgerClosed` emits `XrplLedgerClose` + a poll trigger, a
+/// watched-account `transaction` emits `XrplAccountTx`; anything else is ignored.
+fn handle_frame(
+    text: &str,
+    last_ledger_index: &mut Option<u32>,
+    action_tx: &UnboundedSender<Action>,
+    poll_trigger_tx: &UnboundedSender<()>,
+) -> color_eyre::Result<()> {
+    let value: Value = serde_json::from_str(text)?;
+    let event_type = value
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if event_type == "ledgerClosed" {
+        let ledger_index = json_u32(&value, &["ledger_index"]);
+        if !should_emit_ledger_trigger(*last_ledger_index, ledger_index) {
+            return Ok(());
+        }
+        *last_ledger_index = Some(ledger_index);
+        let _ = action_tx.send(Action::XrplLedgerClose {
+            ledger_index,
+            base_fee_drops: json_u32(&value, &["fee_base"]),
+            reserve_base_drops: json_u32(&value, &["reserve_base"]),
+            reserve_inc_drops: json_u32(&value, &["reserve_inc"]),
+        });
+        let _ = poll_trigger_tx.send(());
+    } else if value.get("transaction").is_some() {
+        let hash = value
+            .get("transaction")
+            .and_then(|v| v.get("hash"))
+            .and_then(Value::as_str)
+            .map(|s| sanitize_text(s, 128))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "-".into());
+        let _ = action_tx.send(Action::XrplAccountTx(Box::new(TxSummary { hash })));
+    }
+    Ok(())
 }
 
 /// `follow`: the network watch + the network this session connected for (`None` for a custom WS
@@ -228,31 +267,7 @@ async fn connect_and_subscribe(
                 };
                 match msg {
                     Some(Ok(text)) => {
-                        let value: Value = serde_json::from_str(&text)?;
-                        let event_type = value.get("type").and_then(Value::as_str).unwrap_or_default();
-                        if event_type == "ledgerClosed" {
-                            let ledger_index = json_u32(&value, &["ledger_index"]);
-                            if !should_emit_ledger_trigger(last_ledger_index, ledger_index) {
-                                continue;
-                            }
-                            last_ledger_index = Some(ledger_index);
-                            let _ = action_tx.send(Action::XrplLedgerClose {
-                                ledger_index,
-                                base_fee: json_u32(&value, &["fee_base"]),
-                                reserve_base: json_u32(&value, &["reserve_base"]),
-                                reserve_inc: json_u32(&value, &["reserve_inc"]),
-                            });
-                            let _ = poll_trigger_tx.send(());
-                        } else if value.get("transaction").is_some() {
-                            let hash = value
-                                .get("transaction")
-                                .and_then(|v| v.get("hash"))
-                                .and_then(Value::as_str)
-                                .map(|s| sanitize_text(s, 128))
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or_else(|| "-".into());
-                            let _ = action_tx.send(Action::XrplAccountTx(Box::new(TxSummary { hash })));
-                        }
+                        handle_frame(&text, &mut last_ledger_index, action_tx, poll_trigger_tx)?;
                     }
                     None => {
                         return Err(color_eyre::eyre::eyre!("websocket closed"));
@@ -385,10 +400,10 @@ mod tests {
             match timeout(Duration::from_secs(10), actions.recv()).await {
                 Ok(Some(Action::XrplLedgerClose {
                     ledger_index,
-                    base_fee,
+                    base_fee_drops,
                     ..
                 })) => {
-                    assert_eq!(base_fee, 10);
+                    assert_eq!(base_fee_drops, 10);
                     ledgers.push(ledger_index);
                 }
                 Ok(Some(Action::XrplAccountTx(tx))) => tx_hashes.push(tx.hash.clone()),

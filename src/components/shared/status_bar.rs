@@ -15,7 +15,7 @@ use crate::{
         shared::{fmt, theme},
     },
     network::Network,
-    xrpl::DUNL_CACHE_TTL,
+    xrpl::{DUNL_CACHE_TTL, short_hex},
 };
 
 /// XRPL dot degrades to STALE after this long without a server_info update —
@@ -92,7 +92,7 @@ pub struct StatusBar {
 
 impl StatusBar {
     pub fn new(account: String, network: Network, flare_enabled: bool) -> Self {
-        let account_short = fmt::short_hex(&account, 6, 4);
+        let account_short = short_hex(&account, 6, 4);
         let network_badge = format!(" {} ", network.display_name());
         Self {
             account_short,
@@ -212,7 +212,7 @@ impl Component for StatusBar {
                 self.cached_error_display = None;
                 self.cached_price_spans = vec![
                     Span::raw("  "),
-                    Span::styled("XRP/RLUSD", theme::dim_style()),
+                    Span::styled(p.pair.clone(), theme::dim_style()),
                     Span::raw(" "),
                     Span::styled(format!("M:{}", p.mid), theme::accent_style()),
                     Span::raw(" "),
@@ -525,7 +525,6 @@ mod tests {
             .expect("update");
         let dunl = crate::xrpl::DunlSummary {
             fetched_at: SystemTime::now(),
-            validator_count: 2,
             sequence: 1,
             expiration_ripple: 0,
             expiration_utc: String::new(),
@@ -560,5 +559,22 @@ mod tests {
             muted.draw(frame, frame.area()).expect("draw");
         });
         assert!(!rendered.contains("flr:"), "no flare track when disabled");
+    }
+
+    #[test]
+    fn price_label_follows_book_pair() {
+        let mut bar = StatusBar::new("acct".into(), Network::Testnet, false);
+        bar.update(&Action::BookMidPrice(crate::xrpl::BookMidPrice {
+            pair: "XRP/USD".into(),
+            bid: "1".into(),
+            ask: "2".into(),
+            mid: "1.5".into(),
+        }))
+        .expect("update");
+        let rendered = crate::test_support::render_to_string(120, 1, |frame| {
+            bar.draw(frame, frame.area()).expect("draw");
+        });
+        assert!(rendered.contains("XRP/USD"), "pair label: {rendered}");
+        assert!(!rendered.contains("RLUSD"), "no fixed label: {rendered}");
     }
 }

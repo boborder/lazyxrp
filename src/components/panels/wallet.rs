@@ -270,6 +270,31 @@ impl ComposerKind {
 }
 
 impl ComposerPhase {
+    /// Number of editable rows in a row-navigated form; 0 for phases without row navigation.
+    fn row_count(&self) -> usize {
+        match self {
+            Self::Payment { is_iou, .. } => {
+                if *is_iou {
+                    5
+                } else {
+                    3
+                }
+            }
+            Self::OfferCreate { .. } | Self::FxrpDirectMint { .. } | Self::AmmDeposit { .. } => 2,
+            Self::TrustSet { .. } | Self::AmmWithdraw { .. } => 3,
+            Self::EscrowCreate { .. } => 4,
+            Self::SmartAccount { redeem, .. } => {
+                if *redeem {
+                    1
+                } else {
+                    2
+                }
+            }
+            Self::Tx { values, .. } => values.len(),
+            _ => 0,
+        }
+    }
+
     /// The picker row a form opened from, for Esc to return to. `None` for the picker itself and
     /// for the phases whose Esc goes elsewhere (`DangerConfirm` resumes its form, `Tx` returns to
     /// the type list).
@@ -618,7 +643,7 @@ impl Component for WalletPanel {
                 Span::styled(
                     format!(
                         "{} XRP",
-                        fmt::fmt_xrp(account.balance_xrp.parse().unwrap_or(0.0))
+                        fmt::fmt_xrp(account.balance_drops as f64 / 1_000_000.0)
                     ),
                     value_style,
                 ),
@@ -936,62 +961,66 @@ impl WalletPanel {
 
     /// Type-to-confirm phase: it consumes every key.
     fn danger_confirm_key(&mut self, key: &KeyEvent) -> KeyFlow {
-        if let Some(ComposerPhase::DangerConfirm {
+        let Some(ComposerPhase::DangerConfirm {
             expected,
             typed,
             resume,
             ..
         }) = &mut self.composer
-        {
-            match key.code {
-                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    typed.push(c);
-                }
-                KeyCode::Backspace => {
-                    typed.pop();
-                }
-                KeyCode::Enter => {
-                    if typed.as_str() == expected {
-                        let resume = resume.clone();
-                        self.is_form_editing = false;
-                        let action = match resume {
-                            DangerResume::AccountSet => {
-                                self.composer = Some(ComposerPhase::AccountSet);
-                                Some(self.queue_submit_account_set_confirmed())
-                            }
-                            DangerResume::SetRegularKey => {
-                                self.composer = Some(ComposerPhase::SetRegularKey {
-                                    regular_key: String::new(),
-                                });
-                                Some(self.queue_submit_set_regular_key_confirmed())
-                            }
-                            DangerResume::AccountDelete { destination } => {
-                                let action = self.account_delete_action(destination.clone());
-                                self.composer = Some(ComposerPhase::AccountDelete { destination });
-                                Some(action)
-                            }
-                            DangerResume::Tx { spec, values } => {
-                                let action = self.tx_action(spec, &values);
-                                self.composer = Some(ComposerPhase::Tx {
-                                    spec,
-                                    row: 0,
-                                    values,
-                                });
-                                Some(action)
-                            }
-                        };
-                        return KeyFlow::Break(action);
-                    }
-                    let expected = expected.clone();
-                    self.set_submit_flash(SubmitFlash::Error(format!(
-                        "confirmation mismatch — type {expected} exactly"
-                    )));
-                }
-                _ => {}
+        else {
+            return KeyFlow::Continue(());
+        };
+        match key.code {
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                typed.push(c);
             }
-            return KeyFlow::Break(None);
+            KeyCode::Backspace => {
+                typed.pop();
+            }
+            KeyCode::Enter if typed.as_str() == expected => {
+                let resume = resume.clone();
+                return KeyFlow::Break(Some(self.confirm_danger(resume)));
+            }
+            KeyCode::Enter => {
+                let expected = expected.clone();
+                self.set_submit_flash(SubmitFlash::Error(format!(
+                    "confirmation mismatch — type {expected} exactly"
+                )));
+            }
+            _ => {}
         }
-        KeyFlow::Continue(())
+        KeyFlow::Break(None)
+    }
+
+    /// Leaves the confirm phase and queues the write that was waiting on it.
+    fn confirm_danger(&mut self, resume: DangerResume) -> Action {
+        self.is_form_editing = false;
+        match resume {
+            DangerResume::AccountSet => {
+                self.composer = Some(ComposerPhase::AccountSet);
+                self.queue_submit_account_set_confirmed()
+            }
+            DangerResume::SetRegularKey => {
+                self.composer = Some(ComposerPhase::SetRegularKey {
+                    regular_key: String::new(),
+                });
+                self.queue_submit_set_regular_key_confirmed()
+            }
+            DangerResume::AccountDelete { destination } => {
+                let action = self.account_delete_action(destination.clone());
+                self.composer = Some(ComposerPhase::AccountDelete { destination });
+                action
+            }
+            DangerResume::Tx { spec, values } => {
+                let action = self.tx_action(spec, &values);
+                self.composer = Some(ComposerPhase::Tx {
+                    spec,
+                    row: 0,
+                    values,
+                });
+                action
+            }
+        }
     }
 
     /// The submit shortcut of whichever form is open (Escrows: `s` finish / `c` cancel).
@@ -1063,7 +1092,7 @@ impl WalletPanel {
 
     /// Validate and queue the Payment form (XRP mode never carries leftover IOU fields).
     fn payment_submit_key(&mut self, key: &KeyEvent) -> KeyFlow {
-        let payment_submit_pairs = match &self.composer {
+        let payment_fields = match &self.composer {
             Some(ComposerPhase::Payment {
                 destination,
                 amount,
@@ -1083,7 +1112,7 @@ impl WalletPanel {
             _ => None,
         };
 
-        if let Some((d, a, cur, iss, smax, iou)) = payment_submit_pairs {
+        if let Some((d, a, cur, iss, smax, iou)) = payment_fields {
             if let Err(m) = Self::payment_validate(&d, &a, iou, &cur, &iss, Some(&smax)) {
                 self.set_submit_flash(SubmitFlash::Error(m));
                 return KeyFlow::Break(None);
@@ -1101,6 +1130,7 @@ impl WalletPanel {
 
     /// The key for whichever form or picker is open: row navigation, edit toggles, list moves.
     fn phase_nav_key(&mut self, key: &KeyEvent) -> KeyFlow {
+        let row_count = self.composer.as_ref().map_or(0, ComposerPhase::row_count);
         match &mut self.composer {
             Some(ComposerPhase::PickKind { selected }) => {
                 let picked = match key.code {
@@ -1122,15 +1152,9 @@ impl WalletPanel {
             Some(ComposerPhase::AccountSet) => {
                 KeyFlow::Break(self.account_set_modal_key_to_action(*key))
             }
-            Some(ComposerPhase::Payment { row, is_iou, .. }) => {
-                let row_count: usize = if *is_iou { 5 } else { 3 };
-                KeyFlow::Break(keymap_suppression(Self::composer_row_nav(
-                    &mut self.is_form_editing,
-                    key,
-                    row,
-                    row_count,
-                )))
-            }
+            Some(ComposerPhase::Payment { row, .. }) => KeyFlow::Break(keymap_suppression(
+                Self::composer_row_nav(&mut self.is_form_editing, key, row, row_count),
+            )),
             Some(ComposerPhase::SetRegularKey { .. } | ComposerPhase::AccountDelete { .. }) => {
                 KeyFlow::Break(keymap_suppression(Self::composer_edit_toggle_nav(
                     &mut self.is_form_editing,
@@ -1138,13 +1162,13 @@ impl WalletPanel {
                 )))
             }
             Some(ComposerPhase::OfferCreate { row, .. }) => KeyFlow::Break(keymap_suppression(
-                Self::composer_row_nav(&mut self.is_form_editing, key, row, 2),
+                Self::composer_row_nav(&mut self.is_form_editing, key, row, row_count),
             )),
             Some(ComposerPhase::TrustSet { row, .. }) => KeyFlow::Break(keymap_suppression(
-                Self::composer_row_nav(&mut self.is_form_editing, key, row, 3),
+                Self::composer_row_nav(&mut self.is_form_editing, key, row, row_count),
             )),
             Some(ComposerPhase::FxrpDirectMint { row, .. }) => KeyFlow::Break(keymap_suppression(
-                Self::composer_row_nav(&mut self.is_form_editing, key, row, 2),
+                Self::composer_row_nav(&mut self.is_form_editing, key, row, row_count),
             )),
             Some(ComposerPhase::FxrpExecuteDirectMint { .. }) => {
                 KeyFlow::Break(keymap_suppression(Self::composer_edit_toggle_nav(
@@ -1162,46 +1186,27 @@ impl WalletPanel {
                     *row = 0;
                     return KeyFlow::Break(None);
                 }
-                let rows = if *redeem { 1 } else { 2 };
                 KeyFlow::Break(keymap_suppression(Self::composer_row_nav(
                     &mut self.is_form_editing,
                     key,
                     row,
-                    rows,
+                    row_count,
                 )))
             }
             Some(ComposerPhase::OfferCancel { offers, selected }) => {
-                let last = match offers {
-                    Some(Ok(rows)) => rows.len().saturating_sub(1),
-                    _ => 0,
-                };
-                match key.code {
-                    KeyCode::Char('j') | KeyCode::Down => *selected = (*selected + 1).min(last),
-                    KeyCode::Char('k') | KeyCode::Up => *selected = selected.saturating_sub(1),
-                    _ => {}
-                }
-                KeyFlow::Break(None)
+                KeyFlow::Break(move_selection(key, selected, offers))
             }
             Some(ComposerPhase::AmmDeposit { row, .. }) => KeyFlow::Break(keymap_suppression(
-                Self::composer_row_nav(&mut self.is_form_editing, key, row, 2),
+                Self::composer_row_nav(&mut self.is_form_editing, key, row, row_count),
             )),
             Some(ComposerPhase::AmmWithdraw { row, .. }) => KeyFlow::Break(keymap_suppression(
-                Self::composer_row_nav(&mut self.is_form_editing, key, row, 3),
+                Self::composer_row_nav(&mut self.is_form_editing, key, row, row_count),
             )),
             Some(ComposerPhase::EscrowCreate { row, .. }) => KeyFlow::Break(keymap_suppression(
-                Self::composer_row_nav(&mut self.is_form_editing, key, row, 4),
+                Self::composer_row_nav(&mut self.is_form_editing, key, row, row_count),
             )),
             Some(ComposerPhase::Escrows { escrows, selected }) => {
-                let last = match escrows {
-                    Some(Ok(rows)) => rows.len().saturating_sub(1),
-                    _ => 0,
-                };
-                match key.code {
-                    KeyCode::Char('j') | KeyCode::Down => *selected = (*selected + 1).min(last),
-                    KeyCode::Char('k') | KeyCode::Up => *selected = selected.saturating_sub(1),
-                    _ => {}
-                }
-                KeyFlow::Break(None)
+                KeyFlow::Break(move_selection(key, selected, escrows))
             }
             Some(ComposerPhase::TxPick { selected }) => {
                 let n = crate::xrpl::txspec::registry().count();
@@ -1221,15 +1226,9 @@ impl WalletPanel {
                 }
                 KeyFlow::Break(None)
             }
-            Some(ComposerPhase::Tx { row, values, .. }) => {
-                let rows = values.len();
-                KeyFlow::Break(keymap_suppression(Self::composer_row_nav(
-                    &mut self.is_form_editing,
-                    key,
-                    row,
-                    rows,
-                )))
-            }
+            Some(ComposerPhase::Tx { row, .. }) => KeyFlow::Break(keymap_suppression(
+                Self::composer_row_nav(&mut self.is_form_editing, key, row, row_count),
+            )),
             // DangerConfirm has its own key handler; nothing is open on the idle panel.
             Some(ComposerPhase::DangerConfirm { .. }) | None => KeyFlow::Continue(()),
         }
@@ -1285,6 +1284,24 @@ impl WalletPanel {
         self.submit_in_composer = true;
         Some(action)
     }
+}
+
+/// j/k over a fetched list that may still be loading or failed (then only row 0 exists).
+fn move_selection<T, E>(
+    key: &KeyEvent,
+    selected: &mut usize,
+    rows: &Option<Result<Vec<T>, E>>,
+) -> Option<Action> {
+    let last = match rows {
+        Some(Ok(rows)) => rows.len().saturating_sub(1),
+        _ => 0,
+    };
+    match key.code {
+        KeyCode::Char('j') | KeyCode::Down => *selected = (*selected + 1).min(last),
+        KeyCode::Char('k') | KeyCode::Up => *selected = selected.saturating_sub(1),
+        _ => {}
+    }
+    None
 }
 
 fn is_write_submit(action: &Action) -> bool {
@@ -1379,37 +1396,8 @@ fn submit_success(action: &Action) -> Option<(String, QueuedBy)> {
 }
 
 fn is_write_result(action: &Action) -> bool {
-    matches!(
-        action,
-        Action::AccountSetSubmitOk(_)
-            | Action::AccountSetSubmitErr(_)
-            | Action::PaymentSubmitOk(_)
-            | Action::PaymentSubmitErr(_)
-            | Action::FxrpDirectMintPaymentSubmitOk(_)
-            | Action::FxrpDirectMintPaymentSubmitErr(_)
-            | Action::SmartAccountInstructionSubmitOk(_)
-            | Action::SmartAccountInstructionSubmitErr(_)
-            | Action::FxrpExecuteDirectMintSubmitOk(_)
-            | Action::FxrpExecuteDirectMintSubmitErr(_)
-            | Action::SetRegularKeySubmitOk(_)
-            | Action::SetRegularKeySubmitErr(_)
-            | Action::EscrowCreateSubmitOk(_)
-            | Action::EscrowCreateSubmitErr(_)
-            | Action::EscrowCloseSubmitOk(_)
-            | Action::EscrowCloseSubmitErr(_)
-            | Action::AmmSubmitOk(_)
-            | Action::AmmSubmitErr(_)
-            | Action::OfferCreateSubmitOk(_)
-            | Action::OfferCreateSubmitErr(_)
-            | Action::OfferCancelSubmitOk(_)
-            | Action::OfferCancelSubmitErr(_)
-            | Action::TrustSetSubmitOk(_)
-            | Action::TrustSetSubmitErr(_)
-            | Action::AccountDeleteSubmitOk(_)
-            | Action::AccountDeleteSubmitErr(_)
-            | Action::GenericTxSubmitOk(_)
-            | Action::GenericTxSubmitErr(_)
-    )
+    submit_success(action).is_some()
+        || (submit_err(action).is_some() && !matches!(action, Action::GenerateWalletKeysErr(_)))
 }
 
 #[cfg(test)]
@@ -1539,6 +1527,8 @@ mod tests {
     /// Dismissing the keygen popup (Esc) and regenerating (`g`) both drop the shown seed.
     ///
     /// `g` works for an unfunded seed and its popup draws; `t` (composer) needs an account.
+    ///
+    /// TC-362
     #[test]
     fn keygen_flow() {
         // result cleared on esc and on regenerate
@@ -1933,6 +1923,8 @@ mod tests {
     /// result only closes the composer that queued the write.
     ///
     /// Flare snapshots older than the limit, or from another network, never submit.
+    ///
+    /// TC-361
     #[test]
     fn submit_guards() {
         // identical submit refused until result
@@ -2431,6 +2423,8 @@ mod tests {
     ///
     /// The TrustSet form starts empty: pressing `s` straight away must not queue a trust
     /// line to a pre-filled issuer, and a malformed form flashes instead of queueing.
+    ///
+    /// TC-361
     #[test]
     fn trust_set_composer_queue_and_validation() {
         // queue uppercases currency
@@ -2481,6 +2475,8 @@ mod tests {
     /// matching typed confirmation; a plain set-key needs none.
     ///
     /// NoFreeze can never be cleared: it needs type-to-confirm; reversible flags do not.
+    ///
+    /// TC-361
     #[test]
     fn dangerous_account_changes_need_typed_confirmation() {
         // nonempty set regular key queues without clear confirm
@@ -2681,12 +2677,12 @@ mod tests {
         assert_eq!(
             p,
             crate::xrpl::SmartAccountInstructionParams {
-                redeem: false,
-                value: 12_500_000,
-                recipient: TO.into(),
+                op: crate::xrpl::SmartAccountOp::Transfer {
+                    units: 12_500_000,
+                    recipient: TO.into(),
+                },
                 operator_xrpl: "rOperator".into(),
                 fee_drops: 200_000,
-                vault: None,
                 skip_mainnet_prompt: false,
                 network: panel.network,
             }
@@ -2697,8 +2693,8 @@ mod tests {
             panic!("valid redeem must queue");
         };
         assert_eq!(
-            (p.redeem, p.value, p.recipient.as_str(), p.fee_drops),
-            (true, 3, "", 1_500_000)
+            (p.op, p.fee_drops),
+            (crate::xrpl::SmartAccountOp::Redeem { lots: 3 }, 1_500_000)
         );
 
         // A read for another XRPL account is never signed under this one.
@@ -2741,7 +2737,7 @@ mod tests {
                 .expect("stop editing");
             match panel.on_key_event(key('s')).expect("submit") {
                 Some(Action::SmartAccountInstructionSubmit(p)) => {
-                    assert_eq!((p.redeem, p.value), (true, 4));
+                    assert_eq!(p.op, crate::xrpl::SmartAccountOp::Redeem { lots: 4 });
                 }
                 other => panic!("expected SmartAccountInstructionSubmit, got {other:?}"),
             }
@@ -2771,7 +2767,10 @@ mod tests {
         let value = |panel: &mut WalletPanel, amount: &str| match smart_account_submit(
             panel, false, TO, amount,
         ) {
-            Action::SmartAccountInstructionSubmit(p) => Ok(p.value),
+            Action::SmartAccountInstructionSubmit(p) => match p.op {
+                crate::xrpl::SmartAccountOp::Transfer { units, .. } => Ok(units),
+                other => panic!("expected transfer, got {other:?}"),
+            },
             Action::SmartAccountInstructionSubmitErr(m) => Err(m),
             other => panic!("unexpected {other:?}"),
         };
@@ -2974,6 +2973,8 @@ mod tests {
     }
 
     /// A terminal narrower than the popup clips instead of panicking.
+    ///
+    /// TC-362
     #[test]
     fn composer_popup_narrow_terminal_does_not_panic() {
         let mut panel = unfunded_panel();
@@ -2989,6 +2990,8 @@ mod tests {
 
     /// Paste lands in the edited field only (same per-row filters as typing) and cannot
     /// toggle edit mode or trigger hotkeys.
+    ///
+    /// TC-361
     #[test]
     fn paste_inserts_only_while_editing_without_hotkeys() {
         let mut panel = unfunded_panel();

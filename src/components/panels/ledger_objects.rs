@@ -15,8 +15,22 @@ use crate::{
             widgets::{render_empty, render_loading, titled_block_with_count},
         },
     },
-    xrpl::{ArcValue, LedgerObjectRow, is_misc_ledger_type},
+    xrpl::{ArcValue, LedgerObjectRow},
 };
+
+/// True for ledger types shown in the upper «misc objects» panel (excludes PayChannel / Escrow).
+fn is_misc_ledger_type(t: &str) -> bool {
+    matches!(
+        t,
+        "Check"
+            | "Ticket"
+            | "MPToken"
+            | "MPTokenIssuance"
+            | "DepositPreauth"
+            | "SignerList"
+            | "DID"
+    )
+}
 
 #[derive(Clone, Copy, Default)]
 pub enum LedgerObjectFilter {

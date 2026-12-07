@@ -181,7 +181,9 @@ fn dunl_lines(dunl: &DunlSummary) -> Vec<Line<'static>> {
         Span::styled("dUNL list", label_style),
         Span::raw(format!(
             " · seq {} · {} validators · exp {}",
-            dunl.sequence, dunl.validator_count, dunl.expiration_utc
+            dunl.sequence,
+            dunl.validators.len(),
+            dunl.expiration_utc
         )),
     ]));
     if let Some(days) = dunl.days_until_expiry() {
@@ -367,11 +369,10 @@ mod tests {
     fn dunl() -> DunlSummary {
         DunlSummary {
             fetched_at: SystemTime::now(),
-            validator_count: 2,
             sequence: 123,
             expiration_ripple: 0,
             expiration_utc: "2026-01-01T00:00:00Z".into(),
-            validators: vec![],
+            validators: vec![row(None, None), row(None, None)],
         }
     }
 
@@ -553,7 +554,6 @@ mod tests {
         });
         assert_eq!(state.scroll, rendered_rows - content_height as usize);
         assert!(out.contains("TAIL_MARKER"), "tail must be reachable: {out}");
-        assert!(state.cached_paragraph.is_some());
 
         state.scroll = usize::MAX;
         let scrolled = crate::test_support::render_to_string(44, 24, |frame| {

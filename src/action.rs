@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::sync::Arc;
 
 use crate::{
@@ -16,7 +16,7 @@ use crate::{
     },
 };
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub enum Action {
     Tick,
     Resize(u16, u16),
@@ -37,9 +37,9 @@ pub enum Action {
     XrplPathFind(PathFindSnapshot),
     XrplLedgerClose {
         ledger_index: u32,
-        base_fee: u32,
-        reserve_base: u32,
-        reserve_inc: u32,
+        base_fee_drops: u32,
+        reserve_base_drops: u32,
+        reserve_inc_drops: u32,
     },
     XrplAccountTx(Box<TxSummary>),
     XrplAccountNfts(Vec<NftRow>),

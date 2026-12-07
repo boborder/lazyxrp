@@ -112,13 +112,7 @@ fn resolve_ws_url(args: &Cli, config: &Config, network: &Network) -> String {
         .unwrap_or_else(|| network.ws_url().to_string())
 }
 
-/// Env rung of the URL precedence: trimmed, blank = unset (same rule as `Config::new`).
-fn env_nonempty(key: &str) -> Option<String> {
-    env::var(key)
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-}
+use config::env_nonempty;
 
 fn argv0_basename() -> String {
     env::args_os()
@@ -252,18 +246,7 @@ pub async fn run() -> color_eyre::Result<()> {
             )?;
             app.run().await?;
         }
-        Some(
-            cmd @ (Cmd::Fxrp { .. }
-            | Cmd::FxrpExecute { .. }
-            | Cmd::FxrpRedeem { .. }
-            | Cmd::FxrpTagReserve
-            | Cmd::FxrpTagSet { .. }
-            | Cmd::FxrpTagTransfer { .. }
-            | Cmd::SaVault { .. }
-            | Cmd::SaMemo { .. }
-            | Cmd::SaCall { .. }
-            | Cmd::SaStatus { .. }),
-        ) => {
+        Some(cmd) if cmd.is_flare() => {
             let evm_key = secrets.flare_evm_key.as_ref();
             run_flare_command(cmd, &config, &args, &rpc_url, &network, credential, evm_key).await?
         }
@@ -354,14 +337,7 @@ async fn run_flare_command(
         yes: args.yes,
     };
     // EVM writes: opt-in + key. The key is borrowed from the caller's `Secrets`, never copied.
-    let key: &str = if matches!(
-        cmd,
-        Cmd::Fxrp { .. }
-            | Cmd::SaVault { .. }
-            | Cmd::SaMemo { .. }
-            | Cmd::SaCall { .. }
-            | Cmd::SaStatus { .. }
-    ) {
+    let key: &str = if !cmd.needs_evm_key() {
         ""
     } else {
         flare::ensure_fassets_execute_enabled(config.flare.fassets.execute)?;
@@ -570,15 +546,15 @@ async fn flare_sa_vault(
         flare::uba_to_xrp_display(u128::from(fee_drops)),
     ));
     let params = xrpl::SmartAccountInstructionParams {
-        redeem: false,
-        value,
-        recipient: String::new(),
+        op: xrpl::SmartAccountOp::Vault {
+            op: xrpl::SmartAccountVaultOp {
+                instruction_id: id,
+                vault_id,
+            },
+            value,
+        },
         operator_xrpl: operator,
         fee_drops,
-        vault: Some(xrpl::SmartAccountVaultOp {
-            instruction_id: id,
-            vault_id,
-        }),
         skip_mainnet_prompt: args.yes,
         network: *xrpl_network,
     };
@@ -623,7 +599,7 @@ async fn flare_sa_memo(
         .ok_or_else(|| color_eyre::eyre::eyre!("no signing key"))?
         .address()?;
     let target_id = target.as_deref().map(flare_cmd::parse_tx_id).transpose()?;
-    let state = flare::read_memo_state(url, &me, target_id).await?;
+    let state = flare::fetch_memo_state(url, &me, target_id).await?;
     flare_cmd::check_target_state(op, state.target_used)?;
     let current_nonce = Some(state.nonce);
     if state.executor != alloy::primitives::Address::ZERO {
@@ -683,7 +659,7 @@ async fn flare_sa_call(
         .as_ref()
         .ok_or_else(|| color_eyre::eyre::eyre!("no signing key"))?
         .address()?;
-    let state = flare::read_memo_state(url, &me, None).await?;
+    let state = flare::fetch_memo_state(url, &me, None).await?;
     if state.executor != alloy::primitives::Address::ZERO {
         say(&format!(
             "executor pinned to {:#x}: only it can finalize this payment",
@@ -816,7 +792,7 @@ mod network_resolve_tests {
     use crate::config::Config;
     use crate::test_support::{TestEnvGuard, env_lock};
 
-    /// TC-043: URL precedence cli > env > config file > network default, for HTTP and WS.
+    /// TC-043/TC-044: URL precedence cli > env > config file > network default, for HTTP and WS.
     #[test]
     fn resolve_urls_precedence_cli_env_config_default() {
         let _env_lock = env_lock();
@@ -1013,23 +989,20 @@ mod command_resolve_tests {
 
         let mut empty = Secrets::default();
         assert_eq!(enter_watch_mode(&mut empty, None).unwrap(), None);
-    }
 
-    #[test]
-    fn watch_mode_with_explicit_account_skips_credential_decode() {
-        use secrecy::SecretString;
-        // Invalid and conflicting seed + mnemonic would fail `secrets.credential()`.
-        let mut secrets = Secrets {
+        // An explicit --account skips the credential decode: invalid and conflicting seed +
+        // mnemonic would fail `secrets.credential()`, yet every secret is still dropped.
+        let mut invalid = Secrets {
             seed: Some(SecretString::from("not-a-valid-seed")),
             mnemonic: Some(SecretString::from("invalid mnemonic words")),
             flare_evm_key: Some(SecretString::from("0x01")),
         };
-        let (credential, watch_address) = resolve_credentials(&mut secrets, true, true).unwrap();
+        let (credential, watch_address) = resolve_credentials(&mut invalid, true, true).unwrap();
         assert!(credential.is_none());
         assert!(watch_address.is_none());
-        assert!(secrets.seed.is_none());
-        assert!(secrets.mnemonic.is_none());
-        assert!(secrets.flare_evm_key.is_none());
+        assert!(invalid.seed.is_none());
+        assert!(invalid.mnemonic.is_none());
+        assert!(invalid.flare_evm_key.is_none());
 
         // Without an explicit account, watch mode still derives the address and drops secrets.
         let mut valid = Secrets {

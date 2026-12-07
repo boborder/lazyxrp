@@ -241,10 +241,8 @@ pub(crate) fn parse_xrplf_dunl_json(text: &str) -> color_eyre::Result<DunlSummar
                 .collect()
         })
         .unwrap_or_default();
-    let validator_count = validators.len().min(u32::MAX as usize) as u32;
     Ok(DunlSummary {
         fetched_at: SystemTime::now(),
-        validator_count,
         sequence,
         expiration_ripple: expiration,
         expiration_utc: format_ripple_time_utc(expiration),
@@ -464,7 +462,7 @@ mod tests {
         let dunl = parse_xrplf_dunl_json(dunl_sample()).expect("parse dUNL fixture");
         assert_eq!(dunl.expiration_utc, "2000-01-01 00:00 UTC");
         assert_eq!(dunl.sequence, 1);
-        assert_eq!(dunl.validator_count, 1);
+        assert_eq!(dunl.validators.len(), 1);
         assert_eq!(dunl.validators[0].validation_public_key, "n");
         assert!(dunl.validators[0].has_manifest);
         assert_eq!(dunl.validators[0].domain, None);

@@ -389,11 +389,6 @@ pub(crate) fn parse_account_tx_page(mut value: Value, watch_address: &str) -> Ac
     AccountTxPage { rows, marker }
 }
 
-#[cfg(test)]
-fn parse_account_tx_value(value: Value, watch_address: &str) -> Vec<TxRow> {
-    parse_account_tx_page(value, watch_address).rows
-}
-
 pub(crate) fn parse_book_offers_value(value: &Value) -> Vec<OfferRow> {
     let offers = value
         .get("result")
@@ -860,41 +855,60 @@ mod tests {
             "result": {
                 "transactions": [
                     {
-                        "hash": "ABC123",
-                        "ledger_index": 55,
                         "tx": {
                             "TransactionType": "Payment",
                             "hash": "ABC123",
+                            "ledger_index": 55,
                             "Account": "rWatch",
                             "Destination": "rDest"
                         },
-                        "meta": {"TransactionResult": "tesSUCCESS"}
+                        "meta": {"TransactionResult": "tesSUCCESS"},
+                        "validated": true
                     },
                     {
-                        "hash": "DEF456",
-                        "ledger_index": 56,
                         "tx": {
                             "TransactionType": "Payment",
                             "hash": "DEF456",
+                            "ledger_index": 56,
                             "Account": "rSrc",
                             "Destination": "rWatch"
                         },
-                        "meta": {"TransactionResult": "tesSUCCESS"}
+                        "meta": {"TransactionResult": "tesSUCCESS"},
+                        "validated": true
                     },
                     {
-                        "hash": "GHI789",
-                        "ledger_index": 57,
                         "tx": {
                             "TransactionType": "OfferCreate",
                             "hash": "GHI789",
+                            "ledger_index": 57,
                             "Account": "rOther"
                         },
-                        "meta": {"TransactionResult": "tesSUCCESS"}
+                        "meta": {"TransactionResult": "tesSUCCESS"},
+                        "validated": true
                     }
                 ]
             }
         });
-        let rows = parse_account_tx_value(v, "rWatch");
+        let rows = parse_account_tx_page(v, "rWatch").rows;
+        assert_eq!(rows[0].ledger_index, 55);
+        assert_eq!(rows[1].ledger_index, 56);
+        assert_eq!(rows[2].ledger_index, 57);
+
+        // API v2: hash/ledger_index outside, body under tx_json
+        let v2 = parse_account_tx_page(
+            json!({"result": {"transactions": [{
+                "hash": "V2HASH",
+                "ledger_index": 99,
+                "tx_json": {"TransactionType": "Payment", "Account": "rSrc", "Destination": "rWatch"},
+                "meta": {"TransactionResult": "tesSUCCESS"}
+            }]}}),
+            "rWatch",
+        )
+        .rows;
+        assert_eq!(v2[0].hash, "V2HASH");
+        assert_eq!(v2[0].ledger_index, 99);
+        assert_eq!(v2[0].tx_type, "Payment");
+        assert_eq!(v2[0].direction, "▲");
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].hash, "ABC123");
         assert_eq!(rows[0].tx_type, "Payment");

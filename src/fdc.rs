@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use alloy::{
     network::EthereumWallet,
-    primitives::{Address, Bytes, U256},
+    primitives::{Address, Bytes, TxHash, U256},
     providers::{Provider, ProviderBuilder},
     sol,
 };
@@ -306,6 +306,127 @@ pub fn voting_round(block_ts: u64, first_start: u64, epoch_secs: u64) -> color_e
     Ok((block_ts - first_start) / epoch_secs)
 }
 
+/// Consecutive `isFinalized` RPC errors tolerated while waiting for the round.
+const MAX_FINALIZE_RPC_ERRORS: u32 = 5;
+/// The DA layer can lag a few seconds behind the on-chain Merkle root.
+const DA_ATTEMPTS: usize = 12;
+
+/// Error for a failure after the round is known: says how to resume without paying again.
+fn resume_error(what: &str, paid_tx: Option<TxHash>, round: u64) -> color_eyre::Report {
+    match paid_tx {
+        Some(h) => {
+            color_eyre::eyre::eyre!("{what} (attestation tx {h:#x}; resume with --round {round})")
+        }
+        None => color_eyre::eyre::eyre!("{what} (resume with --round {round})"),
+    }
+}
+
+/// Pay for the attestation request and name its voting round. Returns `(round, attestation tx)`.
+async fn pay_attestation<P: Provider + Clone>(
+    provider: &P,
+    hub: Address,
+    fees: Address,
+    systems: Address,
+    request: &[u8],
+    progress: &impl Fn(&str),
+) -> color_eyre::Result<(u64, TxHash)> {
+    // Everything needed to name the round is read BEFORE paying, so a failure after the
+    // payment can always say which round to resume.
+    let sm = IFlareSystemsManager::new(systems, provider.clone());
+    let (first, epoch) = tokio::try_join!(
+        async { Ok::<_, color_eyre::Report>(sm.firstVotingRoundStartTs().call().await?) },
+        async { Ok(sm.votingEpochDurationSeconds().call().await?) },
+    )?;
+    let request_bytes = Bytes::copy_from_slice(request);
+    let fee = IFdcRequestFeeConfigurations::new(fees, provider.clone())
+        .getRequestFee(request_bytes.clone())
+        .call()
+        .await?;
+    if fee > U256::from(MAX_REQUEST_FEE_WEI) {
+        color_eyre::eyre::bail!("attestation fee {fee} wei is implausibly high; refusing to pay");
+    }
+    progress(&format!("requesting the attestation (fee {fee} wei)…"));
+    let hub = IFdcHub::new(hub, provider.clone());
+    let pending = flare::send_capped(hub.requestAttestation(request_bytes).value(fee), progress)
+        .await
+        .map_err(|e| color_eyre::eyre::eyre!("requestAttestation failed: {e}"))?;
+    let tx_hash = *pending.tx_hash();
+    // Past this point the fee may be spent: every error names the hash and how to resume.
+    let after_payment = |what: String| {
+        color_eyre::eyre::eyre!(
+            "{what} (attestation tx {tx_hash:#x}; resume with --round <round>, round = (attestation block timestamp - {first}) / {epoch})"
+        )
+    };
+    let receipt = tokio::time::timeout(flare::RECEIPT_WAIT_TIMEOUT, pending.get_receipt())
+        .await
+        .map_err(|_| {
+            after_payment(format!(
+                "requestAttestation receipt was not confirmed within {} s",
+                flare::RECEIPT_WAIT_TIMEOUT.as_secs()
+            ))
+        })?
+        .map_err(|e| after_payment(format!("requestAttestation receipt failed: {e}")))?;
+    if !receipt.status() {
+        color_eyre::eyre::bail!("requestAttestation reverted: {tx_hash:#x}");
+    }
+    let block_number = receipt
+        .block_number
+        .ok_or_else(|| after_payment("receipt has no block number".into()))?;
+    let block = provider
+        .get_block_by_number(block_number.into())
+        .await
+        .map_err(|e| after_payment(format!("attestation block lookup failed: {e}")))?
+        .ok_or_else(|| after_payment("attestation block not found".into()))?;
+    let round = voting_round(block.header.timestamp, first, epoch)
+        .map_err(|e| after_payment(e.to_string()))?;
+    // Printed before the wait so a dropped run can resume with `--round`.
+    progress(&format!(
+        "attestation paid; if this run dies, resume with --round {round}"
+    ));
+    Ok((round, tx_hash))
+}
+
+/// Poll `Relay.isFinalized` until the round finalizes or [`FINALIZE_TIMEOUT`] passes.
+async fn wait_for_finalization<P: Provider + Clone>(
+    provider: &P,
+    relay: Address,
+    round: u64,
+    paid_tx: Option<TxHash>,
+) -> color_eyre::Result<()> {
+    let relay = IRelay::new(relay, provider.clone());
+    let deadline = tokio::time::Instant::now() + FINALIZE_TIMEOUT;
+    // A dropped connection mid-wait must not strand the paid attestation: tolerate a few
+    // consecutive RPC errors before giving up.
+    let mut rpc_errors = 0_u32;
+    loop {
+        match relay
+            .isFinalized(U256::from(FDC_PROTOCOL_ID), U256::from(round))
+            .call()
+            .await
+        {
+            Ok(true) => return Ok(()),
+            Ok(false) => rpc_errors = 0,
+            Err(e) => {
+                rpc_errors += 1;
+                if rpc_errors > MAX_FINALIZE_RPC_ERRORS {
+                    return Err(resume_error(&e.to_string(), paid_tx, round));
+                }
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(resume_error(
+                &format!(
+                    "round {round} did not finalize in {} s (the attestation fee is spent)",
+                    FINALIZE_TIMEOUT.as_secs()
+                ),
+                paid_tx,
+                round,
+            ));
+        }
+        tokio::time::sleep(POLL_EVERY).await;
+    }
+}
+
 /// Prove the XRPL payment `xrpl_tx_hash` for `executeDirectMinting` / `...WithData`.
 /// Spends the attestation fee (a Flare transaction signed by `private_key_hex`) and returns the
 /// DA layer proof JSON. The proof is bound to the signer's address (`proofOwner`), so only that
@@ -342,104 +463,15 @@ pub async fn prove_xrp_payment(
         ));
         (r, None)
     } else {
-        // Everything needed to name the round is read BEFORE paying, so a failure after the
-        // payment can always say which round to resume.
-        let sm = IFlareSystemsManager::new(systems, provider.clone());
-        let (first, epoch) = tokio::try_join!(
-            async { Ok::<_, color_eyre::Report>(sm.firstVotingRoundStartTs().call().await?) },
-            async { Ok(sm.votingEpochDurationSeconds().call().await?) },
-        )?;
-        let request_bytes = Bytes::from(request.clone());
-        let fee = IFdcRequestFeeConfigurations::new(fees, provider.clone())
-            .getRequestFee(request_bytes.clone())
-            .call()
-            .await?;
-        if fee > U256::from(MAX_REQUEST_FEE_WEI) {
-            color_eyre::eyre::bail!(
-                "attestation fee {fee} wei is implausibly high; refusing to pay"
-            );
-        }
-        progress(&format!("requesting the attestation (fee {fee} wei)…"));
-        let hub = IFdcHub::new(hub, provider.clone());
-        let pending =
-            flare::send_capped(hub.requestAttestation(request_bytes).value(fee), &progress)
-                .await
-                .map_err(|e| color_eyre::eyre::eyre!("requestAttestation failed: {e}"))?;
-        let tx_hash = *pending.tx_hash();
-        // Past this point the fee may be spent: every error names the hash and how to resume.
-        let after = |what: String| {
-            color_eyre::eyre::eyre!(
-                "{what} (attestation tx {tx_hash:#x}; resume with --round <round>, round = (attestation block timestamp - {first}) / {epoch})"
-            )
-        };
-        let receipt = tokio::time::timeout(flare::RECEIPT_WAIT_TIMEOUT, pending.get_receipt())
-            .await
-            .map_err(|_| {
-                after(format!(
-                    "requestAttestation receipt was not confirmed within {} s",
-                    flare::RECEIPT_WAIT_TIMEOUT.as_secs()
-                ))
-            })?
-            .map_err(|e| after(format!("requestAttestation receipt failed: {e}")))?;
-        if !receipt.status() {
-            color_eyre::eyre::bail!("requestAttestation reverted: {tx_hash:#x}");
-        }
-        let block_number = receipt
-            .block_number
-            .ok_or_else(|| after("receipt has no block number".into()))?;
-        let block = provider
-            .get_block_by_number(block_number.into())
-            .await
-            .map_err(|e| after(format!("attestation block lookup failed: {e}")))?
-            .ok_or_else(|| after("attestation block not found".into()))?;
-        let round =
-            voting_round(block.header.timestamp, first, epoch).map_err(|e| after(e.to_string()))?;
-        // Printed before the wait so a dropped run can resume with `--round`.
-        progress(&format!(
-            "attestation paid; if this run dies, resume with --round {round}"
-        ));
+        let (round, tx_hash) =
+            pay_attestation(&provider, hub, fees, systems, &request, &progress).await?;
         (round, Some(tx_hash))
-    };
-    let after = |what: String| match paid_tx {
-        Some(h) => {
-            color_eyre::eyre::eyre!("{what} (attestation tx {h:#x}; resume with --round {round})")
-        }
-        None => color_eyre::eyre::eyre!("{what} (resume with --round {round})"),
     };
 
     progress(&format!("waiting for voting round {round} to finalize…"));
-    let relay = IRelay::new(relay, provider.clone());
-    let deadline = tokio::time::Instant::now() + FINALIZE_TIMEOUT;
-    // A dropped connection mid-wait must not strand the paid attestation: tolerate a few
-    // consecutive RPC errors before giving up.
-    let mut rpc_errors = 0_u32;
-    loop {
-        match relay
-            .isFinalized(U256::from(FDC_PROTOCOL_ID), U256::from(round))
-            .call()
-            .await
-        {
-            Ok(true) => break,
-            Ok(false) => rpc_errors = 0,
-            Err(e) => {
-                rpc_errors += 1;
-                if rpc_errors > 5 {
-                    return Err(after(e.to_string()));
-                }
-            }
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Err(after(format!(
-                "round {round} did not finalize in {} s (the attestation fee is spent)",
-                FINALIZE_TIMEOUT.as_secs()
-            )));
-        }
-        tokio::time::sleep(POLL_EVERY).await;
-    }
+    wait_for_finalization(&provider, relay, round, paid_tx).await?;
 
     progress("fetching the proof from the DA layer…");
-    // The DA layer can lag a few seconds behind the on-chain Merkle root.
-    const DA_ATTEMPTS: usize = 12;
     let client = http_client()?;
     let mut last = None;
     for attempt in 0..DA_ATTEMPTS {
@@ -451,10 +483,11 @@ pub async fn prove_xrp_payment(
             tokio::time::sleep(POLL_EVERY).await;
         }
     }
-    Err(after(last.map_or_else(
-        || "DA layer returned no proof".into(),
-        |e| e.to_string(),
-    )))
+    Err(resume_error(
+        &last.map_or_else(|| "DA layer returned no proof".into(), |e| e.to_string()),
+        paid_tx,
+        round,
+    ))
 }
 
 #[cfg(test)]

@@ -16,7 +16,8 @@ use crate::{
         AmmWithdrawSubmitParams, EscrowCloseSubmitParams, EscrowCreateSubmitParams, EscrowRow,
         FxrpDirectMintPaymentParams, FxrpExecuteDirectMintParams, GenericTxSubmitParams,
         OfferCancelSubmitParams, OfferCreateSubmitParams, PaymentQuoteParams, PaymentSubmitParams,
-        SetRegularKeySubmitParams, SmartAccountInstructionParams, TrustSetSubmitParams,
+        SetRegularKeySubmitParams, SmartAccountInstructionParams, SmartAccountOp,
+        TrustSetSubmitParams,
         txspec::{Fields, TxSpec},
     },
 };
@@ -690,7 +691,9 @@ impl WalletPanel {
                 crate::flare::MintClass::CapExceeded
             ));
         }
-        if let Err(e) = crate::signing::normalize_eth_address_hex(&flare_recipient) {
+        if let Err(e) =
+            crate::signing::normalize_evm_address_hex("Flare recipient", &flare_recipient)
+        {
             return Action::FxrpDirectMintPaymentSubmitErr(format!("{e}"));
         }
         if amount_xrp.trim().is_empty() {
@@ -812,17 +815,18 @@ impl WalletPanel {
                 crate::flare::format_token_units(info.fxrp_balance_units, info.fxrp_decimals)
             ));
         }
+        let op = if *redeem {
+            SmartAccountOp::Redeem { lots: value }
+        } else {
+            SmartAccountOp::Transfer {
+                units: value,
+                recipient: recipient.trim().to_string(),
+            }
+        };
         Action::SmartAccountInstructionSubmit(SmartAccountInstructionParams {
-            redeem: *redeem,
-            value,
-            recipient: if *redeem {
-                String::new()
-            } else {
-                recipient.trim().to_string()
-            },
+            op,
             operator_xrpl: operator.clone(),
             fee_drops,
-            vault: None,
             skip_mainnet_prompt: self.skip_mainnet_prompt,
             network: self.network,
         })
@@ -929,7 +933,10 @@ impl WalletPanel {
             iou_currency,
             iou_issuer,
             send_max: send_max.trim().to_string(),
-            slippage_bps: self.config.as_ref().map_or(100, |c| c.xrpl.slippage_bps),
+            slippage_bps: self
+                .config
+                .as_ref()
+                .map_or_else(crate::config::default_slippage_bps, |c| c.xrpl.slippage_bps),
         }))
     }
 
@@ -1214,75 +1221,34 @@ impl WalletPanel {
 
     fn account_set_body(&self) -> Paragraph<'static> {
         let net_note = self.production_note();
+        let on = |row| self.field_row == row;
+        let with_hint = |mut line: Line<'static>, hint: &'static str| {
+            line.spans.push(Span::raw(hint));
+            line
+        };
         Paragraph::new(vec![
-            Line::from(vec![
-                Span::styled(
-                    format!("SetFlag [{}]", if self.field_row == 0 { "*" } else { " " }),
-                    if self.field_row == 0 {
-                        highlight_style()
-                    } else {
-                        label_style()
-                    },
+            with_hint(
+                form_field_w(on(0), "SetFlag", 8, &Self::label_for_flag(self.set_flag_ix)),
+                "  , .",
+            ),
+            with_hint(
+                form_field_w(
+                    on(1),
+                    "ClearFlag",
+                    10,
+                    &Self::label_for_flag(self.clear_flag_ix),
                 ),
-                Span::styled(Self::label_for_flag(self.set_flag_ix), value_style()),
-                Span::raw("  , ."),
-            ]),
-            Line::from(vec![
-                Span::styled(
-                    format!(
-                        "ClearFlag [{}]",
-                        if self.field_row == 1 { "*" } else { " " }
-                    ),
-                    if self.field_row == 1 {
-                        highlight_style()
-                    } else {
-                        label_style()
-                    },
-                ),
-                Span::styled(Self::label_for_flag(self.clear_flag_ix), value_style()),
-                Span::raw("  , ."),
-            ]),
-            Line::from(vec![
-                Span::styled(
-                    format!(
-                        "Domain(ascii) [{}]",
-                        if self.field_row == 2 { "*" } else { " " }
-                    ),
-                    if self.field_row == 2 {
-                        highlight_style()
-                    } else {
-                        label_style()
-                    },
-                ),
-                Span::styled(self.domain.clone(), value_style()),
-            ]),
-            Line::from(vec![
-                Span::styled(
-                    format!("TickSize [{}]", if self.field_row == 3 { "*" } else { " " }),
-                    if self.field_row == 3 {
-                        highlight_style()
-                    } else {
-                        label_style()
-                    },
-                ),
-                Span::styled(self.tick_size.clone(), value_style()),
-                Span::raw("  0 or 3–15, empty=skip"),
-            ]),
-            Line::from(vec![
-                Span::styled(
-                    format!(
-                        "TransferRate [{}]",
-                        if self.field_row == 4 { "*" } else { " " }
-                    ),
-                    if self.field_row == 4 {
-                        highlight_style()
-                    } else {
-                        label_style()
-                    },
-                ),
-                Span::styled(self.transfer_rate.clone(), value_style()),
-                Span::raw("  empty=skip"),
-            ]),
+                "  , .",
+            ),
+            form_field_w(on(2), "Domain(ascii)", 14, &self.domain),
+            with_hint(
+                form_field_w(on(3), "TickSize", 9, &self.tick_size),
+                "  0 or 3–15, empty=skip",
+            ),
+            with_hint(
+                form_field_w(on(4), "TransferRate", 13, &self.transfer_rate),
+                "  empty=skip",
+            ),
             Line::from(""),
             Line::from(Span::styled(
                 format!("[ ] Tab row · e edit · s send · ^S send · Esc ← picker{net_note}"),
@@ -1311,66 +1277,25 @@ impl WalletPanel {
             is_iou,
         );
 
-        let value_st = theme::accent_style();
-        let labels = theme::dim_style();
-
-        let mut lines: Vec<Line> = vec![Line::from(vec![
-            Span::styled(
-                format!("Destination   [{}]", if row == 0 { "*" } else { " " }),
-                if row == 0 { highlight_style() } else { labels },
-            ),
-            Span::styled(destination.to_string(), value_st),
-        ])];
+        let mut lines: Vec<Line> = vec![form_field_w(row == 0, "Destination", 14, destination)];
 
         if is_iou {
-            lines.push(Line::from(vec![
-                Span::styled(
-                    format!("Currency (3c/40h) [{}]", if row == 1 { "*" } else { " " }),
-                    if row == 1 { highlight_style() } else { labels },
-                ),
-                Span::styled(iou_currency.to_string(), value_st),
-            ]));
-            lines.push(Line::from(vec![
-                Span::styled(
-                    format!("Issuer (r…)   [{}]", if row == 2 { "*" } else { " " }),
-                    if row == 2 { highlight_style() } else { labels },
-                ),
-                Span::styled(iou_issuer.to_string(), value_st),
-            ]));
-            lines.push(Line::from(vec![
-                Span::styled(
-                    format!("Amount        [{}]", if row == 3 { "*" } else { " " }),
-                    if row == 3 { highlight_style() } else { labels },
-                ),
-                Span::styled(amount.to_string(), value_st),
-            ]));
+            lines.push(form_field_w(
+                row == 1,
+                "Currency (3c/40h)",
+                18,
+                iou_currency,
+            ));
+            lines.push(form_field_w(row == 2, "Issuer (r…)", 14, iou_issuer));
+            lines.push(form_field_w(row == 3, "Amount", 14, amount));
         } else {
-            lines.push(Line::from(vec![
-                Span::styled(
-                    format!("Amount XRP    [{}]", if row == 1 { "*" } else { " " }),
-                    if row == 1 { highlight_style() } else { labels },
-                ),
-                Span::styled(amount.to_string(), value_st),
-            ]));
+            lines.push(form_field_w(row == 1, "Amount XRP", 14, amount));
         }
         let send_max_row = if is_iou { 4 } else { 2 };
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!(
-                    "Send max      [{}]",
-                    if row == send_max_row { "*" } else { " " }
-                ),
-                if row == send_max_row {
-                    highlight_style()
-                } else {
-                    labels
-                },
-            ),
-            Span::styled(send_max.to_string(), value_st),
-        ]));
+        lines.push(form_field_w(row == send_max_row, "Send max", 14, send_max));
         lines.push(Line::from(Span::styled(
             "  empty = same currency · XRP:drops or CUR:issuer:value",
-            labels,
+            label_style(),
         )));
 
         lines.push(Line::from(""));
@@ -1459,28 +1384,8 @@ impl WalletPanel {
                 theme::secondary_style(),
             )),
             Line::from(""),
-            Line::from(vec![
-                Span::styled(
-                    format!("TakerGets [{}] ", if row == 0 { "*" } else { " " }),
-                    if row == 0 {
-                        highlight_style()
-                    } else {
-                        label_style()
-                    },
-                ),
-                Span::styled(taker_gets.to_string(), value_style()),
-            ]),
-            Line::from(vec![
-                Span::styled(
-                    format!("TakerPays [{}] ", if row == 1 { "*" } else { " " }),
-                    if row == 1 {
-                        highlight_style()
-                    } else {
-                        label_style()
-                    },
-                ),
-                Span::styled(taker_pays.to_string(), value_style()),
-            ]),
+            form_field_w(row == 0, "TakerGets", 10, taker_gets),
+            form_field_w(row == 1, "TakerPays", 10, taker_pays),
             Line::from(""),
             Line::from(Span::styled(
                 "e edit · Tab rows · Ctrl+S / S submit · Esc back",
@@ -1503,39 +1408,9 @@ impl WalletPanel {
                 theme::secondary_style(),
             )),
             Line::from(""),
-            Line::from(vec![
-                Span::styled(
-                    format!("Currency [{}] ", if row == 0 { "*" } else { " " }),
-                    if row == 0 {
-                        highlight_style()
-                    } else {
-                        label_style()
-                    },
-                ),
-                Span::styled(currency.to_string(), value_style()),
-            ]),
-            Line::from(vec![
-                Span::styled(
-                    format!("Issuer   [{}] ", if row == 1 { "*" } else { " " }),
-                    if row == 1 {
-                        highlight_style()
-                    } else {
-                        label_style()
-                    },
-                ),
-                Span::styled(issuer.to_string(), value_style()),
-            ]),
-            Line::from(vec![
-                Span::styled(
-                    format!("Limit    [{}] ", if row == 2 { "*" } else { " " }),
-                    if row == 2 {
-                        highlight_style()
-                    } else {
-                        label_style()
-                    },
-                ),
-                Span::styled(limit.to_string(), value_style()),
-            ]),
+            form_field_w(row == 0, "Currency", 9, currency),
+            form_field_w(row == 1, "Issuer", 9, issuer),
+            form_field_w(row == 2, "Limit", 9, limit),
             Line::from(""),
             Line::from(Span::styled(
                 "e edit · Tab rows · Ctrl+S / S submit · Esc back",
@@ -2019,9 +1894,14 @@ pub(super) fn proof_json_preview(proof_json: &str) -> String {
 
 /// `Label       [*] value` row of a composer form.
 fn form_field(on: bool, label: &str, value: &str) -> Line<'static> {
+    form_field_w(on, label, 12, value)
+}
+
+/// `form_field` with an explicit label column width, for forms whose labels are longer.
+fn form_field_w(on: bool, label: &str, width: usize, value: &str) -> Line<'static> {
     Line::from(vec![
         Span::styled(
-            format!("{label:<12}[{}] ", if on { "*" } else { " " }),
+            format!("{label:<width$}[{}] ", if on { "*" } else { " " }),
             if on { highlight_style() } else { label_style() },
         ),
         Span::styled(value.to_string(), value_style()),
@@ -2039,7 +1919,7 @@ mod tests {
     /// TC-132: composer_row_nav — `]` wraps back to row 0 after a full cycle,
     /// Enter while editing advances the row, Ctrl+E is never a toggle.
     #[test]
-    fn composer_row_nav_wraps_and_advances() {
+    fn composer_row_nav_wraps_advances_and_ignores_empty_forms() {
         let mut editing = false;
         let mut row = 0;
 
@@ -2093,13 +1973,10 @@ mod tests {
         ));
         assert!(!editing);
         assert_eq!(row, 2);
-    }
 
-    /// A field-less spec (DIDDelete) has `rows == 0`: navigation must be a no-op, not a
-    /// `% 0` panic or a `rows - 1` underflow.
-    #[test]
-    fn composer_row_nav_with_no_rows_is_a_noop() {
-        let mut editing = true;
+        // A field-less spec (DIDDelete) has no rows: navigation must be a no-op, not a
+        // `% 0` panic or a `rows - 1` underflow.
+        editing = true;
         let mut row = 0;
         for key in [
             key(']'),

@@ -68,10 +68,31 @@ pub(crate) fn json_u32(value: &Value, path: &[&str]) -> u32 {
         .unwrap_or_default()
 }
 
+/// Middle-ellipsis for long hex strings (e.g. validator pubkeys, account addresses).
+pub(crate) fn short_hex(hex: &str, head: usize, tail: usize) -> String {
+    // Char-based: remote strings (e.g. dUNL keys) may contain multibyte characters.
+    let n = hex.chars().count();
+    if n <= head + tail + 1 {
+        return hex.to_string();
+    }
+    let head_part: String = hex.chars().take(head).collect();
+    let tail_part: String = hex.chars().skip(n - tail).collect();
+    format!("{head_part}…{tail_part}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Long keys are shortened in the middle; short ones and multibyte text stay intact.
+    #[test]
+    fn short_hex_shortens_in_the_middle() {
+        let key = "ED13AAFCB6A87BCB5D093C2EF37F04431C291126D674293305152D9776C6ABA4D6";
+        assert_eq!(short_hex(key, 10, 8), "ED13AAFCB6…C6ABA4D6");
+        assert_eq!(short_hex("abc", 10, 8), "abc");
+        assert_eq!(short_hex("ééééééééééééééééééé", 3, 3), "ééé…ééé");
+    }
 
     /// TC: backoff starts at 2, doubles each step, and caps at 60 secs.
     #[test]

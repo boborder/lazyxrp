@@ -14,10 +14,11 @@ mod keybindings;
 
 #[cfg(test)]
 pub(crate) use defaults::DEFAULT_FLARE_EVM_KEY_ENV;
+pub(crate) use defaults::default_slippage_bps;
 pub use defaults::{FALLBACK_CURRENCY_CODE, FALLBACK_ISSUER};
 use defaults::{
     default_account, default_currency, default_flare_evm_key_env, default_issuer,
-    default_offer_limit, default_oracle_pairs, default_poll_interval_ms, default_slippage_bps,
+    default_offer_limit, default_oracle_pairs, default_poll_interval_ms,
 };
 pub use keybindings::KeyBindings;
 
@@ -47,8 +48,8 @@ impl FlareNetwork {
     pub fn rpc_url(&self) -> &'static str {
         match self {
             Self::Flare => crate::flare::DEFAULT_FLARE_RPC,
-            Self::Songbird => "https://songbird-api.flare.network/ext/C/rpc",
-            Self::Coston2 => "https://coston2-api.flare.network/ext/C/rpc",
+            Self::Songbird => crate::flare::SONGBIRD_RPC,
+            Self::Coston2 => crate::flare::COSTON2_RPC,
         }
     }
 }
@@ -124,8 +125,8 @@ pub fn normalize_evm_address(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let parsed: alloy::primitives::Address = trimmed.parse().ok()?;
-    Some(format!("{parsed:#x}"))
+    let hex = crate::signing::normalize_evm_address_hex("EVM address", trimmed).ok()?;
+    Some(format!("0x{hex}"))
 }
 
 fn deserialize_optional_evm_address<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
@@ -442,15 +443,32 @@ fn collect_config_key_warnings(
 }
 
 /// Return warnings containing key paths only, never TOML values (which may be credentials).
-fn config_key_warnings(text: &str) -> Vec<String> {
-    let Ok(value) = toml::from_str::<toml::Value>(text) else {
-        return Vec::new();
-    };
+fn config_key_warnings(value: &toml::Value) -> Vec<String> {
     let mut warnings = Vec::new();
     if let Some(table) = value.as_table() {
         collect_config_key_warnings(table, "", &mut warnings);
     }
     warnings
+}
+
+/// Zeroize every string in `value` in place (it may hold seed / mnemonic plaintext).
+/// Limit: the toml parser's own transient buffers are not reachable from here.
+fn zeroize_value(value: &mut toml::Value) {
+    use secrecy::zeroize::Zeroize;
+    match value {
+        toml::Value::String(s) => s.zeroize(),
+        toml::Value::Array(a) => a.iter_mut().for_each(zeroize_value),
+        toml::Value::Table(t) => t.iter_mut().for_each(|(_, v)| zeroize_value(v)),
+        _ => {}
+    }
+}
+
+/// Env var, trimmed; blank = unset.
+pub(crate) fn env_nonempty(key: &str) -> Option<String> {
+    env::var(key)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
 }
 
 impl Config {
@@ -508,12 +526,18 @@ impl Config {
         // Empty / missing `paths` fall back to `data_dir()` / `config_dir()` in `resolved_*_dir`.
         let mut config: Self = match std::fs::read_to_string(&config_file) {
             Ok(text) => {
-                let parsed = toml::from_str(&text)
-                    .wrap_err_with(|| format!("parsing {}", config_file.display()))?;
-                for warning in config_key_warnings(&text) {
+                use serde::Deserialize as _;
+                let text = secrecy::zeroize::Zeroizing::new(text);
+                let ctx = || format!("parsing {}", config_file.display());
+                let mut value: toml::Value = toml::from_str(&text).wrap_err_with(ctx)?;
+                // Value-based deserialize drops spans; re-parse the text only on error to keep line numbers.
+                let parsed =
+                    Self::deserialize(value.clone()).or_else(|_| toml::from_str::<Self>(&text));
+                for warning in config_key_warnings(&value) {
                     eprintln!("lazyxrp: warning: {warning}");
                 }
-                parsed
+                zeroize_value(&mut value);
+                parsed.wrap_err_with(ctx)?
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 // Before `logging::init`, tracing may have no subscriber — surface this on stderr.
@@ -564,28 +588,18 @@ impl Config {
         ) = layer_credentials(file_creds, env_creds);
         config.flare_evm_key = take_secret_env(&config.flare.fassets.evm_key_env, str::trim);
 
-        if let Ok(v) = env::var(XRPL_NETWORK_ENV) {
-            let t = v.trim();
-            if !t.is_empty() {
-                config.xrpl.network =
-                    <Network as clap::ValueEnum>::from_str(t, true).map_err(|_| {
-                        color_eyre::eyre::eyre!(
-                            "invalid {XRPL_NETWORK_ENV} value '{t}'; expected mainnet, testnet, devnet, xahau, or xahau-test"
-                        )
-                    })?;
-            }
+        if let Some(t) = env_nonempty(XRPL_NETWORK_ENV) {
+            config.xrpl.network = <Network as clap::ValueEnum>::from_str(&t, true).map_err(|_| {
+                color_eyre::eyre::eyre!(
+                    "invalid {XRPL_NETWORK_ENV} value '{t}'; expected mainnet, testnet, devnet, xahau, or xahau-test"
+                )
+            })?;
         }
-        if let Ok(v) = env::var(XRPL_RPC_SERVER_ENV) {
-            let t = v.trim();
-            if !t.is_empty() {
-                config.xrpl.rpc_server = Some(t.to_string());
-            }
+        if let Some(t) = env_nonempty(XRPL_RPC_SERVER_ENV) {
+            config.xrpl.rpc_server = Some(t);
         }
-        if let Ok(v) = env::var(XRPL_WS_SERVER_ENV) {
-            let t = v.trim();
-            if !t.is_empty() {
-                config.xrpl.ws_server = Some(t.to_string());
-            }
+        if let Some(t) = env_nonempty(XRPL_WS_SERVER_ENV) {
+            config.xrpl.ws_server = Some(t);
         }
 
         for (key, cmd) in default_config.keybindings.0.iter() {
@@ -762,10 +776,16 @@ mod tests {
         assert_eq!(cfg.smart_accounts.expected_operator, None);
 
         // wallet address validation
+        // Mixed case must be a valid EIP-55 checksum; all-lowercase skips the check.
         assert_eq!(
-            normalize_evm_address("0xAbCdEf0123456789AbCdEf0123456789AbCdEf01"),
-            Some("0xabcdef0123456789abcdef0123456789abcdef01".to_string())
+            normalize_evm_address("0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"),
+            Some("0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed".to_string())
         );
+        assert_eq!(
+            normalize_evm_address("0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed"),
+            Some("0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed".to_string())
+        );
+        assert!(normalize_evm_address("0xAbCdEf0123456789AbCdEf0123456789AbCdEf01").is_none());
         assert!(normalize_evm_address("not-an-address").is_none());
         let toml = r#"
             [wallet]
@@ -825,7 +845,10 @@ address = "0xabcdef0123456789abcdef0123456789abcdef01"
 expected_operator = "rOperator"
 "#
         );
-        assert_eq!(config_key_warnings(&known), Vec::<String>::new());
+        assert_eq!(
+            config_key_warnings(&toml::from_str(&known).unwrap()),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
@@ -849,7 +872,7 @@ future_flare = "sSecretFlare"
 [keybindings.Composer]
 "<x>" = "Quit"
 "#;
-        let warnings = config_key_warnings(text);
+        let warnings = config_key_warnings(&toml::from_str(text).unwrap());
         for expected in [
             "unknown config key `future_top_level`",
             "unknown config key `styles`",

@@ -113,7 +113,8 @@ impl AccountPanel {
         let reserve_inc = self.reserve_inc_drops.unwrap_or(DEFAULT_RESERVE_INC_DROPS) as u64;
         let required_reserve_drops = reserve_base + (account.owner_count as u64) * reserve_inc;
         let required_reserve_xrp = required_reserve_drops as f64 / 1_000_000.0;
-        let spendable_xrp = (balance_xrp - required_reserve_xrp).max(0.0);
+        let spendable_xrp =
+            account.balance_drops.saturating_sub(required_reserve_drops) as f64 / 1_000_000.0;
 
         let balance_lines = vec![
             Line::from(vec![
@@ -196,12 +197,12 @@ impl Component for AccountPanel {
                 }
             }
             Action::XrplLedgerClose {
-                reserve_base,
-                reserve_inc,
+                reserve_base_drops,
+                reserve_inc_drops,
                 ..
             } => {
-                self.reserve_base_drops = Some(*reserve_base);
-                self.reserve_inc_drops = Some(*reserve_inc);
+                self.reserve_base_drops = Some(*reserve_base_drops);
+                self.reserve_inc_drops = Some(*reserve_inc_drops);
             }
             _ => {}
         }
@@ -230,7 +231,7 @@ impl Component for AccountPanel {
             Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
                 .areas(inner);
 
-        let balance_xrp: f64 = account.balance_xrp.parse().unwrap_or(0.0);
+        let balance_xrp = account.balance_drops as f64 / 1_000_000.0;
         self.draw_identity(frame, left, account, balance_xrp);
         self.draw_reserve(frame, right, account, balance_xrp);
 
@@ -268,9 +269,9 @@ mod tests {
         panel
             .update(&Action::XrplLedgerClose {
                 ledger_index: 1,
-                base_fee: 12,
-                reserve_base: 1_000_000,
-                reserve_inc: 200_000,
+                base_fee_drops: 12,
+                reserve_base_drops: 1_000_000,
+                reserve_inc_drops: 200_000,
             })
             .unwrap();
 

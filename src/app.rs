@@ -31,16 +31,13 @@ use crate::{
     network::Network,
     tui::{Event, Tui},
     xrpl::{
-        BookPair, PollCommand, PollContext, fetch_xrpl_toml_with_meta, start_poll_task,
-        start_ws_task,
+        BookPair, PollCommand, PollContext, TAB_ACCOUNT, TAB_ASSETS, fetch_xrpl_toml_with_meta,
+        start_poll_task, start_ws_task,
     },
 };
 
 /// Tab labels (index mirrors `panels` Vec order)
 pub(crate) const TAB_TITLES: &[&str] = &["󰖟 Overview", "󰀉 Account", "󰠿 Market", "󰒍 Assets"];
-/// Indices into [`TAB_TITLES`] / `panels`.
-const ACCOUNT_TAB: usize = 1;
-const ASSETS_TAB: usize = 3;
 
 fn footer_line(active_tab: usize) -> Line<'static> {
     let bold = Style::new().bold();
@@ -190,7 +187,7 @@ fn poll_command_for(action: &Action) -> Option<PollCommand> {
         }
         Action::RefreshAccountEscrows => PollCommand::AccountEscrows,
         Action::RefreshAccountOffers => PollCommand::AccountOffers,
-        Action::GenerateWalletKeys => PollCommand::GenerateWalletKeys("ed25519".into()),
+        Action::GenerateWalletKeys => PollCommand::GenerateWalletKeys,
         _ => return None,
     })
 }
@@ -204,6 +201,11 @@ pub struct Endpoints {
 }
 
 impl App {
+    fn set_active_tab(&mut self, tab: usize) {
+        self.active_tab = tab;
+        let _ = self.tab_tx.send(tab);
+    }
+
     pub fn new(
         tick_rate: f64,
         endpoints: Endpoints,
@@ -453,10 +455,7 @@ impl App {
             // reach the focused composer (DangerConfirm / payment fields), not quit.
             // Force-quit remains available via Ctrl-C / Ctrl-D.
             match key.code {
-                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    action_tx.send(Action::Quit)?;
-                }
-                KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                KeyCode::Char('c' | 'd') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     action_tx.send(Action::Quit)?;
                 }
                 _ => {}
@@ -486,7 +485,6 @@ impl App {
         }
 
         if let KeyCode::Char(c) = key.code
-            && c.is_ascii_digit()
             && let Some(d) = c.to_digit(10)
             && d >= 1
             && (d as usize) <= TAB_TITLES.len()
@@ -495,7 +493,7 @@ impl App {
             return Ok(());
         }
         // Assets tab: `x` starts NFTokenBurn for the selected NFT (NftTab answers with TxComposerOpen).
-        if self.active_tab == ASSETS_TAB
+        if self.active_tab == TAB_ASSETS
             && key.code == KeyCode::Char('x')
             && key.modifiers.is_empty()
         {
@@ -603,22 +601,11 @@ impl App {
                     self.on_resize(tui, *w, *h)?;
                 }
             }
-            Action::TabNext => {
-                self.active_tab = (self.active_tab + 1) % TAB_TITLES.len();
-                let _ = self.tab_tx.send(self.active_tab);
-            }
+            Action::TabNext => self.set_active_tab((self.active_tab + 1) % TAB_TITLES.len()),
             Action::TabPrev => {
-                self.active_tab = if self.active_tab == 0 {
-                    TAB_TITLES.len() - 1
-                } else {
-                    self.active_tab - 1
-                };
-                let _ = self.tab_tx.send(self.active_tab);
+                self.set_active_tab((self.active_tab + TAB_TITLES.len() - 1) % TAB_TITLES.len());
             }
-            Action::TabJump(i) if *i < TAB_TITLES.len() => {
-                self.active_tab = *i;
-                let _ = self.tab_tx.send(self.active_tab);
-            }
+            Action::TabJump(i) if *i < TAB_TITLES.len() => self.set_active_tab(*i),
             Action::NetworkChange(net) => {
                 self.network = *net;
                 if let Err(err) = self.net_tx.send(*net) {
@@ -694,8 +681,7 @@ impl App {
                 // Only the signing wallet answers it (--watch has none): never jump to
                 // an Account tab that would show no composer.
                 if self.has_wallet {
-                    self.active_tab = ACCOUNT_TAB;
-                    let _ = self.tab_tx.send(self.active_tab);
+                    self.set_active_tab(TAB_ACCOUNT);
                 }
             }
             Action::XrplServerInfo(_) => self.startup_done = true,
@@ -1100,17 +1086,17 @@ mod tests {
         app.drain_and_dispatch_actions(None)?;
         assert_eq!(app.active_tab, 2, "x is an Assets-tab key");
 
-        app.active_tab = ASSETS_TAB;
+        app.active_tab = TAB_ASSETS;
         app.on_key_event(x)?;
         app.drain_and_dispatch_actions(None)?;
-        assert_eq!(app.active_tab, ACCOUNT_TAB);
+        assert_eq!(app.active_tab, TAB_ACCOUNT);
 
         let mut empty = test_app_seeded(Some(crate::test_support::TEST_SEED)).await?;
-        empty.active_tab = ASSETS_TAB;
+        empty.active_tab = TAB_ASSETS;
         empty.on_key_event(x)?;
         empty.drain_and_dispatch_actions(None)?;
         assert_eq!(
-            empty.active_tab, ASSETS_TAB,
+            empty.active_tab, TAB_ASSETS,
             "no NFT selected → nothing opens"
         );
         Ok(())
@@ -1150,6 +1136,8 @@ mod tests {
 
     /// Keys belong to the visible tab: `t` on Overview must not open the (invisible) wallet
     /// composer or suppress the global keymap; on the Account tab it does.
+    ///
+    /// TC-360
     #[tokio::test]
     async fn overview_t_key_does_not_open_hidden_composer() -> color_eyre::Result<()> {
         let mut app = seeded_app().await?;
@@ -1160,7 +1148,7 @@ mod tests {
             "hidden composer must not capture keys"
         );
         let account_tab = crate::test_support::render_to_string(120, 40, |f| {
-            app.panels[ACCOUNT_TAB].draw(f, f.area()).unwrap();
+            app.panels[TAB_ACCOUNT].draw(f, f.area()).unwrap();
         });
         assert!(!account_tab.contains("Choose action"), "{account_tab}");
         press(&mut app, 'q')?;
@@ -1170,17 +1158,19 @@ mod tests {
         );
 
         let mut app = seeded_app().await?;
-        app.active_tab = ACCOUNT_TAB;
+        app.active_tab = TAB_ACCOUNT;
         press(&mut app, 't')?;
         assert!(app.keymap_suppressed, "composer opens on the Account tab");
         Ok(())
     }
 
     /// Tx History `f` reaches the focused pane; filter typing suppresses the keymap.
+    ///
+    /// TC-360
     #[tokio::test]
     async fn account_tab_filter_key_reaches_tx_history() -> color_eyre::Result<()> {
         let mut app = seeded_app().await?;
-        app.active_tab = ACCOUNT_TAB;
+        app.active_tab = TAB_ACCOUNT;
         app.action_tx.send(Action::FocusNext)?;
         app.drain_and_dispatch_actions(None)?;
         press(&mut app, 'f')?;
@@ -1197,6 +1187,8 @@ mod tests {
     }
 
     /// An unreachable RPC (`server_info` error) ends the splash; unrelated errors do not.
+    ///
+    /// TC-360
     #[tokio::test]
     async fn startup_ends_when_server_info_errors() -> color_eyre::Result<()> {
         let mut app = test_app().await?;
@@ -1214,6 +1206,8 @@ mod tests {
     }
 
     /// `TxComposerOpen` without a signing credential (--watch) does not jump to Account.
+    ///
+    /// TC-360
     #[tokio::test]
     async fn composer_open_without_credential_stays_on_tab() -> color_eyre::Result<()> {
         let mut app = test_app().await?;
@@ -1241,7 +1235,7 @@ mod tests {
         ));
         assert!(matches!(
             poll_command_for(&Action::GenerateWalletKeys),
-            Some(PollCommand::GenerateWalletKeys(key_type)) if key_type == "ed25519"
+            Some(PollCommand::GenerateWalletKeys)
         ));
         for action in [Action::Tick, Action::RefreshAccount, Action::Help] {
             assert!(poll_command_for(&action).is_none(), "{action:?}");

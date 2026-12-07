@@ -35,34 +35,18 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
+/// XRP decimal string → drops, via the shared exact-decimal parser; above [`super::txspec::MAX_DROPS`] is an error.
 pub fn xrp_to_drops(xrp: &str) -> color_eyre::Result<u64> {
-    const DROPS_PER_XRP: u64 = 1_000_000;
-    let overflow = || color_eyre::eyre::eyre!("XRP amount overflow");
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    let bad = || color_eyre::eyre::eyre!("XRP amount must be digits with an optional fraction");
-    if !xrp.split_once('.').map_or_else(
-        || digits(xrp),
-        |(w, f)| digits(w) && (f.is_empty() || digits(f)),
-    ) {
-        return Err(bad());
-    }
-    match xrp.split_once('.') {
-        None => {
-            let whole = xrp.parse::<u64>()?;
-            whole.checked_mul(DROPS_PER_XRP).ok_or_else(overflow)
-        }
-        Some((whole, frac)) => {
-            if frac.len() > 6 {
-                return Err(color_eyre::eyre::eyre!(
-                    "XRP amount can only have up to 6 decimal places"
-                ));
-            }
-            let whole: u64 = whole.parse()?;
-            let frac: u64 = format!("{frac:0<6}").parse()?;
-            let whole_drops = whole.checked_mul(DROPS_PER_XRP).ok_or_else(overflow)?;
-            whole_drops.checked_add(frac).ok_or_else(overflow)
-        }
-    }
+    let drops = crate::signing::parse_token_amount(xrp, 6)?;
+    u64::try_from(drops)
+        .ok()
+        .filter(|d| *d <= super::txspec::MAX_DROPS)
+        .ok_or_else(|| {
+            color_eyre::eyre::eyre!(
+                "XRP amount exceeds the maximum of {} drops",
+                super::txspec::MAX_DROPS
+            )
+        })
 }
 
 pub fn drops_to_xrp(drops: &str) -> String {
@@ -183,14 +167,11 @@ fn path_step_label(step: &Value) -> String {
 }
 
 fn shorten_r_address(addr: &str) -> String {
-    // Char-based: path steps are remote JSON strings and may contain multibyte characters.
-    let n = addr.chars().count();
-    if n > 10 {
-        let head: String = addr.chars().take(4).collect();
-        let tail: String = addr.chars().skip(n - 4).collect();
-        format!("{head}…{tail}")
-    } else {
+    // Addresses of 10 chars or fewer stay whole; `short_hex(4, 4)` would already cut 10.
+    if addr.chars().nth(10).is_none() {
         addr.to_string()
+    } else {
+        super::util::short_hex(addr, 4, 4)
     }
 }
 
@@ -403,7 +384,7 @@ pub fn format_amount(value: Option<&Value>) -> String {
             }
             None => {
                 let currency = v.get("currency").and_then(Value::as_str).unwrap_or("?");
-                let amount = v.get("value").and_then(Value::as_str).unwrap_or("0");
+                let amount = v.get("value").and_then(Value::as_str).unwrap_or("-");
                 format!("{amount} {currency}")
             }
         },
@@ -490,22 +471,24 @@ mod tests {
     }
 
     /// TC-141: xrp_to_drops — parses whole/fractional XRP into drops,
-    /// accepts the u64::MAX boundary (18446744073709.551615 XRP), and
-    /// rejects malformed or overflowing inputs.
+    /// accepts the `MAX_DROPS` boundary, and rejects malformed or too-large inputs.
     #[test]
     fn xrp_to_drops_converts_and_rejects_inputs() {
-        let cases: [(&str, Option<u64>); 20] = [
+        let cases: [(&str, Option<u64>); 22] = [
             ("1", Some(1_000_000)),
             ("1.5", Some(1_500_000)),
             ("1.123456", Some(1_123_456)),
             ("0.000001", Some(1)),
             ("0", Some(0)),
-            ("18446744073709.551615", Some(u64::MAX)),
+            ("100000000000", Some(100_000_000_000_000_000)),
+            ("100000000000.000001", None),
+            ("18446744073709.551615", None),
             ("1.1234567", None),
             ("", None),
             ("abc", None),
             ("1.2.3", None),
             (".5", None),
+            ("1.", None),
             ("18446744073709.551616", None),
             ("18446744073710", None),
             // `u64::parse` accepts a leading `+`: "1.+5" must not become 1.05 XRP.
@@ -514,8 +497,8 @@ mod tests {
             ("+1.5", None),
             ("1.-5", None),
             ("1 .5", None),
-            (" 1", None),
-            ("1.5 ", None),
+            // Surrounding whitespace is trimmed, as in `parse_token_amount`.
+            (" 1.5 ", Some(1_500_000)),
         ];
         for (input, expected) in cases {
             assert_eq!(xrp_to_drops(input).ok(), expected, "input: {input:?}");

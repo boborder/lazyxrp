@@ -34,6 +34,7 @@ pub fn start_poll_task(
 const MIN_POLL_INTERVAL: Duration = Duration::from_secs(10);
 
 /// Tab indices mirrored from `app::TAB_TITLES` (Overview, Account, Market, Assets).
+pub(crate) const TAB_OVERVIEW: usize = 0;
 pub(crate) const TAB_ACCOUNT: usize = 1;
 pub(crate) const TAB_MARKET: usize = 2;
 pub(crate) const TAB_ASSETS: usize = 3;
@@ -173,20 +174,15 @@ async fn fetch_amm_info(
     })
 }
 
-async fn maybe_account_tx(
-    rpc: &RpcClient,
-    watch_address: &str,
+/// `None` when `skip`, else the future bounded by [`RPC_TIMEOUT`].
+async fn maybe_timed<F: std::future::Future>(
     skip: bool,
-) -> Option<
-    Result<
-        Result<crate::xrpl::types::AccountTxPage, color_eyre::Report>,
-        tokio::time::error::Elapsed,
-    >,
-> {
+    fut: F,
+) -> Option<Result<F::Output, tokio::time::error::Elapsed>> {
     if skip {
         return None;
     }
-    Some(tokio::time::timeout(RPC_TIMEOUT, rpc.account_tx(watch_address, 20, None)).await)
+    Some(tokio::time::timeout(RPC_TIMEOUT, fut).await)
 }
 
 async fn poll_batch(
@@ -230,29 +226,18 @@ async fn poll_xrpl(inputs: &PollBatchInputs<'_>, action_tx: &UnboundedSender<Act
         tokio::time::timeout(RPC_TIMEOUT, rpc.fetch_xrplf_dunl()),
         tokio::time::timeout(RPC_TIMEOUT, rpc.fee()),
         tokio::time::timeout(RPC_TIMEOUT, rpc.account_info(watch_address)),
+        maybe_timed(
+            skip_market,
+            rpc.book_offers(
+                book_pair.gets_currency(),
+                book_pair.gets_issuer(),
+                book_pair.pays_currency(),
+                book_pair.pays_issuer(),
+                book_pair.limit,
+            ),
+        ),
         async {
-            if skip_market {
-                None
-            } else {
-                Some(
-                    tokio::time::timeout(
-                        RPC_TIMEOUT,
-                        rpc.book_offers(
-                            book_pair.gets_currency(),
-                            book_pair.gets_issuer(),
-                            book_pair.pays_currency(),
-                            book_pair.pays_issuer(),
-                            book_pair.limit,
-                        ),
-                    )
-                    .await,
-                )
-            }
-        },
-        async {
-            if skip_market {
-                return None;
-            }
+            // `dest_amount` is `None` exactly when the market is skipped.
             let dest_amount = dest_amount.as_ref()?;
             Some(
                 tokio::time::timeout(
@@ -269,21 +254,9 @@ async fn poll_xrpl(inputs: &PollBatchInputs<'_>, action_tx: &UnboundedSender<Act
                 Some(fetch_amm_info(rpc, book_pair).await)
             }
         },
-        async {
-            if skip_assets {
-                None
-            } else {
-                Some(tokio::time::timeout(RPC_TIMEOUT, rpc.account_nfts(watch_address)).await)
-            }
-        },
-        async {
-            if skip_assets {
-                None
-            } else {
-                Some(tokio::time::timeout(RPC_TIMEOUT, rpc.account_lines(watch_address)).await)
-            }
-        },
-        maybe_account_tx(rpc, watch_address, skip_account_tx),
+        maybe_timed(skip_assets, rpc.account_nfts(watch_address)),
+        maybe_timed(skip_assets, rpc.account_lines(watch_address)),
+        maybe_timed(skip_account_tx, rpc.account_tx(watch_address, 20, None)),
     );
     let mut any_rpc_succeeded = false;
     macro_rules! send_rpc_outcome {
@@ -298,7 +271,7 @@ async fn poll_xrpl(inputs: &PollBatchInputs<'_>, action_tx: &UnboundedSender<Act
     );
     // dUNL is a different host (unl.xrplf.org): its outcome must not key the
     // XRPL RPC backoff below — excluded from `any_rpc_succeeded`.
-    dispatch_timed(action_tx, "dUNL", dunl_result, Action::XrplDunl);
+    send_timed(action_tx, "dUNL", dunl_result, Action::XrplDunl);
     send_rpc_outcome!(fee_result, Action::XrplFee, "fee");
     send_rpc_outcome!(
         account_info_result,
@@ -362,7 +335,6 @@ async fn poll_oracle_prices(
     if oracles.is_empty() || oracle_pairs.is_empty() {
         return false;
     }
-    let mut any_succeeded = false;
     let futs: Vec<_> = oracle_pairs
         .iter()
         .map(|pair| async move {
@@ -383,7 +355,6 @@ async fn poll_oracle_prices(
         );
         match result {
             Ok(Ok(price)) => {
-                any_succeeded = true;
                 prices.push(price);
             }
             Ok(Err(e)) => {
@@ -398,9 +369,8 @@ async fn poll_oracle_prices(
             }
         }
     }
-    if !prices.is_empty()
-        && let Err(e) = action_tx.send(Action::XrplOraclePrices(prices))
-    {
+    let any_succeeded = !prices.is_empty();
+    if any_succeeded && let Err(e) = action_tx.send(Action::XrplOraclePrices(prices)) {
         warn!(?e, "action channel closed (get_aggregate_price)");
     }
 
@@ -427,105 +397,90 @@ async fn poll_flare(
         active_tab,
         ..
     } = *inputs;
-    if active_tab == 0
-        && flare_display != crate::config::FlareDisplay::Off
-        && !flare_backoff.is_active()
-        && let Some(flare_rpc) = flare_rpc_url
+    if active_tab != TAB_OVERVIEW
+        || flare_display == crate::config::FlareDisplay::Off
+        || flare_backoff.is_active()
     {
-        // Concurrent: worst-case arm occupancy is one RPC_TIMEOUT, not four.
-        let (ftso_result, mint_result, smart_result, wallet_result) = tokio::join!(
-            tokio::time::timeout(
-                RPC_TIMEOUT,
-                crate::flare::fetch_ftso_prices(flare_rpc, flare_feeds),
-            ),
-            tokio::time::timeout(
-                RPC_TIMEOUT,
-                crate::flare::fetch_fxrp_direct_mint_info(flare_rpc),
-            ),
-            async {
-                if smart_account_owner.trim().is_empty() {
-                    return None;
-                }
-                Some(
-                    tokio::time::timeout(
-                        RPC_TIMEOUT,
-                        crate::flare::fetch_smart_account_info(flare_rpc, smart_account_owner),
-                    )
-                    .await,
-                )
-            },
-            async {
-                match flare_wallet_address {
-                    Some(wallet_addr) => Some(
-                        tokio::time::timeout(
-                            RPC_TIMEOUT,
-                            crate::flare::fetch_flare_wallet_balance(
-                                flare_rpc,
-                                wallet_addr,
-                                flare_fassets_execute,
-                                flare_evm_key_set,
-                            ),
-                        )
-                        .await,
+        return;
+    }
+    let Some(flare_rpc) = flare_rpc_url else {
+        return;
+    };
+    // Concurrent: worst-case arm occupancy is one RPC_TIMEOUT, not four.
+    let (ftso_result, mint_result, smart_result, wallet_result) = tokio::join!(
+        tokio::time::timeout(
+            RPC_TIMEOUT,
+            crate::flare::fetch_ftso_prices(flare_rpc, flare_feeds),
+        ),
+        tokio::time::timeout(
+            RPC_TIMEOUT,
+            crate::flare::fetch_fxrp_direct_mint_info(flare_rpc),
+        ),
+        maybe_timed(
+            smart_account_owner.trim().is_empty(),
+            crate::flare::fetch_smart_account_info(flare_rpc, smart_account_owner),
+        ),
+        async {
+            let wallet_addr = flare_wallet_address?;
+            Some(
+                tokio::time::timeout(
+                    RPC_TIMEOUT,
+                    crate::flare::fetch_flare_wallet_balance(
+                        flare_rpc,
+                        wallet_addr,
+                        flare_fassets_execute,
+                        flare_evm_key_set,
                     ),
-                    None => None,
-                }
-            },
-        );
+                )
+                .await,
+            )
+        },
+    );
 
-        let mut flare_ok = false;
-        match ftso_result {
-            Ok(Ok(prices)) if !prices.is_empty() => {
-                flare_ok = true;
-                if let Err(e) = action_tx.send(Action::FlareOraclePrices(prices)) {
-                    warn!(?e, "action channel closed (flare ftso)");
-                }
-            }
-            Ok(Ok(_)) => warn!("flare ftso fetch returned no feeds (non-fatal)"),
-            Ok(Err(e)) => warn!(?e, "flare ftso fetch failed (non-fatal)"),
-            Err(_) => warn!("flare ftso fetch timed out (non-fatal)"),
+    let mut flare_ok = false;
+    match ftso_result {
+        Ok(Ok(prices)) if !prices.is_empty() => {
+            flare_ok = true;
+            send_action(action_tx, Action::FlareOraclePrices(prices));
         }
-        match mint_result {
-            Ok(Ok(info)) => {
-                flare_ok = true;
-                if let Err(e) = action_tx.send(Action::FxrpDirectMintInfo(Box::new(info))) {
-                    warn!(?e, "action channel closed (fxrp direct mint)");
-                }
-            }
-            Ok(Err(e)) => warn!(?e, "fxrp direct mint fetch failed (non-fatal)"),
-            Err(_) => warn!("fxrp direct mint fetch timed out (non-fatal)"),
+        Ok(Ok(_)) => warn!("flare ftso fetch returned no feeds (non-fatal)"),
+        Ok(Err(e)) => warn!(?e, "flare ftso fetch failed (non-fatal)"),
+        Err(_) => warn!("flare ftso fetch timed out (non-fatal)"),
+    }
+    match mint_result {
+        Ok(Ok(info)) => {
+            flare_ok = true;
+            send_action(action_tx, Action::FxrpDirectMintInfo(Box::new(info)));
         }
-        match smart_result {
-            Some(Ok(Ok(info))) => {
-                flare_ok = true;
-                if let Err(e) = action_tx.send(Action::SmartAccountInfo(Box::new(info))) {
-                    warn!(?e, "action channel closed (smart account)");
-                }
-            }
-            Some(Ok(Err(e))) => warn!(?e, "smart account fetch failed (non-fatal)"),
-            Some(Err(_)) => warn!("smart account fetch timed out (non-fatal)"),
-            None => {}
+        Ok(Err(e)) => warn!(?e, "fxrp direct mint fetch failed (non-fatal)"),
+        Err(_) => warn!("fxrp direct mint fetch timed out (non-fatal)"),
+    }
+    match smart_result {
+        Some(Ok(Ok(info))) => {
+            flare_ok = true;
+            send_action(action_tx, Action::SmartAccountInfo(Box::new(info)));
         }
-        match wallet_result {
-            Some(Ok(Ok(summary))) => {
-                flare_ok = true;
-                if let Err(e) = action_tx.send(Action::FlareWalletBalance(Box::new(summary))) {
-                    warn!(?e, "action channel closed (flare wallet)");
-                }
-            }
-            Some(Ok(Err(e))) => warn!(?e, "flare wallet fetch failed (non-fatal)"),
-            Some(Err(_)) => warn!("flare wallet fetch timed out (non-fatal)"),
-            None => {}
+        Some(Ok(Err(e))) => warn!(?e, "smart account fetch failed (non-fatal)"),
+        Some(Err(_)) => warn!("smart account fetch timed out (non-fatal)"),
+        None => {}
+    }
+    match wallet_result {
+        Some(Ok(Ok(summary))) => {
+            flare_ok = true;
+            send_action(action_tx, Action::FlareWalletBalance(Box::new(summary)));
         }
+        Some(Ok(Err(e))) => warn!(?e, "flare wallet fetch failed (non-fatal)"),
+        Some(Err(_)) => warn!("flare wallet fetch timed out (non-fatal)"),
+        None => {}
+    }
 
-        // Flare-only cooldown: escalate on total failure, reset on any success.
-        // Independent state from the XRPL backoff (same schedule).
-        flare_backoff.record(flare_ok);
-        // Health visibility: a total flare failure arms the status-bar flare
-        // dot; the next successful flare fetch clears it.
-        if !flare_ok {
-            send_action(action_tx, Action::FlareFetchFailed);
-        }
+    // Flare-only cooldown: escalate on total failure, reset on any success.
+    // Independent state from the XRPL backoff (same schedule).
+    flare_backoff.record(flare_ok);
+    // Health visibility: a total flare failure arms the status-bar flare
+    // dot; the next successful flare fetch clears it.
+    if !flare_ok {
+        send_action(action_tx, Action::FlareFetchFailed);
     }
 }
 
@@ -613,41 +568,6 @@ where
     };
     send_action(action_tx, action);
     ok
-}
-
-fn dispatch_timed<T, F>(
-    action_tx: &UnboundedSender<Action>,
-    label: &str,
-    result: Result<color_eyre::Result<T>, tokio::time::error::Elapsed>,
-    ok_action: F,
-) where
-    F: FnOnce(T) -> Action,
-{
-    send_timed(action_tx, label, result, ok_action);
-}
-
-async fn run_scheduled_poll<'a>(
-    rpc: &'a RpcClient,
-    tab_watch: &tokio::sync::watch::Receiver<usize>,
-    build_batch: &impl Fn(usize) -> PollBatchInputs<'a>,
-    seed_address: Option<&str>,
-    action_tx: &UnboundedSender<Action>,
-    backoff: &mut Backoff,
-    flare_backoff: &mut Backoff,
-) -> Option<Instant> {
-    let active_tab = *tab_watch.borrow();
-    Some(
-        execute_scheduled_poll(
-            rpc,
-            build_batch(active_tab),
-            seed_address,
-            active_tab,
-            action_tx,
-            backoff,
-            flare_backoff,
-        )
-        .await,
-    )
 }
 
 async fn execute_scheduled_poll(
@@ -773,16 +693,19 @@ async fn drive_poll_loop(
     macro_rules! scheduled_poll {
         () => {{
             let rpc = &*rpc_cell.read().await;
-            last_poll = run_scheduled_poll(
-                rpc,
-                &ctx.tab_watch,
-                &|active_tab| batch_inputs(&ctx, rpc, active_tab),
-                ctx.seed_address.as_deref(),
-                &action_tx,
-                &mut backoff,
-                &mut flare_backoff,
-            )
-            .await;
+            let active_tab = *ctx.tab_watch.borrow();
+            last_poll = Some(
+                execute_scheduled_poll(
+                    rpc,
+                    batch_inputs(&ctx, rpc, active_tab),
+                    ctx.seed_address.as_deref(),
+                    active_tab,
+                    &action_tx,
+                    &mut backoff,
+                    &mut flare_backoff,
+                )
+                .await,
+            );
         }};
     }
     loop {
@@ -870,14 +793,14 @@ async fn run_command(
     let signing_credential = ctx.signing_credential.as_ref();
     // One bounded read against the live client, reported as `ctor(value)` or an error action.
     macro_rules! read {
-        ($label:literal, $call:expr, $ctor:expr) => {
-            dispatch_timed(
+        ($label:literal, $call:expr, $ctor:expr) => {{
+            send_timed(
                 action_tx,
                 $label,
                 tokio::time::timeout(RPC_TIMEOUT, $call).await,
                 $ctor,
-            )
-        };
+            );
+        }};
     }
     // A signing-account read, refused when no credential is configured.
     macro_rules! read_signer {
@@ -957,8 +880,8 @@ async fn run_command(
         PollCommand::PaymentQuote(params) => {
             run_payment_quote(params, ctx.seed_address.as_deref(), rpc_cell, action_tx).await;
         }
-        PollCommand::GenerateWalletKeys(key_type) => {
-            let action = match crate::signing::generate_wallet_keys_local(&key_type) {
+        PollCommand::GenerateWalletKeys => {
+            let action = match crate::signing::generate_wallet_keys_local("ed25519") {
                 Ok(result) => Action::GenerateWalletKeysOk(result),
                 Err(e) => Action::GenerateWalletKeysErr(format!("{e}")),
             };
@@ -1603,7 +1526,7 @@ mod tests {
             matches!(rx.try_recv(), Ok(Action::PaymentQuoteErr(m)) if m == "no signing credential")
         );
         run_command(
-            PollCommand::GenerateWalletKeys("ed25519".into()),
+            PollCommand::GenerateWalletKeys,
             Network::Testnet,
             &ctx(None),
             &rpc_cell,

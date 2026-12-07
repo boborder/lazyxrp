@@ -73,7 +73,7 @@ pub(super) fn default_oracle_pairs() -> Vec<crate::xrpl::OraclePricePair> {
     ]
 }
 
-pub(super) fn default_slippage_bps() -> u32 {
+pub(crate) fn default_slippage_bps() -> u32 {
     100
 }
 

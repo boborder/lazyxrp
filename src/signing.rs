@@ -212,7 +212,9 @@ fn read_confirmation(mut reader: impl std::io::BufRead) -> bool {
 /// Direct Mint memo prefix (`DIRECT_MINTING`) — 8 bytes as lowercase hex.
 pub const DIRECT_MINT_MEMO_PREFIX: &str = "4642505266410018";
 
-fn normalize_evm_address_hex(label: &str, addr: &str) -> color_eyre::Result<String> {
+/// Normalize an EVM address to 40 lowercase hex chars (no `0x`). All-lowercase is accepted as
+/// is; any uppercase hex letter means the sender meant an EIP-55 checksum, which must verify.
+pub fn normalize_evm_address_hex(label: &str, addr: &str) -> color_eyre::Result<String> {
     let s = addr.trim();
     let s = s
         .strip_prefix("0x")
@@ -234,15 +236,9 @@ fn normalize_evm_address_hex(label: &str, addr: &str) -> color_eyre::Result<Stri
     Ok(s.to_ascii_lowercase())
 }
 
-/// Normalize a Flare/EVM address to 40 lowercase hex chars (no `0x`). All-lowercase is accepted
-/// as is; any uppercase hex letter means the sender meant an EIP-55 checksum, which must verify.
-pub fn normalize_eth_address_hex(addr: &str) -> color_eyre::Result<String> {
-    normalize_evm_address_hex("Flare recipient", addr)
-}
-
 /// Build 32-byte Direct Mint `MemoData` hex (no `0x`): prefix + 4 zero bytes + recipient.
-pub fn build_direct_mint_memo_data(recipient_eth: &str) -> color_eyre::Result<String> {
-    let recipient = normalize_eth_address_hex(recipient_eth)?;
+pub fn build_direct_mint_memo_data(recipient_evm: &str) -> color_eyre::Result<String> {
+    let recipient = normalize_evm_address_hex("Flare recipient", recipient_evm)?;
     // Minting to 0x0 is legal on-chain but burns the FXRP, and the XRP leg is irreversible.
     if recipient == "0".repeat(40) {
         color_eyre::eyre::bail!("Flare recipient must not be the zero address");
@@ -2113,16 +2109,16 @@ mod tests {
         // eth address checksum enforced for mixed case
         let lower = "5aaeb6053f3e94c9b9a09f33669435e7ef1beaed";
         assert_eq!(
-            normalize_eth_address_hex("0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed").unwrap(),
+            normalize_evm_address_hex("t", "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed").unwrap(),
             lower
         );
-        assert_eq!(normalize_eth_address_hex(lower).unwrap(), lower);
+        assert_eq!(normalize_evm_address_hex("t", lower).unwrap(), lower);
         // One flipped letter, and an all-uppercase body, fail the checksum.
         for bad in [
             "0x5AAeb6053F3E94C9b9A09f33669435E7Ef1BeAed",
             "0x5AAEB6053F3E94C9B9A09F33669435E7EF1BEAED",
         ] {
-            let err = normalize_eth_address_hex(bad).unwrap_err().to_string();
+            let err = normalize_evm_address_hex("t", bad).unwrap_err().to_string();
             assert!(err.contains("EIP-55"), "{bad}: {err}");
             assert!(build_direct_mint_memo_data(bad).is_err());
             assert!(parse_evm_address("Flare recipient", bad).is_err());

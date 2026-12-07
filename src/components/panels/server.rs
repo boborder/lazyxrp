@@ -40,9 +40,9 @@ fn dunl_expiry_tag(dunl: &DunlSummary) -> String {
         .unwrap_or_default()
 }
 
-fn unl_count_match_tag(dunl_count: Option<u32>, node_unl_count: u32) -> Option<&'static str> {
+fn unl_count_match_tag(dunl_count: Option<usize>, node_unl_count: u32) -> Option<&'static str> {
     dunl_count.map(|d| {
-        if d == node_unl_count {
+        if d == node_unl_count as usize {
             "matches dUNL"
         } else {
             "≠ dUNL size"
@@ -56,8 +56,10 @@ pub struct ServerPanel {
     server_info: Option<ServerInfoSummary>,
     dunl: Option<DunlSummary>,
     dunl_table: SelectableTableState,
-    base_fee: Option<u32>,
-    reserve_base: Option<u32>,
+    open_ledger_fee_drops: Option<u32>,
+    /// Reference (base) fee from ledger close; kept apart from the open-ledger fee.
+    reference_fee_drops: Option<u32>,
+    reserve_base_drops: Option<u32>,
     fee_history: VecDeque<u64>,
     tick: usize,
     pub is_focused: bool,
@@ -102,11 +104,15 @@ impl ServerPanel {
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| "-".to_string());
         let fee = self
-            .base_fee
+            .open_ledger_fee_drops
+            .map(|v| fmt::group_digits_u64(v as u64))
+            .unwrap_or_else(|| "-".to_string());
+        let ref_fee = self
+            .reference_fee_drops
             .map(|v| fmt::group_digits_u64(v as u64))
             .unwrap_or_else(|| "-".to_string());
         let reserve = self
-            .reserve_base
+            .reserve_base_drops
             .map(|v| fmt::fmt_xrp(v as f64 / 1_000_000.0))
             .unwrap_or_else(|| "-".to_string());
         let quorum = server_info
@@ -114,7 +120,7 @@ impl ServerPanel {
             .map(|q| q.to_string())
             .unwrap_or_else(|| "-".to_string());
 
-        let dunl_count = self.dunl.as_ref().map(|d| d.validator_count).unwrap_or(0);
+        let dunl_count = self.dunl.as_ref().map(|d| d.validators.len()).unwrap_or(0);
         let dunl_seq = self
             .dunl
             .as_ref()
@@ -142,7 +148,7 @@ impl ServerPanel {
             ]),
             Line::from(vec![
                 Span::styled("Fee:     ", label_style),
-                Span::raw(format!("{fee} drops")),
+                Span::raw(format!("{fee} drops (open) · {ref_fee} ref")),
                 Span::styled("  Reserve: ", label_style),
                 Span::raw(format!("{reserve} XRP")),
             ]),
@@ -170,7 +176,7 @@ impl ServerPanel {
 
         if let Some(vl) = server_info.and_then(|s| s.validator_list.as_ref()) {
             let match_note =
-                unl_count_match_tag(self.dunl.as_ref().map(|d| d.validator_count), vl.count);
+                unl_count_match_tag(self.dunl.as_ref().map(|d| d.validators.len()), vl.count);
             let mut spans = vec![
                 Span::styled("Node UNL:", label_style),
                 Span::raw(" "),
@@ -276,16 +282,15 @@ impl Component for ServerPanel {
             }
             Action::XrplFee(fee) => {
                 self.push_fee(fee.open_ledger_fee_drops);
-                self.base_fee = Some(fee.open_ledger_fee_drops);
+                self.open_ledger_fee_drops = Some(fee.open_ledger_fee_drops);
             }
             Action::XrplLedgerClose {
-                base_fee,
-                reserve_base,
+                base_fee_drops,
+                reserve_base_drops,
                 ..
             } => {
-                self.push_fee(*base_fee);
-                self.base_fee = Some(*base_fee);
-                self.reserve_base = Some(*reserve_base);
+                self.reference_fee_drops = Some(*base_fee_drops);
+                self.reserve_base_drops = Some(*reserve_base_drops);
             }
             _a if self
                 .dunl_table
@@ -427,7 +432,6 @@ mod tests {
         panel.is_focused = true;
         panel
             .update(&Action::XrplDunl(DunlSummary {
-                validator_count: 1,
                 sequence: 1,
                 expiration_ripple: 0,
                 expiration_utc: "2026-01-01T00:00:00Z".into(),
@@ -492,7 +496,6 @@ mod tests {
         panel.is_focused = true;
         panel
             .update(&Action::XrplDunl(DunlSummary {
-                validator_count: 1,
                 sequence: 1,
                 expiration_ripple: 0,
                 expiration_utc: "2026-01-01T00:00:00Z".into(),
@@ -528,7 +531,18 @@ mod tests {
             panel.server_info.as_ref().map(|s| s.ledger_index),
             Some(90_000_000)
         );
-        assert_eq!(panel.base_fee, Some(25));
+        assert_eq!(panel.open_ledger_fee_drops, Some(25));
+        panel
+            .update(&Action::XrplLedgerClose {
+                ledger_index: 1,
+                base_fee_drops: 10,
+                reserve_base_drops: 1_000_000,
+                reserve_inc_drops: 200_000,
+            })
+            .unwrap();
+        assert_eq!(panel.open_ledger_fee_drops, Some(25));
+        assert_eq!(panel.reference_fee_drops, Some(10));
+        assert_eq!(panel.fee_history, VecDeque::from([25]));
 
         panel
             .update(&Action::NetworkChange(crate::network::Network::Testnet))

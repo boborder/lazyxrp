@@ -12,7 +12,7 @@ use crate::components::shared::{
     theme,
     widgets::{render_loading, titled_block_with_count},
 };
-use crate::xrpl::{DunlSummary, DunlValidatorRow};
+use crate::xrpl::{DunlSummary, DunlValidatorRow, short_hex};
 
 const DUNL_FOOTER_LINES: u16 = 1;
 
@@ -22,7 +22,7 @@ pub(super) fn validator_row_label(v: &DunlValidatorRow, max_chars: usize) -> Str
     } else if v.has_manifest {
         "(no domain)".to_string()
     } else {
-        fmt::short_hex(&v.validation_public_key, 8, 6)
+        short_hex(&v.validation_public_key, 8, 6)
     }
 }
 
@@ -120,8 +120,7 @@ pub(super) fn draw_dunl_panel(
             Cell::from(name).style(name_style),
             Cell::from(seq),
             Cell::from(master_col).style(master_style),
-            Cell::from(fmt::short_hex(&v.validation_public_key, 8, 6))
-                .style(theme::secondary_style()),
+            Cell::from(short_hex(&v.validation_public_key, 8, 6)).style(theme::secondary_style()),
         ])
     });
     let table = Table::new(
@@ -167,11 +166,8 @@ mod tests {
             validator_row_label(&row(Some("validator.example.com"), true), 3),
             "validator.example.com"
         );
-    }
 
-    /// TC-167: no-domain fallback to shortened public key
-    #[test]
-    fn validator_row_label_reports_no_domain_or_shortens_public_key_when_identity_missing() {
+        // no-domain fallback to shortened public key
         // Short domain fits: returned as-is (prefers domain over pubkey).
         assert_eq!(
             validator_row_label(&row(Some("xrplf.org"), true), 36),

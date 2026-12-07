@@ -2,7 +2,8 @@ use crate::cli::Cmd;
 use crate::network::Network;
 use crate::signing::{self, SigningCredential, prompt_production_confirmation};
 
-use super::client::{RpcClient, xrp_to_drops};
+use super::client::RpcClient;
+use super::format::xrp_to_drops;
 
 /// `-x tx` / `nft-mint` / `nft-burn` → spec + raw fields. Runs before any RPC.
 fn cmd_tx_raw(
@@ -114,6 +115,7 @@ fn validate_cmd_inputs(cmd: &Cmd) -> color_eyre::Result<()> {
         } => {
             require_classic_address_shape("account", address)?;
         }
+        // Listed, not `_`: a new subcommand must be classified here before it can connect.
         Cmd::Info
         | Cmd::Coverage
         | Cmd::Fxrp { .. }
@@ -351,16 +353,7 @@ pub async fn execute_cli_command(
             return Ok(());
         }
         Cmd::Faucet { address } => return cmd_faucet(network, address).await,
-        Cmd::Fxrp { .. }
-        | Cmd::FxrpExecute { .. }
-        | Cmd::FxrpRedeem { .. }
-        | Cmd::FxrpTagReserve
-        | Cmd::FxrpTagSet { .. }
-        | Cmd::FxrpTagTransfer { .. }
-        | Cmd::SaMemo { .. }
-        | Cmd::SaCall { .. }
-        | Cmd::SaStatus { .. }
-        | Cmd::SaVault { .. } => {
+        other if other.is_flare() => {
             color_eyre::eyre::bail!("this Flare subcommand is handled before the XRPL client")
         }
         other => other,
@@ -450,6 +443,14 @@ pub async fn execute_cli_command(
         Cmd::AmmWithdraw { asset, asset2, lp } => {
             cmd_amm_withdraw(&flow, asset, asset2, lp).await?
         }
+        Cmd::AccountDelete { destination } => cmd_account_delete(&flow, destination).await?,
+        generic @ (Cmd::Tx { .. } | Cmd::NftMint { .. } | Cmd::NftBurn { .. }) => {
+            cmd_generic_tx(&flow, generic).await?
+        }
+        Cmd::Send {
+            destination,
+            amount,
+        } => cmd_send(&flow, destination, amount).await?,
         Cmd::Coverage
         | Cmd::Faucet { .. }
         | Cmd::Fxrp { .. }
@@ -462,14 +463,6 @@ pub async fn execute_cli_command(
         | Cmd::SaCall { .. }
         | Cmd::SaStatus { .. }
         | Cmd::SaVault { .. } => unreachable!("handled before RpcClient::connect"),
-        Cmd::AccountDelete { destination } => cmd_account_delete(&flow, destination).await?,
-        generic @ (Cmd::Tx { .. } | Cmd::NftMint { .. } | Cmd::NftBurn { .. }) => {
-            cmd_generic_tx(&flow, generic).await?
-        }
-        Cmd::Send {
-            destination,
-            amount,
-        } => cmd_send(&flow, destination, amount).await?,
     }
     Ok(())
 }
@@ -1121,7 +1114,6 @@ mod tests {
         #[tokio::test]
         async fn send_simulates_before_signing_and_stops_on_failure() -> color_eyre::Result<()> {
             // simulates before signing and submits
-            use secrecy::SecretString;
             use xrpl::core::binarycodec::decode;
 
             fn node(method: &str) -> Value {
@@ -1137,10 +1129,7 @@ mod tests {
             let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
             let url = format!("http://{}", listener.local_addr()?);
             let server = tokio::spawn(rpc_mock::serve(listener, 4, node));
-            let credential = crate::signing::credential_from_secrets(
-                Some(&SecretString::from(crate::test_support::TEST_SEED)),
-                None,
-            )?;
+            let credential = Some(crate::test_support::credential());
             execute_cli_command(
                 Cmd::Send {
                     destination: GENESIS.into(),
@@ -1189,10 +1178,7 @@ mod tests {
                 },
                 &url,
                 &Network::Testnet,
-                crate::signing::credential_from_secrets(
-                    Some(&SecretString::from(crate::test_support::TEST_SEED)),
-                    None,
-                )?,
+                Some(crate::test_support::credential()),
                 false,
                 false,
             )
@@ -1219,10 +1205,7 @@ mod tests {
             let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
             let url = format!("http://{}", listener.local_addr()?);
             let server = tokio::spawn(serve_with(listener, 3, failing_simulate));
-            let credential = crate::signing::credential_from_secrets(
-                Some(&SecretString::from(crate::test_support::TEST_SEED)),
-                None,
-            )?;
+            let credential = Some(crate::test_support::credential());
             let err = execute_cli_command(
                 Cmd::Send {
                     destination: GENESIS.into(),
@@ -1245,8 +1228,6 @@ mod tests {
         /// off testnet too).
         #[tokio::test]
         async fn send_on_mainnet_with_yes_submits() -> color_eyre::Result<()> {
-            use secrecy::SecretString;
-
             fn mainnet_node(method: &str) -> Value {
                 match method {
                     "server_info" => json!({"info": {"validated_ledger": {"seq": 1}}}),
@@ -1256,10 +1237,7 @@ mod tests {
             let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
             let url = format!("http://{}", listener.local_addr()?);
             let server = tokio::spawn(serve_with(listener, 4, mainnet_node));
-            let credential = crate::signing::credential_from_secrets(
-                Some(&SecretString::from(crate::test_support::TEST_SEED)),
-                None,
-            )?;
+            let credential = Some(crate::test_support::credential());
             execute_cli_command(
                 Cmd::Send {
                     destination: GENESIS.into(),
@@ -1498,11 +1476,7 @@ mod tests {
         }
 
         fn test_credential() -> color_eyre::Result<Option<crate::signing::SigningCredential>> {
-            use secrecy::SecretString;
-            crate::signing::credential_from_secrets(
-                Some(&SecretString::from(crate::test_support::TEST_SEED)),
-                None,
-            )
+            Ok(Some(crate::test_support::credential()))
         }
 
         /// CLI `account-delete` — a mismatched X-address network is refused before any
@@ -1644,8 +1618,6 @@ mod tests {
         /// `XRPL_RPC_SERVER`) is refused before account_info / signing.
         #[tokio::test]
         async fn write_refuses_endpoint_on_other_network() -> color_eyre::Result<()> {
-            use secrecy::SecretString;
-
             fn mainnet_node(method: &str) -> Value {
                 match method {
                     "server_info" => json!({"info": {"validated_ledger": {"seq": 1}}}),
@@ -1655,10 +1627,7 @@ mod tests {
             let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
             let url = format!("http://{}", listener.local_addr()?);
             let server = tokio::spawn(serve_with(listener, 1, mainnet_node));
-            let credential = crate::signing::credential_from_secrets(
-                Some(&SecretString::from(crate::test_support::TEST_SEED)),
-                None,
-            )?;
+            let credential = Some(crate::test_support::credential());
             let err = execute_cli_command(
                 Cmd::Send {
                     destination: GENESIS.into(),
@@ -1680,11 +1649,7 @@ mod tests {
         /// TC-212: `-x send` validates the amount (> 0) before any RPC, like the composer.
         #[tokio::test]
         async fn send_zero_amount_is_refused_before_rpc() -> color_eyre::Result<()> {
-            use secrecy::SecretString;
-            let credential = crate::signing::credential_from_secrets(
-                Some(&SecretString::from(crate::test_support::TEST_SEED)),
-                None,
-            )?;
+            let credential = Some(crate::test_support::credential());
             let err = execute_cli_command(
                 Cmd::Send {
                     destination: GENESIS.into(),
@@ -1705,8 +1670,6 @@ mod tests {
         /// TC-196: `-x send` exits non-zero when submit is rejected (scripts must see failure).
         #[tokio::test]
         async fn send_submit_rejection_is_an_error() -> color_eyre::Result<()> {
-            use secrecy::SecretString;
-
             fn rejecting(method: &str) -> Value {
                 match method {
                     "submit" => json!({
@@ -1719,10 +1682,7 @@ mod tests {
             let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
             let url = format!("http://{}", listener.local_addr()?);
             let server = tokio::spawn(serve_with(listener, 4, rejecting));
-            let credential = crate::signing::credential_from_secrets(
-                Some(&SecretString::from(crate::test_support::TEST_SEED)),
-                None,
-            )?;
+            let credential = Some(crate::test_support::credential());
             let err = execute_cli_command(
                 Cmd::Send {
                     destination: GENESIS.into(),
@@ -1749,8 +1709,6 @@ mod tests {
         /// a bad offer spec fails before any RPC.
         #[tokio::test]
         async fn dex_offers_and_offer_cancel_against_local_rpc() -> color_eyre::Result<()> {
-            use secrecy::SecretString;
-
             let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
             let url = format!("http://{}", listener.local_addr()?);
             let server = tokio::spawn(serve(listener, 9));
@@ -1781,10 +1739,7 @@ mod tests {
                 "{no_key}"
             );
 
-            let credential = crate::signing::credential_from_secrets(
-                Some(&SecretString::from(crate::test_support::TEST_SEED)),
-                None,
-            )?;
+            let credential = Some(crate::test_support::credential());
             execute_cli_command(
                 Cmd::OfferCancel { sequence: 42 },
                 &url,
