@@ -6,6 +6,13 @@ use std::path::PathBuf;
 /// Never use it for a real wallet.
 pub(crate) const TEST_SEED: &str = "sEdSkooMk31MeTjbHVE7vLvgCpEMAdB";
 
+/// Signing credential for [`TEST_SEED`].
+pub(crate) fn credential() -> crate::signing::SigningCredential {
+    crate::signing::credential_from_secrets(Some(&secrecy::SecretString::from(TEST_SEED)), None)
+        .expect("credential")
+        .expect("seed set")
+}
+
 /// Remove a temp directory tree on drop (panic-safe cleanup).
 pub struct TempRootGuard {
     root: PathBuf,

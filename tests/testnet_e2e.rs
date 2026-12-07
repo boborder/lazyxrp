@@ -2,17 +2,11 @@
 //! Run: `mise run e2e-testnet` (= `cargo test --test testnet_e2e -- --ignored --nocapture`).
 //! Mocks once diverged from live `simulate` (TC-200); this run is the release-time check.
 
-use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-struct TempRoot(PathBuf);
-
-impl Drop for TempRoot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+mod common;
+use common::TempRoot;
 
 /// Run `lazyxrp --network $LAZYXRP_E2E_NETWORK (default testnet) -x <args>` with isolated config
 /// (`devnet` is a quiet fallback while the testnet open-ledger fee is escalated); `seed` signs.

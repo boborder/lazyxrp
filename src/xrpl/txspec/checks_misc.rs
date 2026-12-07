@@ -507,6 +507,7 @@ mod tests {
 
     use super::super::test_support::{credential, f, result_for, spec, wallet};
     use super::*;
+    use crate::xrpl::txspec::TEST_SENDER;
 
     const B: &str = "rN7n7otQDd6FczFgLdSqtcsAUxDkw6fzRH";
     const C: &str = "rsA2LpzuawewSBQXkiju3YQTMzW13pAAdW";
@@ -838,7 +839,9 @@ mod tests {
         let account = wallet().classic_address.clone();
         for (tx_type, fields) in samples() {
             let s = spec(tx_type);
-            let prepared = s.prepare(&fields, 0).expect("valid");
+            let prepared = s
+                .prepare_for_account(TEST_SENDER, &fields, 0)
+                .expect("valid");
             let j = (s.build_json)(&account, &prepared, 41).expect(tx_type);
             assert_eq!(j["TransactionType"], tx_type);
             assert_eq!(j["Account"], account.as_str());
@@ -890,7 +893,7 @@ mod tests {
         }
         // Delete form: quorum 0 and no SignerEntries at all.
         let del = spec("SignerListSet")
-            .prepare(&f(&[("SignerQuorum", "0")]), 0)
+            .prepare_for_account(TEST_SENDER, &f(&[("SignerQuorum", "0")]), 0)
             .unwrap();
         let j = (SIGNER_LIST_SET.build_json)(&account, &del, 1).unwrap();
         assert_eq!(j["SignerQuorum"], 0);
@@ -906,7 +909,9 @@ mod tests {
         let (sequence, fee, lls) = (41_u32, 13_u32, 987_654_u32);
         for (tx_type, fields) in samples() {
             let s = spec(tx_type);
-            let prepared = s.prepare(&fields, 0).expect("valid");
+            let prepared = s
+                .prepare_for_account(TEST_SENDER, &fields, 0)
+                .expect("valid");
             let blob = (s.sign)(
                 &wallet,
                 &account,
@@ -981,7 +986,8 @@ mod tests {
     fn builder_applies_model_rules() {
         let account = wallet().classic_address.clone();
         let own = spec("SignerListSet")
-            .prepare(
+            .prepare_for_account(
+                TEST_SENDER,
                 &f(&[
                     ("SignerQuorum", "1"),
                     ("SignerEntries", &format!("{account}:1")),
@@ -992,7 +998,11 @@ mod tests {
         let e = (SIGNER_LIST_SET.build_json)(&account, &own, 1).expect_err("self in signer list");
         assert!(e.to_string().contains("CollectionInvalidItem"), "{e}");
         let own_clawback = spec("Clawback")
-            .prepare(&f(&[("Amount", &format!("USD:{account}:1"))]), 0)
+            .prepare_for_account(
+                TEST_SENDER,
+                &f(&[("Amount", &format!("USD:{account}:1"))]),
+                0,
+            )
             .unwrap();
         let e = (CLAWBACK.build_json)(&account, &own_clawback, 1).expect_err("clawback from self");
         assert!(e.to_string().contains("IssuerMustNotEqualAccount"), "{e}");

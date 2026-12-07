@@ -385,6 +385,7 @@ mod tests {
 
     use super::super::test_support::{f, spec, wallet};
     use super::*;
+    use crate::xrpl::txspec::TEST_SENDER;
 
     const ACCOUNT_B: &str = "rN7n7otQDd6FczFgLdSqtcsAUxDkw6fzRH";
     const ID_A: &str = "000B013A95F14B0044F78A264E41713C64B5F89242540EE208C3098E00000D65";
@@ -766,7 +767,9 @@ mod tests {
         let account = wallet().classic_address.clone();
         for (tx_type, fields) in samples() {
             let s = spec(tx_type);
-            let prepared = s.prepare(&fields, 0).expect("valid");
+            let prepared = s
+                .prepare_for_account(TEST_SENDER, &fields, 0)
+                .expect("valid");
             let j = (s.build_json)(&account, &prepared, 41).expect(tx_type);
             assert_eq!(j["TransactionType"], tx_type);
             assert_eq!(j["Account"], account.as_str());
@@ -812,7 +815,8 @@ mod tests {
         }
         // Sell offer sets tfSellNFToken and carries a drops string amount.
         let sell = spec("NFTokenCreateOffer")
-            .prepare(
+            .prepare_for_account(
+                TEST_SENDER,
                 &f(&[
                     ("NFTokenID", ID_A),
                     ("Amount", "XRP:1000000"),
@@ -835,7 +839,9 @@ mod tests {
         let (sequence, fee, lls) = (41_u32, 13_u32, 987_654_u32);
         for (tx_type, fields) in samples() {
             let s = spec(tx_type);
-            let prepared = s.prepare(&fields, 0).expect("valid");
+            let prepared = s
+                .prepare_for_account(TEST_SENDER, &fields, 0)
+                .expect("valid");
             let blob = (s.sign)(
                 &wallet,
                 &account,
@@ -898,12 +904,17 @@ mod tests {
     fn builder_applies_model_rules() {
         let account = wallet().classic_address.clone();
         let own_issuer = spec("NFTokenMint")
-            .prepare(&f(&[("NFTokenTaxon", "1"), ("Issuer", &account)]), 0)
+            .prepare_for_account(
+                TEST_SENDER,
+                &f(&[("NFTokenTaxon", "1"), ("Issuer", &account)]),
+                0,
+            )
             .unwrap();
         let err = (MINT.build_json)(&account, &own_issuer, 1).unwrap_err();
         assert!(err.to_string().contains("ValueEqualsValue"), "{err}");
         let own_owner = spec("NFTokenCreateOffer")
-            .prepare(
+            .prepare_for_account(
+                TEST_SENDER,
                 &f(&[
                     ("NFTokenID", ID_A),
                     ("Amount", "XRP:1"),

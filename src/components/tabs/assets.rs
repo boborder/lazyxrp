@@ -138,12 +138,8 @@ mod tests {
             assert_eq!(tab.escrow.is_focused, escrow);
             tab.update(&Action::FocusNext)?;
         }
-        Ok(())
-    }
 
-    /// TC-159: Assets focus cycles backward
-    #[test]
-    fn focus_prev_wraps_from_nft_to_escrow() -> color_eyre::Result<()> {
+        // backward from the first panel wraps to escrow
         let mut tab = AssetsTab::new();
         tab.update(&Action::FocusPrev)?;
         assert_eq!(tab.focus_index, 3);

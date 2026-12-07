@@ -123,6 +123,8 @@ mod tests {
     }
 
     /// A terminal narrower/shorter than the popup must clip, not panic.
+    ///
+    /// TC-362
     #[test]
     fn keygen_popup_narrow_terminal_does_not_panic() {
         let mut panel = WalletPanel::new(false);

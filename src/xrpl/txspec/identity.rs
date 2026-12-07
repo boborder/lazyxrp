@@ -620,6 +620,7 @@ mod tests {
 
     use super::super::test_support::{credential, f, result_for, run_cases, spec, wallet};
     use super::*;
+    use crate::xrpl::txspec::TEST_SENDER;
 
     const B: &str = "rN7n7otQDd6FczFgLdSqtcsAUxDkw6fzRH";
     const C: &str = "rsA2LpzuawewSBQXkiju3YQTMzW13pAAdW";
@@ -970,7 +971,9 @@ mod tests {
         let account = wallet().classic_address.clone();
         for (tx_type, fields) in samples() {
             let s = spec(tx_type);
-            let prepared = s.prepare(&fields, 0).expect("valid");
+            let prepared = s
+                .prepare_for_account(TEST_SENDER, &fields, 0)
+                .expect("valid");
             let j = (s.build_json)(&account, &prepared, 41).expect(tx_type);
             assert_eq!(j["TransactionType"], tx_type);
             assert_eq!(j["Account"], account.as_str());
@@ -1049,7 +1052,9 @@ mod tests {
         let (sequence, fee, lls) = (41_u32, 13_u32, 987_654_u32);
         for (tx_type, fields) in samples() {
             let s = spec(tx_type);
-            let prepared = s.prepare(&fields, 0).expect("valid");
+            let prepared = s
+                .prepare_for_account(TEST_SENDER, &fields, 0)
+                .expect("valid");
             let blob = (s.sign)(
                 &wallet,
                 &account,
@@ -1127,7 +1132,8 @@ mod tests {
         let err = (DID_SET.build_json)(&account, &f(&[]), 1).unwrap_err();
         assert!(format!("{err:?}").contains("AtLeastOne"), "{err:?}");
         let ok = spec("OracleSet")
-            .prepare(
+            .prepare_for_account(
+                TEST_SENDER,
                 &f(&[
                     ("OracleDocumentID", "1"),
                     ("LastUpdateTime", "1"),

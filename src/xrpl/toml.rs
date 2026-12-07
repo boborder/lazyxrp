@@ -258,12 +258,8 @@ attestation = "other-sig"
                 case.desc
             );
         }
-    }
 
-    /// TC-143: parse_xrpl_toml — malformed TOML is an error and a document
-    /// without a VALIDATORS section reports zero validators.
-    #[test]
-    fn parse_xrpl_toml_invalid_text_and_missing_validators() {
+        // malformed TOML is an error; no VALIDATORS section reports zero validators
         assert!(parse_xrpl_toml("not [valid toml", "KEY", "example.com").is_err());
         let data = parse_xrpl_toml("domain = \"example.com\"", "KEY", "example.com").unwrap();
         assert!(!data.validator_found);
@@ -292,55 +288,50 @@ mod node_key_tests {
                 .validator_found
         };
         assert!(found(&toml, &hex_key));
-        assert!(found(&toml, &hex_key.to_lowercase()));
         assert!(found(&toml, NODE_KEY));
         let hex_toml = toml.replace(NODE_KEY, &hex_key);
         assert!(found(&hex_toml, NODE_KEY));
         let mut other = bytes.clone();
         other[5] ^= 1;
         assert!(!found(&toml, &hex::encode_upper(other)));
-    }
 
-    #[test]
-    fn toml_base58_is_case_sensitive_while_hex_is_case_insensitive() {
-        const NODE_KEY: &str = "nHBidG3pZK11zQD6kpNDoAhDxH6WLGui6ZxSbUx7LSqLHsgzMPec";
-        let bytes =
-            xrpl::core::addresscodec::decode_node_public_key(NODE_KEY).expect("valid nH key");
-        let hex_key = hex::encode_upper(&bytes);
-        let mixed_hex: String = hex_key
-            .chars()
-            .enumerate()
-            .map(|(i, c)| {
-                if i % 2 == 0 {
-                    c.to_ascii_lowercase()
-                } else {
-                    c.to_ascii_uppercase()
-                }
-            })
-            .collect();
-        let altered_b58: String = NODE_KEY
-            .chars()
-            .map(|c| {
-                if c.is_ascii_uppercase() {
-                    c.to_ascii_lowercase()
-                } else {
-                    c.to_ascii_uppercase()
-                }
-            })
-            .collect();
-        assert_ne!(altered_b58, NODE_KEY);
+        // base58 is case-sensitive while hex is case-insensitive.
+        {
+            let mixed_hex: String = hex_key
+                .chars()
+                .enumerate()
+                .map(|(i, c)| {
+                    if i % 2 == 0 {
+                        c.to_ascii_lowercase()
+                    } else {
+                        c.to_ascii_uppercase()
+                    }
+                })
+                .collect();
+            let altered_b58: String = NODE_KEY
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_uppercase() {
+                        c.to_ascii_lowercase()
+                    } else {
+                        c.to_ascii_uppercase()
+                    }
+                })
+                .collect();
+            assert_ne!(altered_b58, NODE_KEY);
 
-        let found = |pub_key: &str, expected: &str| {
-            let text = format!("[[VALIDATORS]]\npublic_key = \"{pub_key}\"\n");
-            parse_xrpl_toml(&text, expected, "example.com")
-                .unwrap()
-                .validator_found
-        };
+            let found = |pub_key: &str, expected: &str| {
+                let text = format!("[[VALIDATORS]]\npublic_key = \"{pub_key}\"\n");
+                parse_xrpl_toml(&text, expected, "example.com")
+                    .unwrap()
+                    .validator_found
+            };
 
-        assert!(!found(&altered_b58, NODE_KEY));
-        assert!(!found(NODE_KEY, &altered_b58));
-        assert!(found(&hex_key, &mixed_hex));
-        assert!(found(&mixed_hex, &hex_key));
-        assert!(found(NODE_KEY, &mixed_hex));
+            assert!(!found(&altered_b58, NODE_KEY));
+            assert!(!found(NODE_KEY, &altered_b58));
+            assert!(found(&hex_key, &mixed_hex));
+            assert!(found(&mixed_hex, &hex_key));
+            assert!(found(NODE_KEY, &mixed_hex));
+        }
     }
 }

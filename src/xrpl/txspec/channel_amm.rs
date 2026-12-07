@@ -723,6 +723,7 @@ mod tests {
 
     use super::super::test_support::{credential, f, result_for, run_cases, spec, wallet};
     use super::*;
+    use crate::xrpl::txspec::TEST_SENDER;
 
     const ACCOUNT_B: &str = "rN7n7otQDd6FczFgLdSqtcsAUxDkw6fzRH";
     const ACCOUNT_C: &str = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh";
@@ -1293,7 +1294,9 @@ mod tests {
         let account = wallet().classic_address.clone();
         for (tx_type, fields) in samples() {
             let s = spec(tx_type);
-            let prepared = s.prepare(&fields, 0).expect("valid");
+            let prepared = s
+                .prepare_for_account(TEST_SENDER, &fields, 0)
+                .expect("valid");
             let j = (s.build_json)(&account, &prepared, 41).expect(tx_type);
             assert_eq!(j["TransactionType"], tx_type);
             assert_eq!(j["Account"], account.as_str());
@@ -1358,14 +1361,15 @@ mod tests {
         }
         // Renew-only claim: Flags is tfRenew alone; no Balance / Signature fields.
         let renew_only = spec("PaymentChannelClaim")
-            .prepare(&f(&[("Channel", ID_A), ("Flags", "renew")]), 0)
+            .prepare_for_account(TEST_SENDER, &f(&[("Channel", ID_A), ("Flags", "renew")]), 0)
             .unwrap();
         let j = (CHANNEL_CLAIM.build_json)(&account, &renew_only, 1).unwrap();
         assert_eq!(j["Flags"], 0x0001_0000);
         assert!(j.get("Balance").is_none() && j.get("Signature").is_none());
         // BidMin alone, no AuthAccounts / BidMax.
         let min_only = spec("AMMBid")
-            .prepare(
+            .prepare_for_account(
+                TEST_SENDER,
                 &f(&[
                     ("Asset", "XRP"),
                     ("Asset2", &usd()),
@@ -1388,7 +1392,9 @@ mod tests {
         let (sequence, fee, lls) = (41_u32, 13_u32, 987_654_u32);
         for (tx_type, fields) in samples() {
             let s = spec(tx_type);
-            let prepared = s.prepare(&fields, 0).expect("valid");
+            let prepared = s
+                .prepare_for_account(TEST_SENDER, &fields, 0)
+                .expect("valid");
             let blob = (s.sign)(
                 &wallet,
                 &account,
@@ -1473,7 +1479,9 @@ mod tests {
         assert!(e.contains("AuthAccounts") && e.contains("sender"), "{e}");
         assert!(AMM_BID.check_for_account(ACCOUNT_B, &fields).is_ok());
 
-        let own = spec("AMMBid").prepare(&fields, 0).unwrap();
+        let own = spec("AMMBid")
+            .prepare_for_account(TEST_SENDER, &fields, 0)
+            .unwrap();
         let e = (AMM_BID.build_json)(&account, &own, 1).expect_err("sender as AuthAccount");
         assert!(e.to_string().contains("sender"), "{e}");
     }

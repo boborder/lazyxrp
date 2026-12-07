@@ -201,6 +201,8 @@ mod tests {
 
     /// With a wallet configured, keys reach the focused pane: the wallet first, then (after
     /// FocusNext) Tx History — `f` starts the filter and `m` pages.
+    ///
+    /// TC-362
     #[test]
     fn keys_reach_focused_tx_history_pane() {
         let mut tab = tab_with_signing(Some(crate::test_support::TEST_SEED), None);

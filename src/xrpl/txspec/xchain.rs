@@ -636,6 +636,7 @@ mod tests {
     use super::super::MAX_DROPS;
     use super::super::test_support::{credential, f, result_for, spec, wallet};
     use super::*;
+    use crate::xrpl::txspec::TEST_SENDER;
 
     const DOOR_A: &str = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh";
     const DOOR_B: &str = "rN7n7otQDd6FczFgLdSqtcsAUxDkw6fzRH";
@@ -1199,7 +1200,9 @@ mod tests {
             // Door-signed types need the signer as a door.
             fields.insert("XChainBridge".into(), xb.clone());
             let s = spec(tx_type);
-            let prepared = s.prepare(&fields, 0).expect("valid");
+            let prepared = s
+                .prepare_for_account(TEST_SENDER, &fields, 0)
+                .expect("valid");
             let j = (s.build_json)(&me, &prepared, 41).expect(tx_type);
             assert_eq!(j["TransactionType"], tx_type);
             assert_eq!(j["Account"], me.as_str());
@@ -1242,7 +1245,11 @@ mod tests {
         // IOU bridge: issues serialise as {currency, issuer}.
         let ib = format!("{me},USD:{ISSUER},{DOOR_B},USD:{DOOR_B}");
         let prepared = CREATE_BRIDGE
-            .prepare(&f(&[("XChainBridge", &ib), ("SignatureReward", "1")]), 0)
+            .prepare_for_account(
+                TEST_SENDER,
+                &f(&[("XChainBridge", &ib), ("SignatureReward", "1")]),
+                0,
+            )
             .unwrap();
         let j = (CREATE_BRIDGE.build_json)(&me, &prepared, 1).unwrap();
         assert_eq!(
@@ -1267,7 +1274,9 @@ mod tests {
         for (tx_type, mut fields) in samples() {
             fields.insert("XChainBridge".into(), xb.clone());
             let s = spec(tx_type);
-            let prepared = s.prepare(&fields, 0).expect("valid");
+            let prepared = s
+                .prepare_for_account(TEST_SENDER, &fields, 0)
+                .expect("valid");
             let blob = (s.sign)(
                 &wallet,
                 &me,
@@ -1342,7 +1351,9 @@ mod tests {
             ("XChainClaimID", "5"),
             ("Amount", &format!("USD:{ISSUER}:12.5")),
         ]);
-        let p = COMMIT.prepare(&fields, 0).expect("valid");
+        let p = COMMIT
+            .prepare_for_account(TEST_SENDER, &fields, 0)
+            .expect("valid");
         let blob = (COMMIT.sign)(
             &wallet,
             &me,
@@ -1368,15 +1379,21 @@ mod tests {
         let me = wallet().classic_address.clone();
         // `me` is neither door of this bridge.
         let not_door = f(&[("XChainBridge", &xrp_bridge()), ("SignatureReward", "1")]);
-        let p = CREATE_BRIDGE.prepare(&not_door, 0).unwrap();
+        let p = CREATE_BRIDGE
+            .prepare_for_account(TEST_SENDER, &not_door, 0)
+            .unwrap();
         let err = (CREATE_BRIDGE.build_json)(&me, &p, 1).unwrap_err();
         assert!(err.to_string().contains("AccountDoorMismatch"), "{err}");
         let modify = f(&[("XChainBridge", &xrp_bridge()), ("SignatureReward", "1")]);
-        let p = MODIFY_BRIDGE.prepare(&modify, 0).unwrap();
+        let p = MODIFY_BRIDGE
+            .prepare_for_account(TEST_SENDER, &modify, 0)
+            .unwrap();
         let err = (MODIFY_BRIDGE.build_json)(&me, &p, 1).unwrap_err();
         assert!(err.to_string().contains("AccountDoorMismatch"), "{err}");
         // As a door it builds.
-        let p = CREATE_BRIDGE.prepare(&not_door, 0).unwrap();
+        let p = CREATE_BRIDGE
+            .prepare_for_account(TEST_SENDER, &not_door, 0)
+            .unwrap();
         assert!((CREATE_BRIDGE.build_json)(DOOR_A, &p, 1).is_ok());
     }
 

@@ -353,13 +353,6 @@ impl TxSpec {
         Ok(prepared)
     }
 
-    /// Validate, then return the fields as signed: trimmed, blanks dropped, `Time` fields turned
-    /// into absolute Ripple-epoch seconds (`ripple_now` + duration). Call once per submit.
-    #[cfg(test)]
-    pub fn prepare(&self, fields: &Fields, ripple_now: u64) -> Result<Fields, String> {
-        self.prepare_inner(fields, ripple_now, None)
-    }
-
     /// Validate (including sender-dependent cross-field rules), trim, drop blanks, and turn `Time`
     /// fields into absolute Ripple-epoch seconds (`ripple_now` + duration). Call once per submit.
     pub fn prepare_for_account(
@@ -511,6 +504,10 @@ macro_rules! tx_fns {
 }
 pub(crate) use tx_fns;
 
+/// Sender for tests that do not care who signs; no fixture field value uses it.
+#[cfg(test)]
+pub(crate) const TEST_SENDER: &str = "rJrRMgiRgrU6hDF4pgu5DXQdWyPbY35ErN";
+
 #[cfg(test)]
 pub(super) mod test_support {
     use serde_json::{Value, json};
@@ -524,14 +521,7 @@ pub(super) mod test_support {
             .collect()
     }
 
-    pub(super) fn credential() -> crate::signing::SigningCredential {
-        crate::signing::credential_from_secrets(
-            Some(&secrecy::SecretString::from(crate::test_support::TEST_SEED)),
-            None,
-        )
-        .expect("credential")
-        .expect("seed set")
-    }
+    pub(super) use crate::test_support::credential;
 
     pub(super) fn wallet() -> xrpl::wallet::Wallet {
         credential().wallet().expect("wallet")
@@ -686,22 +676,25 @@ mod tests {
         ];
         let mut f = fields(&base);
         f.insert("Expiration".into(), "2h".into());
-        let p = offer.prepare(&f, 1_000).unwrap();
+        let p = offer.prepare_for_account(TEST_SENDER, &f, 1_000).unwrap();
         assert_eq!(p["Expiration"], "8200");
         assert_eq!(p["Amount"], "XRP:5");
         assert!(!p.contains_key("Owner"), "blank dropped");
         f.insert("Expiration".into(), "123456".into());
-        assert_eq!(offer.prepare(&f, 1_000).unwrap()["Expiration"], "123456");
+        assert_eq!(
+            offer.prepare_for_account(TEST_SENDER, &f, 1_000).unwrap()["Expiration"],
+            "123456"
+        );
         f.insert("Expiration".into(), "7d".into());
         assert!(
             offer
-                .prepare(&f, u64::from(u32::MAX))
+                .prepare_for_account(TEST_SENDER, &f, u64::from(u32::MAX))
                 .unwrap_err()
                 .contains("u32")
         );
         assert!(
             offer
-                .prepare(&fields(&[("Bogus", "1")]), 0)
+                .prepare_for_account(TEST_SENDER, &fields(&[("Bogus", "1")]), 0)
                 .unwrap_err()
                 .contains("unknown field")
         );
