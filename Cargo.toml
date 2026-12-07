@@ -7,7 +7,6 @@ description = "Terminal UI and CLI for the XRP Ledger: watch accounts, order boo
 authors = ["boborder"]
 license = "MIT"
 repository = "https://github.com/boborder/lazyxrp"
-homepage = "https://github.com/boborder/lazyxrp"
 documentation = "https://docs.rs/lazyxrp"
 readme = "README.md"
 keywords = ["xrpl", "xrp", "tui", "dex", "wallet"]
