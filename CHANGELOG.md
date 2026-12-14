@@ -4,6 +4,21 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 
+### Fixed
+
+- The status-bar price label shows the ticker (`XRP/RLUSD`) again; 0.11.0 showed the 40-char hex currency code for currencies longer than 3 characters.
+- The price poll now respects the RPC backoff like the other polls.
+
+### Changed
+
+- `[flare.fassets] expected_core_vault`, `[flare.smart_accounts] expected_operator` and `[flare.fassets] expected_tag_manager` are validated when the config is loaded (classic address / EVM address); a typo now fails at startup instead of at signing.
+- A malformed family seed is rejected when the signing credential is built (startup) instead of at signing time.
+- `-x book` rejects an IOU/IOU pair explicitly (one side must be XRP); before, one issuer was silently used for both sides.
+- The Oracle panel shows the price time as local date-time instead of raw unix seconds.
+- Dependencies: `serde` 1.0.229 → 1.0.230 (1.0.229 was yanked), `alloy` 2.7 → 2.8, GitHub Actions group bump; mise tools `rust` 1.100.1, `cargo-deny` 0.22.3, `vhs` 2.0.0, and `mise.lock` now also locks `hyperfine` / `vhs` for linux-x64.
+- `package.homepage` is removed from `Cargo.toml` (it duplicated `repository`).
+- Payment quote and submit share one IOU spec, so a half-set currency/issuer can no longer be quoted as XRP.
+
 ## [0.11.0] - 2026-12-08
 
 ### Fixed

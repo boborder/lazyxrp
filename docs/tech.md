@@ -101,6 +101,9 @@ Version requirements below reflect `Cargo.toml`; `Cargo.lock` is the authoritati
 | `FLARE_FEEDS` | Flare feed list for Overview / Market (comma-separated) |
 | `FLARE_FEED` | Legacy single-feed setting (only when `FLARE_FEEDS` is unset) |
 | `FLARE_EVM_KEY` | Flare EVM key (only when `[flare.fassets] execute=true`; the env name is `[flare.fassets] evm_key_env`): C3 `executeDirectMinting` (composer `7`, `-x fxrp-execute`), `fxrp-redeem`, `fxrp-tag-*` |
+| `FDC_VERIFIER_URL` | FDC verifier base URL for FDC proof retrieval (`-x fxrp-execute`); default per Flare network (`fdc-verifiers-mainnet` / `-testnet.flare.network`); must be `https://` |
+| `FDC_DA_URL` | FDC Data Availability layer base URL; default per Flare network (`flr-` / `ctn2-data-availability.flare.network`); must be `https://` |
+| `FDC_VERIFIER_API_KEY` | API key for the FDC verifier; unset uses the public all-zero key |
 | `LAZYXRP_CONFIG` | Explicit override of the config directory (`..` is rejected) |
 | `LAZYXRP_DATA` | Explicit override of the data directory |
 | `LAZYXRP_LOG_LEVEL` | Default filter for the file log (`EnvFilter` of `tracing-subscriber`) |
@@ -142,7 +145,7 @@ Flare keys in `config.toml` (details in [`architecture.md`](architecture.md) §6
   - `cargo run --bin lazyxrp -- -x info`
   - `cargo run --bin lazyxrp -- -x account <r-address>`
   - `cargo run --bin lazyxrp -- -x summary --account <r-address>`
-  - `cargo run --bin lazyxrp -- -x book --base XRP --quote USD --issuer <r-issuer> --limit 5`
+  - `cargo run --bin lazyxrp -- -x book --base XRP --quote USD --issuer <r-issuer> --limit 5` (one side must be XRP; IOU/IOU is rejected)
   - `cargo run --bin lazyxrp -- -x nfts <r-address>`
   - `cargo run --bin lazyxrp -- -x lines <r-address>`
   - `cargo run --bin lazyxrp -- -x amm --asset1 XRP --asset2 USD --issuer2 <r-issuer>`
@@ -153,6 +156,4 @@ Flare keys in `config.toml` (details in [`architecture.md`](architecture.md) §6
 
 ## 6. Technical constraints and notes
 
-- Around `tokio::spawn`, there are cases that hit a known Rust limitation (issue #100013).
-- The current implementation prioritizes build stability by adjusting how the XRPL background tasks are started.
 - On macOS, some dependencies may produce a link warning about "object built for a newer macOS version"; triage any fatal error separately.

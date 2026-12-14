@@ -23,13 +23,7 @@
 ```bash
 cargo test                # all tests
 cargo test <name>         # one case
-# CI gates (.github/workflows/ci.yml):
-cargo test --locked --all-features --workspace
-cargo fmt --all --check
-cargo clippy --locked --all-targets --all-features --workspace -- -D warnings
-cargo doc --locked --no-deps --document-private-items --all-features --workspace
-cargo audit
-cargo deny check
+mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.yml
 ```
 
 ## レジストリ
@@ -88,7 +82,7 @@ cargo deny check
 | TC-085-086 | P2 | `src/xrpl/types.rs` | asset_display_name — 既知の hex コード。不明はそのまま通す。`USD`/`XRP` に見える紛らわしいコードは hex + `…` で表示 |
 | TC-087 | P2 | `src/xrpl/poll.rs` | Poll トリガー — 短時間の連続発火をまとめる |
 | TC-088 | P0 | `src/xrpl/submit.rs` | Mainnet ガード: `--yes` なしではすべての submit 経路が拒否される（R-006）。テーブルに Smart Account instruction を含む |
-| TC-089/TC-144 | P0 | `src/xrpl/parse.rs`, `src/xrpl/poll.rs` | account_tx 結果のマッピング — not-found → 空の履歴（I-7）。アクションは append フラグに従う（Ok/Err × append のマトリクス） |
+| TC-089/TC-144 | P0 | `src/xrpl/parse.rs`, `src/xrpl/client.rs`, `src/xrpl/poll.rs` | account_tx 結果のマッピング — not-found → 空の履歴（I-7）。アクションは append フラグに従う（Ok/Err × append のマトリクス） |
 | TC-093 | P1 | `src/components/shared/tx_detail/mod.rs` | TxDetail の描画キャッシュ — 開いたときに無効化される |
 | TC-094 | P2 | `src/components/shared/tx_detail/parsers.rs` | TxDetail パーサーレジストリ — 必須タイプが揃い、重複なし |
 | TC-096-097 | P2 | `src/xrpl/parse.rs` | get_aggregate_price — 完全なレスポンス。trimmed_set 省略時 |
@@ -147,7 +141,7 @@ cargo deny check
 | TC-323 | P0 | `src/xrpl/txspec/xchain.rs` | XChain type ごとの署名済み blob が、互いに異なる Sequence 41 / Fee 13 / LastLedgerSequence 987654 と bridge オブジェクトでデコードされる |
 | TC-324 | P1 | `src/xrpl/txspec/xchain.rs` | ビルダーは crate のモデルルールを適用する: CreateBridge / ModifyBridge の署名者は door アカウントでなければならない |
 | TC-325 | P0 | `src/xrpl/txspec/xchain.rs` | typed 確認フレーズ: `BRIDGE`（CreateBridge）、`COMMIT`（XChainCommit / AccountCreateCommit）、`CLAIM`（XChainClaim）。Modify / CreateClaimID にはなし |
-| TC-329 | P1 | `src/components/shared/tx_detail/parsers.rs`, `src/xrpl/txspec/xchain.rs` | 6 つすべての XChain type に対する Tx History 詳細パーサー（カバレッジ "read"）。bridge は claim id とともにフラットな `lockDoor,lockIssue,issueDoor,issueIssue` 形式で描画される |
+| TC-329 | P1 | `src/coverage.rs` | TC-248 でカバー（6 つの XChain type を含むすべての Spec type に tx_detail パーサーがある）。重複のため個別テストは削除 |
 | TC-326 | P2 | `src/xrpl/txspec/xchain.rs` | `-x tx` の `Field=value` パースは `XChainBridge` / `XChainClaimID` を大文字小文字を区別せず解決する |
 | TC-327 | P0 | `src/xrpl/txspec/xchain.rs` | ローカル RPC モックに対する XChainCommit の汎用 submit: 不正な bridge は RPC に到達しない。`server_info` → `account_info` → `simulate` → `submit`、bridge と正規化済み claim id が simulate リクエストと署名済み blob に入る |
 | TC-328 | P1 | `src/xrpl/txspec/xchain.rs` | IOU bridge（issued currency の issue）が署名・デコードできる |
@@ -193,7 +187,7 @@ cargo deny check
 | TC-371 | P1 | `src/components/panels/wallet.rs` | コンポーザのピッカーは 1 つのテーブル（`ComposerKind`）: `composer_picker_shortcut_enter_esc_and_list_agree_for_every_entry` — 15 項目それぞれで、ショートカットキーと該当行での Enter が同じフォームを開き、Esc は同じ行に戻り、選択行は `⟩ [key] title` で描画される; `composer_kind_all_follows_declaration_order_with_unique_keys` — `ALL` が宣言順と一致し、ショートカットとタイトルが重複しない |
 | TC-372 | P1 | `src/xrpl/poll.rs` | `run_command` は各読み取りコマンドを自分の RPC に振り分け、ノードエラーをそのコマンドのラベルで報告する（`run_command_routes_each_read_to_its_rpc_and_label`）: `account_info`、`book_offers`、`account_nfts`、`account_lines`、`account_objects`、`account_tx`（最初のページと `TxHistoryMore`）。署名アカウント必須の読み取り（`account_offers`、`account_escrows`）は、資格情報がなければ「no signing credential」で拒否し RPC を発行しない。アカウントなしの `PaymentQuote` と鍵生成は、RPC なしで自分のアクションを返す |
 | TC-373 | P2 | `src/app.rs` | `poll_command_for` は poll タスクが担うアクションだけを、それぞれ自分のコマンドとして転送する（`poll_command_for_forwards_only_poll_task_actions`）。デバウンス付きのリフレッシュ（`RefreshAccount` など）や無関係なアクションは転送しない |
-| TC-374 | P1 | `src/lib.rs` | Flare サブコマンドは、何かがネットワークに届く前に拒否する（`run_flare_command_refuses_before_any_network_io`）: ペアにならない XRPL / Flare ネットワークの組（`fxrp-redeem`、`sa-call`、`fxrp-execute`。読み取り専用の `sa-status` は検査しない）、次に不正な XRPL トランザクションハッシュ、次に署名コマンドでの平文 http の Flare RPC。コマンド本体は live の Flare ノードが必要で、TC-337、TC-341 とそこに記録した CLI スモーク実行が担う |
+| TC-374 | P1 | `src/flare_cmd.rs` | Flare サブコマンドは、何かがネットワークに届く前に拒否する（`run_flare_command_refuses_before_any_network_io`）: ペアにならない XRPL / Flare ネットワークの組（`fxrp-redeem`、`sa-call`、`fxrp-execute`。読み取り専用の `sa-status` は検査しない）、次に不正な XRPL トランザクションハッシュ、次に署名コマンドでの平文 http の Flare RPC。コマンド本体は live の Flare ノードが必要で、TC-337、TC-341 とそこに記録した CLI スモーク実行が担う |
 | TC-367 | P0 | `src/components/panels/wallet.rs` | `fxrp_mint_composer_contract`（プリフィルの部分）: FXRP Mint コンポーザは署名者自身の personal account をプリフィルし、"your Smart Account personal account" の注記付きで全桁を表示する。別の XRPL アカウントの読み取り、または 300 s より古い読み取りの場合は recipient を空のままにする（R-019 / S-019） |
 | TC-300 | P0 | `src/xrpl/txspec/identity.rs` | Identity ファミリーのフィールド検証テーブル: CredentialType 64/65 バイト、URI 128/129、DID フィールド 256/257、少なくとも 1 つ必要なルール、Oracle の id / provider / asset class / series 10/11、domain id（長さ、hex、ゼロハッシュ）、AcceptedCredentials 10/11 |
 | TC-301 | P0 | `src/xrpl/txspec/mpt.rs` | MPT ファミリーのフィールド検証テーブル: TransferFee 50000/50001、AssetScale 255/256、MaximumAmount 0 / 1 / i64::MAX / +1、metadata 1024/1025、id 47/48/49、transfer-fee / domain / lock-unlock の組み合わせ |
@@ -276,7 +270,7 @@ cargo deny check
 | TC-175 | P1 | `src/lib.rs` | Flare RPC URL — `--allow-insecure-rpc` なしの `http://` は拒否。指定ありでも署名には使用不可 |
 | TC-176 | P1 | `src/signing.rs` | ノードが選んだ Fee が `MAX_NODE_FEE_DROPS` 超なら署名前に拒否（上限値ちょうどは受理） |
 | TC-177 | P1 | `src/xrpl/toml.rs`, `src/xrpl/safe_http.rs`, `src/xrpl/nft_image.rs` | toml ドメインは単純なホスト名のみ受理。プライベート/予約済みリテラル（`100.64/10`、`198.18/15`、`240/4` を含む）はリクエストなしで拒否 |
-| TC-178 | P1 | `src/components/shared/fmt.rs`, `src/xrpl/format.rs`, `src/flare.rs` | リモート由来のマルチバイト文字列 / NaN 金額 / 過大な uint256 で表示ヘルパーやソートが panic しない |
+| TC-178 | P1 | `src/components/shared/fmt.rs`, `src/components/tabs/nft.rs`, `src/xrpl/format.rs`, `src/flare.rs` | リモート由来のマルチバイト文字列 / NaN 金額 / 過大な uint256 で表示ヘルパーやソートが panic しない |
 | TC-364 | P1 | `src/xrpl/nft_image.rs`, `src/components/tabs/nft.rs` | `nft_uri_resolution_and_display`（`ipfs://`、`IPFS://`、`ipfs://ipfs/`、`/ipfs/`、素の CIDv0/v1 → 1 つのゲートウェイパス。`data:` URI は base64 のみデコード。IPFS URI は `https://ipfs.io/ipfs/…` として表示、他の URI は変更なし）。NFT タブの URI 列は幅対応（広い端末は URI 全体を表示、狭い端末は `…` で終わる、TC-178 のマルチバイトケース）および `nft_table_draw_sanitizes_and_truncates`（URI から制御文字 / bidi 文字を除去） |
 | TC-179 | P1 | `src/xrpl/client.rs` | 16 MiB 超のチャンク本文はストリーミング中に拒否 |
 | TC-180 | P2 | `src/xrpl/parse.rs` | submit エラーテキストと tx ハッシュから制御文字を除去 |

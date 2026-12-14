@@ -30,13 +30,16 @@ lazyxrp/
 ├── benchmark.sh           # benchmark runner (`mise run bench*`)
 ├── skills-lock.json       # lock for the vendored `.agents/skills/` (`npx skills update`)
 ├── .gitignore
-├── .cargo/audit.toml      # cargo-audit ignores; mirror of deny.toml
+├── .cargo/audit.toml      # cargo-audit ignores; mirror of the RUSTSEC ignores cargo-audit fails on
 ├── .config/
 │   ├── lazyxrp/config.toml                # sample user config (README: copy to the resolved config dir)
 │   └── lazyxrp-test/config.toml.example   # testnet rehearsal template (the copy is gitignored)
-├── .github/workflows/     # ci.yml / cd.yml / benchmark.yml
+├── .github/
+│   ├── workflows/         # ci.yml / cd.yml / benchmark.yml
+│   ├── dependabot.yml     # Cargo + GitHub Actions update PRs
+│   └── release.yml        # GitHub release-notes categories
 ├── src/
-│   ├── lib.rs                 # shared library (lazyxrp + rp binaries)
+│   ├── lib.rs                 # shared library: `run()` (lazyxrp) / `run_rp()` (rp)
 │   ├── main.rs                # thin `lazyxrp` binary entry
 │   ├── bin/
 │   │   └── rp.rs              # thin `rp` lookup binary entry
@@ -50,7 +53,7 @@ lazyxrp/
 │   ├── network.rs
 │   ├── signing.rs
 │   ├── flare.rs
-│   ├── flare_cmd.rs           # Flare EVM write commands (`-x fxrp-execute` / `fxrp-redeem` / `fxrp-tag-*` / `sa-*`)
+│   ├── flare_cmd.rs           # Flare CLI flow: gates + dispatch of `-x fxrp-execute` / `fxrp-redeem` / `fxrp-tag-*` / `sa-*`
 │   ├── fdc.rs                 # Flare Data Connector proof flow (`prove_xrp_payment`)
 │   ├── coverage.rs            # XRPL TX coverage SSOT (`-x coverage`)
 │   ├── test_support.rs        # test helpers (`#[cfg(test)]`)
@@ -127,6 +130,7 @@ lazyxrp/
 │               ├── format.rs
 │               └── parsers.rs
 ├── tests/
+│   ├── common/mod.rs          # shared integration-test helpers (`TempRoot`, …)
 │   ├── cli_smoke.rs           # binary boundary smoke
 │   └── testnet_e2e.rs         # opt-in live testnet/devnet writes
 ├── docs/
@@ -155,7 +159,7 @@ lazyxrp/
 └── .agents/skills/         # domain skills (xrpl-rust, flare-*) + verify-lazyxrp (PTY / CLI verification harness)
 ```
 
-**Docs naming:** every `docs/*.md` and `ROADMAP.md` has a Japanese twin `*-ja.md` in the same directory. The English file is canonical for agents. Any change to one MUST be made to the other in the same change, and the ID sets (TC/FR/NFR/S/R/I/P/F) MUST match.
+**Docs naming:** bilingual `*-ja.md` twins; rule in [`AGENTS.md`](../AGENTS.md) "Bilingual docs".
 
 ## 2. Root files
 
@@ -171,13 +175,14 @@ lazyxrp/
 - `SECURITY.md`: vulnerability reporting channel (GitHub private vulnerability reporting) and a summary of the safety model. Details and history are in `docs/security.md`.
 - `.env.example`: example `XRPL_*` environment variables. The app does not load `.env`; export values in the shell (optional; see `docs/tech.md` and the implementation for the full list).
 - `install.sh`: interactive installer (requires `curl` **or** `wget`). Prompts and messages are in English. `--help` lists the CLI (`--method cargo|binary`, `--install-rust` / `--no-install-rust`, `--install-mise` / `--no-install-mise`, `-q`). `CI=1` is equivalent to `-q`. Can append to the shell profile if PATH is not set. If the release archive contains `rp` it is installed; otherwise an `rp` → `lazyxrp` symlink is created. **Manual uninstall** is described by `--uninstall-help` (`lazyxrp --self-uninstall`, removing `INSTALL_DIR/rp`, etc.).
-- `mise.toml`: [mise](https://mise.jdx.dev/) tasks (`install`, `tags` (list), `tag-push` (manual tag fallback for emergencies), `bench` / `bench-fast` / `bench-ci` (benchmarks)). For the publish flow (CI detects the `Cargo.toml` version → auto-tag → CD publish) see [`maintenance.md`](maintenance.md).
+- `mise.toml`: [mise](https://mise.jdx.dev/) tools and tasks; task list in [`tech.md`](tech.md) §5. For the publish flow (CI detects the `Cargo.toml` version → auto-tag → CD publish) see [`maintenance.md`](maintenance.md).
 - `AGENTS.md`: project operating rules and execution contract (prohibitions, reading order). graphify structure output (`graphify-out/`) is gitignored and generated locally only.
 - `deny.toml`: cargo-deny configuration (advisories / licenses / bans / sources). Used by CI `security-advisories` and `mise run audit`.
 
 ## 3. Responsibilities under `src/`
 
 - `lib.rs`: library shared by both the `lazyxrp` and `rp` binaries. `run()` (TUI+CLI) and `run_rp()` (lookup only).
+- `flare_cmd.rs`: the Flare CLI flow (`-x fxrp-execute` / `fxrp-redeem` / `fxrp-tag-*` / `sa-*`): Flare write gates and per-subcommand functions, run before the XRPL client.
 - `coverage.rs`: XRPL TX type coverage (`rows()` = Existing / Spec (from `xrpl::txspec::registry()`) / Planned / Unsupported; reads come from tx_detail parser registration). `lazyxrp -x coverage` prints `markdown_table()`, and the drift test (TC-248) verifies the counts in ROADMAP.md "XRPL coverage" and the README.
 - `xrpl/txspec/`: declarative TX specs (`mod.rs` = `TxSpec` / `FieldSpec` / `FAMILIES` registry, validation, `prepare`; one file per family, see §1). Common submit is `submit::submit_generic_transaction`. How to add a type: `architecture.md` §2.1. `tests/testnet_e2e.rs` has an opt-in NFT mint → burn test.
 - `main.rs`: thin entry of the `lazyxrp` binary (`lazyxrp::run()`).

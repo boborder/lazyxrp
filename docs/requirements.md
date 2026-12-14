@@ -51,32 +51,6 @@ Product **requirements** (what). Behavioral design: [`architecture.md`](architec
 - `$LAZYXRP_CONFIG/config.toml` is used when `LAZYXRP_CONFIG` is set. Otherwise the lookup uses `$XDG_CONFIG_HOME/lazyxrp/config.toml` when `XDG_CONFIG_HOME` is set, then the platform default: `~/.config/lazyxrp/config.toml` on Linux/XDG systems, `~/Library/Application Support/lazyxrp/config.toml` on macOS, or `%LOCALAPPDATA%\lazyxrp\config.toml` on Windows.
 - Key bindings (global defaults in `config.default.toml`, details in [`DESIGN.md`](../DESIGN.md)) and XRPL connection settings (RPC/WS, currency, issuer, poll interval) are supported.
 
-## 4. Non-Functional Requirements
-
-### NFR-01: Responsiveness
-
-- With default settings, rendering and input do not stall, and the app never becomes unresponsive while monitoring.
-
-### NFR-02: Reliability
-
-- A transient RPC/WS failure does not abort the whole process immediately.
-- On exit, background tasks are cancelled and the TUI terminates cleanly.
-
-### NFR-03: Observability
-
-- Major events and errors can be logged.
-
-### NFR-04: Portability
-
-- Buildable on the development environment (macOS arm64).
-
-## 5. Constraints
-
-- Implementation language is Rust (Edition 2024).
-- Async runtime is Tokio.
-- UI libraries are Ratatui + Crossterm.
-- XRPL communication uses `xrpl-rust`.
-
 ### FR-08: NFT info retrieval
 
 - Fetch and show the monitored account's NFT list with `account_nfts`.
@@ -98,11 +72,6 @@ Product **requirements** (what). Behavioral design: [`architecture.md`](architec
 - Fetch and show the latest N transactions of the monitored account with `account_tx`.
 - Also available via the CLI command `tx-history <address> [--limit N]`.
 
-### FR-14: Account ledger objects (read)
-
-- Fetch objects tied to the monitored account (Check / Ticket / MPT / DID / Payment Channel / Escrow, etc.) with `account_objects` and show them by type in the TUI **Assets** tab (upper pane: misc, lower pane: channel/escrow).
-- A manual refresh (default key `o`) re-fetches immediately.
-
 ### FR-12: Network selection
 
 - The target can be switched with `--network mainnet|testnet|devnet|xahau|xahau-test`.
@@ -111,6 +80,23 @@ Product **requirements** (what). Behavioral design: [`architecture.md`](architec
 - Precedence: CLI flag > environment variable > config.toml > default (mainnet).
 - Within a TUI session, `<Ctrl-n>` cycles networks (not persisted to the config file). A custom RPC endpoint is kept when specified.
 - `xahau` is treated as a production chain, so the mainnet write guard (`--yes`) applies.
+
+### FR-13: Secret management
+
+- Signing credentials can be loaded with the following precedence:
+  1. CLI `--seed` / `--mnemonic`
+  2. The matching environment variables `XRPL_SEED` / `XRPL_MNEMONIC`
+  3. `[xrpl.signing] seed` / `mnemonic` in the resolved platform-specific `config.toml`
+- BIP39 mnemonics support secp256k1, BIP44 account index 0. Existing family seed behavior is preserved.
+- The risk of storing credentials in plain text in the config file is documented explicitly.
+- Running a write command with no credentials configured returns an explicit error message.
+- Write operations using credentials on mainnet show a confirmation prompt before execution.
+- The account info of the address derived from the credentials is shown in the TUI Account tab (guidance when unset, an error when invalid).
+
+### FR-14: Account ledger objects (read)
+
+- Fetch objects tied to the monitored account (Check / Ticket / MPT / DID / Payment Channel / Escrow, etc.) with `account_objects` and show them by type in the TUI **Assets** tab (upper pane: misc, lower pane: channel/escrow).
+- A manual refresh (default key `o`) re-fetches immediately.
 
 ### FR-15: Flare display level
 
@@ -142,17 +128,31 @@ Product **requirements** (what). Behavioral design: [`architecture.md`](architec
 - Spec'd families: NFT (NFTokenMint / Burn / CreateOffer / AcceptOffer / CancelOffer), account objects (Check ×3, TicketCreate, DepositPreauth, SignerListSet, Clawback), PaymentChannel ×3 + AMMCreate / Vote / Bid / Delete, XChain ×6, MPT ×4, and identity (Credential ×3, DID ×2, Oracle ×2, PermissionedDomain ×2); field rules per family: [`architecture.md`](architecture.md) §2.1. Irreversible or asset-moving operations require typed confirmation in the composer (e.g. `BURN` / `ACCEPT`). Assets tab `x` opens the Burn composer for the selected NFT with the NFTokenID pre-filled.
 - Support status is managed with `src/coverage.rs` as the SSOT, tracking per type read / TUI write / CLI write / status (Existing, Spec, Planned, Unsupported), and automated tests enforce that it matches the ROADMAP.md "XRPL coverage" table and the counts in the README (`lazyxrp -x coverage` prints the table).
 
-### FR-13: Secret management (Phase 3 groundwork)
+## 4. Non-Functional Requirements
 
-- Signing credentials can be loaded with the following precedence:
-  1. CLI `--seed` / `--mnemonic`
-  2. The matching environment variables `XRPL_SEED` / `XRPL_MNEMONIC`
-  3. `[xrpl.signing] seed` / `mnemonic` in the resolved platform-specific `config.toml`
-- BIP39 mnemonics support secp256k1, BIP44 account index 0. Existing family seed behavior is preserved.
-- The risk of storing credentials in plain text in the config file is documented explicitly.
-- Running a write command with no credentials configured returns an explicit error message.
-- Write operations using credentials on mainnet show a confirmation prompt before execution.
-- The account info of the address derived from the credentials is shown in the TUI Account tab (guidance when unset, an error when invalid).
+### NFR-01: Responsiveness
+
+- With default settings, rendering and input do not stall, and the app never becomes unresponsive while monitoring.
+
+### NFR-02: Reliability
+
+- A transient RPC/WS failure does not abort the whole process immediately.
+- On exit, background tasks are cancelled and the TUI terminates cleanly.
+
+### NFR-03: Observability
+
+- Major events and errors can be logged.
+
+### NFR-04: Portability
+
+- Buildable on the development environment (macOS arm64).
+
+## 5. Constraints
+
+- Implementation language is Rust (Edition 2024).
+- Async runtime is Tokio.
+- UI libraries are Ratatui + Crossterm.
+- XRPL communication uses `xrpl-rust`.
 
 ## 6. Development status
 
@@ -164,5 +164,5 @@ Product **requirements** (what). Behavioral design: [`architecture.md`](architec
 
 Pointers only; no new requirements. The ROADMAP is authoritative.
 
-- XRPL transaction types that are not writable: Planned: the Vault* family; Unsupported: types with no `xrpl-rust` typed model, XLS-66 Loan*, witness attestations, ConfidentialMPT*. See ROADMAP "XRPL coverage" (the table SSOT is `ROADMAP.md`, generated by `lazyxrp -x coverage`).
+- XRPL transaction types that are not writable: Planned: the Vault* family; Unsupported: types with no `xrpl-rust` typed model, XLS-66 Loan*, witness attestations, ConfidentialMPT*. See ROADMAP "XRPL coverage" (the SSOT is `src/coverage.rs`; the `ROADMAP.md` table is generated from it by `lazyxrp -x coverage`).
 - Flare items deferred: `0xFF`, a TUI for `sa-memo` / `sa-call`, FCC/PMW, OFT, and an own executor bot. See the Flare section of [`ROADMAP.md`](../ROADMAP.md).

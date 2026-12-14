@@ -101,6 +101,9 @@
 | `FLARE_FEEDS` | Overview / Market 用 Flare フィード一覧（カンマ区切り） |
 | `FLARE_FEED` | 旧互換の単一フィード指定（`FLARE_FEEDS` 未設定時のみ） |
 | `FLARE_EVM_KEY` | Flare EVM 鍵（`[flare.fassets] execute=true` 時のみ。env 名は `[flare.fassets] evm_key_env`）: C3 `executeDirectMinting`（composer `7`、`-x fxrp-execute`）、`fxrp-redeem`、`fxrp-tag-*` |
+| `FDC_VERIFIER_URL` | FDC proof 取得（`-x fxrp-execute`）用の FDC verifier ベース URL。既定は Flare ネットワーク別（`fdc-verifiers-mainnet` / `-testnet.flare.network`）。`https://` 必須 |
+| `FDC_DA_URL` | FDC Data Availability layer のベース URL。既定は Flare ネットワーク別（`flr-` / `ctn2-data-availability.flare.network`）。`https://` 必須 |
+| `FDC_VERIFIER_API_KEY` | FDC verifier の API キー。未設定時は公開用の全ゼロキーを使う |
 | `LAZYXRP_CONFIG` | 設定ディレクトリの明示オーバーライド（`..` は拒否） |
 | `LAZYXRP_DATA` | データディレクトリの明示オーバーライド |
 | `LAZYXRP_LOG_LEVEL` | ファイルログの既定フィルタ（`tracing-subscriber` の `EnvFilter`） |
@@ -142,7 +145,7 @@ TUI セッション内の `<Ctrl-n>` は `Network::next_network()` で XRPL ネ�
   - `cargo run --bin lazyxrp -- -x info`
   - `cargo run --bin lazyxrp -- -x account <r-address>`
   - `cargo run --bin lazyxrp -- -x summary --account <r-address>`
-  - `cargo run --bin lazyxrp -- -x book --base XRP --quote USD --issuer <r-issuer> --limit 5`
+  - `cargo run --bin lazyxrp -- -x book --base XRP --quote USD --issuer <r-issuer> --limit 5`（片側は XRP。IOU 同士は拒否）
   - `cargo run --bin lazyxrp -- -x nfts <r-address>`
   - `cargo run --bin lazyxrp -- -x lines <r-address>`
   - `cargo run --bin lazyxrp -- -x amm --asset1 XRP --asset2 USD --issuer2 <r-issuer>`
@@ -153,6 +156,4 @@ TUI セッション内の `<Ctrl-n>` は `Network::next_network()` で XRPL ネ�
 
 ## 6. 技術的制約・注意点
 
-- `tokio::spawn` 周辺で Rust の既知制限（issue #100013）に当たるケースがある。
-- 現行実装では XRPL バックグラウンドタスク起動経路を調整してビルド安定化を優先している。
 - macOS で一部依存に「newer macOS version でビルドされた object」のリンク警告が出る場合があるが、致命エラーは別途切り分ける。

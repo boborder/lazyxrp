@@ -34,7 +34,7 @@
 
 **変更履歴:** 利用者に見える変更は、その変更のコミットで `CHANGELOG.md` の `## [Unreleased]` に追記する。
 
-**ドキュメントは二言語:** `docs/*.md` と `ROADMAP.md` はすべて日本語の対 `*-ja.md` を持つ。エージェントが参照する原文は英語版。片方を変更したら同じ変更でもう片方も変更し、ID 集合（TC/FR/NFR/S/R/I/P/F）を一致させる。自動チェックはないため、編集時に `X.md` と `X-ja.md` の ID 集合を比較する（例: 両方に `grep -o "TC-[0-9]*"`）。
+**ドキュメントは二言語:** ルールは [`AGENTS.md`](../AGENTS.md)「Bilingual docs」。
 
 **通常リリース手順:** `mise run release <x.y.z>`（main・clean worktree・未使用タグ・`[Unreleased]` に項目があることを検査 → `Cargo.toml` bump + `Cargo.lock` 同期 + `CHANGELOG.md` の `[Unreleased]` を `[x.y.z] - 日付` に確定し compare リンク更新 → lint / test → `chore: release <x.y.z>` を 1 コミット。push はしない）→ `git push` → CI 全緑 → auto-tag がタグ作成 → CD 公開（目安: push から crates.io まで約 11 分。内訳は CI 約 1 分、ビルド 4〜6.5 分、crates.io 公開 約 3.5 分）。手動タグは auto-tag が重複を検知して skip するため原則不要。
 

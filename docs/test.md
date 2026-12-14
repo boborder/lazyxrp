@@ -23,13 +23,7 @@
 ```bash
 cargo test                # all tests
 cargo test <name>         # one case
-# CI gates (.github/workflows/ci.yml):
-cargo test --locked --all-features --workspace
-cargo fmt --all --check
-cargo clippy --locked --all-targets --all-features --workspace -- -D warnings
-cargo doc --locked --no-deps --document-private-items --all-features --workspace
-cargo audit
-cargo deny check
+mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.yml
 ```
 
 ## Registry
@@ -88,7 +82,7 @@ cargo deny check
 | TC-085-086 | P2 | `src/xrpl/types.rs` | asset_display_name — known hex codes; unknown passthrough; lookalike codes (would display as `USD`/`XRP`) shown as hex + `…` |
 | TC-087 | P2 | `src/xrpl/poll.rs` | Poll trigger — coalesces rapid bursts |
 | TC-088 | P0 | `src/xrpl/submit.rs` | Mainnet guard: all submit paths reject without `--yes` (R-006); table includes Smart Account instruction |
-| TC-089/TC-144 | P0 | `src/xrpl/parse.rs`, `src/xrpl/poll.rs` | account_tx result mapping — not-found → empty history (I-7); action follows append flag (Ok/Err × append matrix) |
+| TC-089/TC-144 | P0 | `src/xrpl/parse.rs`, `src/xrpl/client.rs`, `src/xrpl/poll.rs` | account_tx result mapping — not-found → empty history (I-7); action follows append flag (Ok/Err × append matrix) |
 | TC-093 | P1 | `src/components/shared/tx_detail/mod.rs` | TxDetail render cache — invalidated on open |
 | TC-094 | P2 | `src/components/shared/tx_detail/parsers.rs` | TxDetail parser registry — required types, no duplicates |
 | TC-096-097 | P2 | `src/xrpl/parse.rs` | get_aggregate_price — full response; trimmed_set omitted |
@@ -147,7 +141,7 @@ cargo deny check
 | TC-323 | P0 | `src/xrpl/txspec/xchain.rs` | Signed blob per XChain type decodes with distinct Sequence 41 / Fee 13 / LastLedgerSequence 987654 and the bridge object |
 | TC-324 | P1 | `src/xrpl/txspec/xchain.rs` | Builder applies the crate model rules: CreateBridge / ModifyBridge signer must be a door account |
 | TC-325 | P0 | `src/xrpl/txspec/xchain.rs` | Typed confirm phrases: `BRIDGE` (CreateBridge), `COMMIT` (XChainCommit / AccountCreateCommit), `CLAIM` (XChainClaim); none on Modify / CreateClaimID |
-| TC-329 | P1 | `src/components/shared/tx_detail/parsers.rs`, `src/xrpl/txspec/xchain.rs` | Tx History detail parser for all 6 XChain types (coverage "read"); bridge rendered in the flat `lockDoor,lockIssue,issueDoor,issueIssue` form with claim id |
+| TC-329 | P1 | `src/coverage.rs` | Covered by TC-248 (every Spec type, incl. the 6 XChain types, has a tx_detail parser); the separate test was removed as a duplicate |
 | TC-326 | P2 | `src/xrpl/txspec/xchain.rs` | `-x tx` `Field=value` parsing resolves `XChainBridge` / `XChainClaimID` case-insensitively |
 | TC-327 | P0 | `src/xrpl/txspec/xchain.rs` | Generic submit of XChainCommit vs local RPC mock: invalid bridge never reaches RPC; `server_info` → `account_info` → `simulate` → `submit`, bridge + normalised claim id in simulate request and signed blob |
 | TC-328 | P1 | `src/xrpl/txspec/xchain.rs` | IOU bridge (issued-currency issues) signs and decodes |
@@ -193,7 +187,7 @@ cargo deny check
 | TC-371 | P1 | `src/components/panels/wallet.rs` | Composer picker is one table (`ComposerKind`): `composer_picker_shortcut_enter_esc_and_list_agree_for_every_entry` — for each of the 15 entries the shortcut key and Enter on its row open the same form, Esc returns to that same row, and the selected row is drawn as `⟩ [key] title`; `composer_kind_all_follows_declaration_order_with_unique_keys` — `ALL` matches declaration order, no duplicate shortcut or title |
 | TC-372 | P1 | `src/xrpl/poll.rs` | `run_command` routes each read command to its own RPC and reports a node error under that command's label (`run_command_routes_each_read_to_its_rpc_and_label`): `account_info`, `book_offers`, `account_nfts`, `account_lines`, `account_objects`, `account_tx` (first page and `TxHistoryMore`); the signing-account reads (`account_offers`, `account_escrows`) refuse with "no signing credential" and make no RPC without one; `PaymentQuote` without an account and key generation answer with their own action without any RPC |
 | TC-373 | P2 | `src/app.rs` | `poll_command_for` forwards only the actions the poll task serves, each as its own command (`poll_command_for_forwards_only_poll_task_actions`); the debounced refreshes (`RefreshAccount`, …) and unrelated actions are not forwarded |
-| TC-374 | P1 | `src/lib.rs` | A Flare subcommand refuses before anything reaches the network (`run_flare_command_refuses_before_any_network_io`): an XRPL / Flare network pair that does not pair (`fxrp-redeem`, `sa-call`, `fxrp-execute`; read-only `sa-status` is not checked), then a malformed XRPL transaction hash, then a plain-http Flare RPC for a signing command. The command bodies themselves need a live Flare node and are covered by TC-337, TC-341 and the CLI smoke runs recorded there |
+| TC-374 | P1 | `src/flare_cmd.rs` | A Flare subcommand refuses before anything reaches the network (`run_flare_command_refuses_before_any_network_io`): an XRPL / Flare network pair that does not pair (`fxrp-redeem`, `sa-call`, `fxrp-execute`; read-only `sa-status` is not checked), then a malformed XRPL transaction hash, then a plain-http Flare RPC for a signing command. The command bodies themselves need a live Flare node and are covered by TC-337, TC-341 and the CLI smoke runs recorded there |
 | TC-367 | P0 | `src/components/panels/wallet.rs` | `fxrp_mint_composer_contract` (prefill part): the FXRP Mint composer prefills the signer's own personal account and renders it in full with the "your Smart Account personal account" note; a read for another XRPL account or one older than 300 s leaves the recipient empty (R-019 / S-019) |
 | TC-300 | P0 | `src/xrpl/txspec/identity.rs` | Identity family field validation tables: CredentialType 64/65 bytes, URI 128/129, DID fields 256/257, at-least-one rules, Oracle id / provider / asset class / series 10/11, domain id (length, hex, zero hash), AcceptedCredentials 10/11 |
 | TC-301 | P0 | `src/xrpl/txspec/mpt.rs` | MPT family field validation tables: TransferFee 50000/50001, AssetScale 255/256, MaximumAmount 0 / 1 / i64::MAX / +1, metadata 1024/1025, id 47/48/49, transfer-fee / domain / lock-unlock combinations |
@@ -276,7 +270,7 @@ cargo deny check
 | TC-175 | P1 | `src/lib.rs` | Flare RPC URL — `http://` rejected without `--allow-insecure-rpc`; refused for signing even with it |
 | TC-176 | P1 | `src/signing.rs` | Node-chosen Fee > `MAX_NODE_FEE_DROPS` rejected before signing (cap itself accepted) |
 | TC-177 | P1 | `src/xrpl/toml.rs`, `src/xrpl/safe_http.rs`, `src/xrpl/nft_image.rs` | toml domain accepts only plain hostnames; private/reserved literals (incl. `100.64/10`, `198.18/15`, `240/4`) refused with no request |
-| TC-178 | P1 | `src/components/shared/fmt.rs`, `src/xrpl/format.rs`, `src/flare.rs` | Remote multibyte strings / NaN amounts / oversized uint256 do not panic display helpers or sort |
+| TC-178 | P1 | `src/components/shared/fmt.rs`, `src/components/tabs/nft.rs`, `src/xrpl/format.rs`, `src/flare.rs` | Remote multibyte strings / NaN amounts / oversized uint256 do not panic display helpers or sort |
 | TC-364 | P1 | `src/xrpl/nft_image.rs`, `src/components/tabs/nft.rs` | `nft_uri_resolution_and_display` (`ipfs://`, `IPFS://`, `ipfs://ipfs/`, `/ipfs/`, bare CIDv0/v1 → one gateway path; `data:` URIs decode base64 only; IPFS URIs are displayed as `https://ipfs.io/ipfs/…`, other URIs unchanged); NFT tab URI column is width-aware (wide terminal shows the whole URI, narrow one ends in `…`, TC-178 multibyte case) and `nft_table_draw_sanitizes_and_truncates` (control / bidi characters stripped from the URI) |
 | TC-179 | P1 | `src/xrpl/client.rs` | Chunked body over 16 MiB is rejected while streaming |
 | TC-180 | P2 | `src/xrpl/parse.rs` | Control characters stripped from submit error text and tx hash |

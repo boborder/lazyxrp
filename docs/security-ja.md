@@ -4,7 +4,7 @@
 
 **Role:** セキュリティ設計・機密管理（S-xxx / R-xxx、I-1〜I-11 のレビュー記録）。
 
-Generated: 2026-05-01 | Scope: コードベース全体（`src/`、`install.sh`、`docs/`）
+Last updated: 2026-12-15 | Scope: コードベース全体（`src/`、`install.sh`、`docs/`）
 
 このファイルは **セキュリティレビュー指摘（S-xxx）** と **実装リスク（R-xxx）** を追跡する（下表）。不変条件 ID（I-1〜I-11）は `docs/` とコードの両方から参照される。
 
@@ -16,12 +16,12 @@ Generated: 2026-05-01 | Scope: コードベース全体（`src/`、`install.sh`�
 | I-4 | `XRPL_SEED` / `XRPL_MNEMONIC` は `Config::new()` が poll / UI タスクを spawn する前に一度だけ取り出して env から除去（`take_secret_env`）。以降 `remove_var` は呼ばれない。Linux では起動時の `/proc/self/environ` ブロックは書き換わらず、同一 uid の読み手には見え続ける（既知の限界） | `config/mod.rs` |
 | I-5 | 設定優先順位: CLI > env > user `config.toml` > 組み込みデフォルト（`config/defaults.rs`。`config.default.toml` が供給するのはキーバインドのみ）。資格情報は上位ソースが seed / mnemonic のどちらかを設定したら下位ソースの両方を破棄（同一階層で両方設定は `credential_from_secrets` がエラー） | `lib.rs` resolve 関数 + `config/mod.rs` (`layer_credentials`, `apply_cli_credentials`) |
 | I-6 | WebSocket の ledger close トリガーは直前の poll から `MIN_POLL_INTERVAL`（10 s）以内なら poll しない。定期 tick は `poll_interval_ms`（下限 500 ms）に従う | `poll.rs` `drive_poll_loop` |
-| I-7 | `account_tx` の not-found は空リスト（エラーにしない） | `poll.rs` |
+| I-7 | `account_tx` の not-found は空リスト（エラーにしない） | `xrpl/client.rs` |
 | I-8 | `Tui::drop` は端末を復元し、drop 中に panic しない | `tui.rs` |
 | I-9 | `TAB_TITLES` とパネルの数・順序が一致（`App::new` の `debug_assert_eq!`）。パネル追加時は同じ変更で更新 | `app.rs` |
 | I-10 | `TxRow` の `ArcValue` JSON を `Arc::make_mut` しない | `xrpl/types.rs`（規約） |
 | I-11 | 全 RPC は `tokio::time::timeout(RPC_TIMEOUT, …)` で包む | `poll.rs` / `client.rs` |
-| — | 署名は family seed **または** BIP39 mnemonic（`credential_from_secrets`）。mnemonic を seed に変換しない | `signing.rs` |
+| — | 署名は family seed **または** BIP39 mnemonic（`credential_from_secrets`）。mnemonic を seed に変換しない。不正な family seed は署名時ではなく credential 生成時（起動時）に拒否 | `signing.rs` |
 
 ## S-xxx ↔ R-xxx 相互参照
 

@@ -4,7 +4,7 @@
 
 **Role:** Security design and secret handling (review records for S-xxx / R-xxx and I-1 to I-11).
 
-Generated: 2026-05-01 | Scope: Full codebase (`src/`, `install.sh`, `docs/`)
+Last updated: 2026-12-15 | Scope: Full codebase (`src/`, `install.sh`, `docs/`)
 
 This file tracks **security review findings (S-xxx)** and **implementation risks (R-xxx)** (table below). Invariant IDs (I-1 to I-11) are referenced across `docs/` and the code:
 
@@ -16,12 +16,12 @@ This file tracks **security review findings (S-xxx)** and **implementation risks
 | I-4 | `XRPL_SEED` / `XRPL_MNEMONIC` are taken out once by `Config::new()` before the poll / UI tasks are spawned, and removed from the env (`take_secret_env`). `remove_var` never runs afterwards. On Linux the startup `/proc/self/environ` block is not rewritten and stays visible to readers with the same uid (known limitation) | `config/mod.rs` |
 | I-5 | Config precedence: CLI > env > user `config.toml` > built-in defaults (`config/defaults.rs`; `config.default.toml` supplies only keybindings). For credentials, once a higher source sets either seed or mnemonic, both from lower sources are discarded (setting both at the same level is an error in `credential_from_secrets`) | resolve functions in `lib.rs` + `config/mod.rs` (`layer_credentials`, `apply_cli_credentials`) |
 | I-6 | A WebSocket ledger-close trigger never polls sooner than `MIN_POLL_INTERVAL` (10 s) after the last poll; the scheduled tick follows `poll_interval_ms` (floor 500 ms) | `poll.rs` `drive_poll_loop` |
-| I-7 | `account_tx` not-found is an empty list (not an error) | `poll.rs` |
+| I-7 | `account_tx` not-found is an empty list (not an error) | `xrpl/client.rs` |
 | I-8 | `Tui::drop` restores the terminal and does not panic during drop | `tui.rs` |
 | I-9 | `TAB_TITLES` matches the panels in count and order (`debug_assert_eq!` in `App::new`). When adding a panel, update it in the same change | `app.rs` |
 | I-10 | Never `Arc::make_mut` the `ArcValue` JSON of a `TxRow` | `xrpl/types.rs` (convention) |
 | I-11 | Every RPC is wrapped in `tokio::time::timeout(RPC_TIMEOUT, …)` | `poll.rs` / `client.rs` |
-| — | Signing uses a family seed **or** a BIP39 mnemonic (`credential_from_secrets`). A mnemonic is never converted into a seed | `signing.rs` |
+| — | Signing uses a family seed **or** a BIP39 mnemonic (`credential_from_secrets`). A mnemonic is never converted into a seed. A malformed family seed is rejected when the credential is built (startup), not at signing | `signing.rs` |
 
 ## S-xxx ↔ R-xxx cross-reference
 
@@ -122,7 +122,7 @@ The open structural issues (splitting `poll.rs`, migrating the Action error type
 14 leads from the source audit were checked in order and the following were fixed (tests in `docs/test.md` TC-175 to TC-182).
 
 - **Flare RPC https enforcement and signing refusal (S-015 extension, R-014)**: `FLARE_RPC_URL` / the preset are checked by `lib.rs::check_flare_endpoint`. `http://` is rejected without `--allow-insecure-rpc`, and if signing credentials exist (XRPL seed/mnemonic or the Flare EVM key env) it is rejected even with `--allow-insecure-rpc`. Because the Flare RPC answer decides the Core Vault destination, since 2026-10-11 nothing is signed unless it matches `[flare.fassets] expected_core_vault` (a value the operator verified through another channel) (`flare::check_core_vault`; unset is also rejected). All Minting Tag Manager writes (`fxrp-tag-reserve`, `fxrp-tag-set`, `fxrp-tag-transfer`) likewise require `[flare.fassets] expected_tag_manager`, an EVM address verified out of band; unset or a mismatch with the RPC answer is refused (`flare::check_tag_manager`, protecting against the selector `0xa9059cbb` collision between `IMintingTagManager::transfer` and ERC-20 `transfer`).
-- **Cap on node-decided Fee**: a Fee above `signing::MAX_NODE_FEE_DROPS` (2 XRP = 2,000,000 drops) is rejected before signing (`sequence_fee_ledger_from_simulate` on the simulate path, for both the TUI and CLI `Send`). CLI `Send` also requires simulate (nothing is signed unless `tesSUCCESS`), and the balance check uses `checked_add` for `amount + fee`. Since 2026-10-11, `parse::check_simulate_bound_to_request` (inside `simulate_tx_requiring_tes_success`, common to all writes) also checks that the simulate `Sequence` equals the requested value and that `LastLedgerSequence` is at most `ledger_index + MAX_LLS_WINDOW` (100). Residual: the window is based on the node's own `ledger_index`.
+- **Cap on node-decided Fee**: a Fee above `signing::MAX_NODE_FEE_DROPS` (2 XRP = 2,000,000 drops) is rejected before signing (`sequence_fee_ledger_from_simulate` on the simulate path, for both the TUI and CLI `Send`). CLI `Send` also requires simulate (nothing is signed unless `tesSUCCESS`), and the balance check uses `checked_add` for `amount + fee`. Since 2026-10-11, `parse::check_simulate_bound_to_request` (inside `simulate_tx_requiring_tes_success`, common to all writes) also checks that the simulate `Sequence` equals the requested value and that `LastLedgerSequence` is greater than `ledger_index` and at most `ledger_index + MAX_LLS_WINDOW` (100). Residual: the window is based on the node's own `ledger_index`.
 - **`xrp-ledger.toml` fetching (S-012 extension)**: the manifest-derived domain is restricted to ASCII hostnames only, and the same guarded fetch as NFT images is used (`safe_http::fetch_via`/`client_for_url`: private/loopback rejected, DNS pinned, re-inspected on each redirect, 1 MiB cap).
 - **DNS-pinning bypass via proxy**: `client_for_url` uses `.no_proxy()`. **In an environment that requires HTTP(S)_PROXY, fetching NFT images and toml fails (fail closed)**. The private check gained `100.64/10`, `192.0.0.0/24`, `198.18/15` and `240/4`.
 - **`--watch` (view-only startup, 2026-10-11, TC-234–235)**: `lib::resolve_credentials` skips key decoding and clears `Secrets` immediately when `--account` or `-x` is supplied, and otherwise derives the watch address and drops all secrets (the seed / mnemonic / `flare_evm_key` moved from `Config` by `take_secrets()`) via `lib::enter_watch_mode`. The TUI shows no Wallet (composer, key generation), and no credential is passed to the poll task. `-x` signing subcommands are rejected before any RPC.

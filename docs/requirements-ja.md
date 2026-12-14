@@ -51,32 +51,6 @@
 - `LAZYXRP_CONFIG` 設定時は `$LAZYXRP_CONFIG/config.toml` を利用すること。未設定時は `XDG_CONFIG_HOME` があれば `$XDG_CONFIG_HOME/lazyxrp/config.toml`、なければ OS 既定（Linux/XDG は `~/.config/lazyxrp/config.toml`、macOS は `~/Library/Application Support/lazyxrp/config.toml`、Windows は `%LOCALAPPDATA%\lazyxrp\config.toml`）を探索すること。
 - キーバインド（グローバル既定は `config.default.toml`、詳細は [`DESIGN.md`](../DESIGN.md)）と XRPL 接続情報（RPC/WS、通貨、issuer、poll 間隔）を扱えること。
 
-## 4. 非機能要件（Non-Functional Requirements）
-
-### NFR-01: 応答性
-
-- 既定設定で描画と入力が途切れず、監視中に操作不能にならないこと。
-
-### NFR-02: 信頼性
-
-- RPC/WS の一時失敗時にプロセス全体が即時異常終了しないこと。
-- 終了時にバックグラウンド処理をキャンセルし、TUI を正常終了できること。
-
-### NFR-03: 可観測性
-
-- 主要イベントとエラーをログ出力できること。
-
-### NFR-04: 可搬性
-
-- 開発環境（macOS arm64）でビルド可能であること。
-
-## 5. 制約
-
-- 実装言語は Rust（Edition 2024）。
-- 非同期実行基盤は Tokio。
-- UI ライブラリは Ratatui + Crossterm。
-- XRPL 通信は `xrpl-rust` を利用する。
-
 ### FR-08: NFT 情報取得
 
 - `account_nfts` で監視アカウントの NFT 一覧を取得し表示すること。
@@ -98,11 +72,6 @@
 - `account_tx` で監視アカウントの最新 N 件のトランザクション履歴を取得し表示すること。
 - CLI コマンド `tx-history <address> [--limit N]` でも出力できること。
 
-### FR-14: アカウント ledger objects（読み取り）
-
-- `account_objects` で監視アカウントに紐づくオブジェクト（Check / Ticket / MPT / DID / Payment Channel / Escrow 等）を取得し、TUI の **Assets** タブ（上段: misc、下段: channel/escrow）で種別に応じて表示すること。
-- 手動リフレッシュ（既定キー `o`）で即時再取得できること。
-
 ### FR-12: ネットワーク選択
 
 - `--network mainnet|testnet|devnet|xahau|xahau-test` で接続先を切り替えられること。
@@ -111,6 +80,23 @@
 - 優先順位: CLI フラグ > 環境変数 > config.toml > デフォルト（mainnet）。
 - TUI セッション内で `<Ctrl-n>` によりネットワークを循環切替できること（設定ファイルへは永続化しない）。カスタム RPC 指定時はエンドポイントを維持すること。
 - `xahau` は本番チェーンとして mainnet 書き込みガード（`--yes`）が適用されること。
+
+### FR-13: シークレット管理
+
+- 署名用資格情報は次の優先順位で読み込めること。
+  1. CLI `--seed` / `--mnemonic`
+  2. 対応する環境変数 `XRPL_SEED` / `XRPL_MNEMONIC`
+  3. 解決された OS 別の `config.toml` にある `[xrpl.signing] seed` / `mnemonic`
+- BIP39 mnemonic は secp256k1、BIP44 account index 0 に対応すること。family seed の既存動作を維持すること。
+- 設定ファイルに平文保存する場合のリスクをドキュメントに明記すること。
+- 資格情報が設定されていない状態で書き込み系コマンドを実行した場合、明示的なエラーメッセージを返すこと。
+- mainnet で資格情報を利用する書き込み系操作は、実行前に確認プロンプトを表示すること。
+- 資格情報から導出したアドレスのアカウント情報を TUI の Account タブに表示すること（未設定時は案内、無効時はエラー表示）。
+
+### FR-14: アカウント ledger objects（読み取り）
+
+- `account_objects` で監視アカウントに紐づくオブジェクト（Check / Ticket / MPT / DID / Payment Channel / Escrow 等）を取得し、TUI の **Assets** タブ（上段: misc、下段: channel/escrow）で種別に応じて表示すること。
+- 手動リフレッシュ（既定キー `o`）で即時再取得できること。
 
 ### FR-15: Flare 表示レベル
 
@@ -142,17 +128,31 @@
 - spec 化済みの family: NFT（NFTokenMint / Burn / CreateOffer / AcceptOffer / CancelOffer）、account objects（Check ×3、TicketCreate、DepositPreauth、SignerListSet、Clawback）、PaymentChannel ×3 + AMMCreate / Vote / Bid / Delete、XChain ×6、MPT ×4、identity（Credential ×3、DID ×2、Oracle ×2、PermissionedDomain ×2）。family ごとのフィールド規則: [`architecture-ja.md`](architecture-ja.md) §2.1。不可逆または資産を動かす操作は composer で型付き確認（例: `BURN` / `ACCEPT`）を必須とすること。Assets タブ `x` で選択 NFT の Burn composer を NFTokenID 入力済みで開けること。
 - 対応状況は `src/coverage.rs` を SSOT として、種別ごとの read / TUI write / CLI write / status（Existing・Spec・Planned・Unsupported）を管理し、ROADMAP.md「XRPL coverage」表および README の件数と自動テストで一致を強制すること（`lazyxrp -x coverage` が表を出力）。
 
-### FR-13: シークレット管理（Phase 3 準備基盤）
+## 4. 非機能要件（Non-Functional Requirements）
 
-- 署名用資格情報は次の優先順位で読み込めること。
-  1. CLI `--seed` / `--mnemonic`
-  2. 対応する環境変数 `XRPL_SEED` / `XRPL_MNEMONIC`
-  3. 解決された OS 別の `config.toml` にある `[xrpl.signing] seed` / `mnemonic`
-- BIP39 mnemonic は secp256k1、BIP44 account index 0 に対応すること。family seed の既存動作を維持すること。
-- 設定ファイルに平文保存する場合のリスクをドキュメントに明記すること。
-- 資格情報が設定されていない状態で書き込み系コマンドを実行した場合、明示的なエラーメッセージを返すこと。
-- mainnet で資格情報を利用する書き込み系操作は、実行前に確認プロンプトを表示すること。
-- 資格情報から導出したアドレスのアカウント情報を TUI の Account タブに表示すること（未設定時は案内、無効時はエラー表示）。
+### NFR-01: 応答性
+
+- 既定設定で描画と入力が途切れず、監視中に操作不能にならないこと。
+
+### NFR-02: 信頼性
+
+- RPC/WS の一時失敗時にプロセス全体が即時異常終了しないこと。
+- 終了時にバックグラウンド処理をキャンセルし、TUI を正常終了できること。
+
+### NFR-03: 可観測性
+
+- 主要イベントとエラーをログ出力できること。
+
+### NFR-04: 可搬性
+
+- 開発環境（macOS arm64）でビルド可能であること。
+
+## 5. 制約
+
+- 実装言語は Rust（Edition 2024）。
+- 非同期実行基盤は Tokio。
+- UI ライブラリは Ratatui + Crossterm。
+- XRPL 通信は `xrpl-rust` を利用する。
 
 ## 6. 開発ステータス
 
@@ -164,5 +164,5 @@
 
 本節はポインタのみで、新しい要件は含まない。正は ROADMAP。
 
-- 書き込みできない XRPL トランザクション種別は次のとおり。Planned は Vault* ファミリー、Unsupported は `xrpl-rust` に型付きモデルがないもの、XLS-66 Loan*、witness attestations、ConfidentialMPT*。ROADMAP「XRPL coverage」を参照（表の SSOT は `ROADMAP.md`、`lazyxrp -x coverage` で生成）。
+- 書き込みできない XRPL トランザクション種別は次のとおり。Planned は Vault* ファミリー、Unsupported は `xrpl-rust` に型付きモデルがないもの、XLS-66 Loan*、witness attestations、ConfidentialMPT*。ROADMAP「XRPL coverage」を参照（SSOT は `src/coverage.rs`。`ROADMAP.md` の表はそこから `lazyxrp -x coverage` で生成）。
 - 見送り中の Flare 項目: `0xFF`、`sa-memo` / `sa-call` の TUI 化、FCC/PMW、OFT、独自 executor bot。[`ROADMAP-ja.md`](../ROADMAP-ja.md) の Flare セクションを参照。

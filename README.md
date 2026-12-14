@@ -239,17 +239,7 @@ cargo run --bin lazyxrp -- --network testnet -x info
 # FLARE_RPC_URL=https://flare-api.flare.network/ext/C/rpc
 ```
 
-CI (`.github/workflows/ci.yml`):
-
-```bash
-cargo test --locked --all-features --workspace
-cargo fmt --all --check
-cargo clippy --locked --all-targets --all-features --workspace -- -D warnings
-cargo doc --locked --no-deps --document-private-items --all-features --workspace
-cargo audit
-cargo deny check
-```
-
+Before pushing, run `mise run gates` (lint + test + doc). The authoritative CI gate list is [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
 ## Contributing
 

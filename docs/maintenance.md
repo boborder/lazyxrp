@@ -34,7 +34,7 @@ Publishing is a tag-driven automated release. `version` in `Cargo.toml` is the S
 
 **Changelog:** for user-visible changes, add an entry under `## [Unreleased]` in `CHANGELOG.md` in the same commit as the change.
 
-**Docs are bilingual:** every `docs/*.md` and `ROADMAP.md` has a Japanese twin `*-ja.md`; the English file is canonical for agents. Any change to one must be made to the other in the same change, and the ID sets (TC/FR/NFR/S/R/I/P/F) must match. There is no automated check; compare the ID sets of `X.md` and `X-ja.md` when editing (e.g. `grep -o "TC-[0-9]*"` on both).
+**Docs are bilingual:** rule in [`AGENTS.md`](../AGENTS.md) "Bilingual docs".
 
 **Normal release procedure:** `mise run release <x.y.z>` (checks main, clean worktree, unused tag, and that `[Unreleased]` has entries → `Cargo.toml` bump + `Cargo.lock` sync + finalizes `[Unreleased]` in `CHANGELOG.md` as `[x.y.z] - date` and updates the compare links → lint / test → one `chore: release <x.y.z>` commit. It does not push) → `git push` → all CI green → auto-tag creates the tag → CD publishes (rule of thumb: about 11 minutes from push to crates.io; CI about 1 min, build 4–6.5 min, crates.io publish about 3.5 min). A manual tag is generally unnecessary because auto-tag detects the duplicate and skips.
 
