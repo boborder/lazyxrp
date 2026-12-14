@@ -748,11 +748,11 @@ Install from source instead:
     while IFS= read -r member; do
         case "$member" in
             "" ) continue ;;
-            */* | *..* | /* | ./*/* )
+            */* | *..* )
                 spinner_stop
                 die "Refusing unsafe tar member: ${member}"
                 ;;
-            "${BIN_NAME}" | "rp" | "./${BIN_NAME}" | "./rp" ) ;;
+            "${BIN_NAME}" | "rp" ) ;;
             * )
                 spinner_stop
                 die "Unexpected tar member: ${member} (expected ${BIN_NAME} and optional rp)"

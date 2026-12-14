@@ -37,17 +37,14 @@ jobs:
           toolchain: stable
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: Install mise tools (hyperfine)
+      - name: Install mise tools (hyperfine, cargo-bloat)
         uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
           install: true
+          install_args: hyperfine cargo:cargo-bloat
 
       - name: Install benchmark helpers
-        run: |
-          sudo apt-get update && sudo apt-get install -y bc jq
-          if ! command -v cargo-bloat >/dev/null 2>&1; then
-            cargo install cargo-bloat --locked
-          fi
+        run: sudo apt-get update && sudo apt-get install -y bc jq
 
       - name: Run benchmark suite
         run: |
