@@ -35,9 +35,9 @@ const MAX_AUTH_ACCOUNTS: usize = 4;
 /// rippled `AMM_MAX_TRADING_FEE` (1/100,000; 1000 = 1 %).
 const MAX_TRADING_FEE: u32 = 1000;
 
-const CLAIM_FLAGS: &[(&str, u32)] = &[("renew", 0x0001_0000), ("close", 0x0002_0000)];
 const RENEW: u32 = 0x0001_0000;
 const CLOSE: u32 = 0x0002_0000;
+const CLAIM_FLAGS: &[(&str, u32)] = &[("renew", RENEW), ("close", CLOSE)];
 
 pub static SPECS: &[TxSpec] = &[
     CHANNEL_CREATE,

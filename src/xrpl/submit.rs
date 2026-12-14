@@ -338,16 +338,6 @@ pub(super) async fn submit_account_set_transaction(
         );
         return;
     }
-    let Some(wallet) = resolve_submit_wallet(
-        network,
-        params.skip_mainnet_prompt,
-        signing_credential,
-        "production network: restart lazyxrp with --yes to allow AccountSet writes",
-        submit_err,
-        action_tx,
-    ) else {
-        return;
-    };
 
     let tick_size = if params.tick_size.trim().is_empty() {
         None
@@ -396,10 +386,12 @@ pub(super) async fn submit_account_set_transaction(
         tick_size,
         transfer_rate,
     };
-    run_submit_with_wallet(
+    run_submit(
         rpc,
         network,
-        &wallet,
+        params.skip_mainnet_prompt,
+        signing_credential,
+        "production network: restart lazyxrp with --yes to allow AccountSet writes",
         action_tx,
         SubmitPlan {
             submit_err,
@@ -594,10 +586,7 @@ pub(super) async fn submit_offer_cancel_transaction(
 
 /// Seconds since the Ripple epoch, from the local clock (simulate rejects a past FinishAfter).
 pub(super) fn ripple_now_secs() -> u64 {
-    let unix = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    unix.saturating_sub(super::RIPPLE_EPOCH_UNIX as u64)
+    super::types::unix_now_secs().saturating_sub(super::RIPPLE_EPOCH_UNIX as u64)
 }
 
 pub(super) async fn submit_escrow_create_transaction(
@@ -1073,17 +1062,10 @@ pub(super) async fn submit_payment_transaction(
     signing_credential: Option<&crate::signing::SigningCredential>,
 ) {
     let submit_err = Action::PaymentSubmitErr;
-    if params.iou_currency.is_some() != params.iou_issuer.is_some() {
-        send_action(
-            action_tx,
-            submit_err("IOU payment requires both currency and issuer".into()),
-        );
-        return;
-    }
     let iou = params
-        .iou_currency
-        .as_deref()
-        .zip(params.iou_issuer.as_deref());
+        .iou
+        .as_ref()
+        .map(|i| (i.currency.as_str(), i.issuer.as_str()));
     if let Err(e) = signing::validate_payment_input(
         &params.destination,
         &params.amount,
@@ -1122,7 +1104,6 @@ pub(super) async fn submit_payment_transaction(
         return;
     }
     let destination_resolved = destination.classic;
-    let destination_tag = params.destination_tag.or(destination.destination_tag);
     let Some(wallet) = resolve_submit_wallet(
         network,
         params.skip_mainnet_prompt,
@@ -1151,10 +1132,9 @@ pub(super) async fn submit_payment_transaction(
     let payment = signing::PaymentSpec {
         destination: &destination_resolved,
         amount_spec: params.amount.trim(),
-        iou_currency: params.iou_currency.as_deref(),
-        iou_issuer: params.iou_issuer.as_deref(),
+        iou,
         send_max_spec: params.send_max.as_deref(),
-        destination_tag,
+        destination_tag: destination.destination_tag,
         memo_data: None,
     };
     simulate_then_finalize(
@@ -1511,18 +1491,18 @@ pub(super) async fn quote_payment(
     source: &str,
     params: PaymentQuoteParams,
 ) -> Result<String, String> {
-    let is_iou = params.iou_currency.is_some() && params.iou_issuer.is_some();
-    let source_currency = super::format::quote_source_currency(&params.send_max, is_iou)?;
+    let source_currency =
+        super::format::quote_source_currency(&params.send_max, params.iou.is_some())?;
     let destination = resolve_payment_destination(params.destination.trim())
         .map_err(|e| e.to_string())?
         .classic;
-    let dest_amount = match (&params.iou_currency, &params.iou_issuer) {
-        (Some(currency), Some(issuer)) => serde_json::json!({
-            "currency": currency,
-            "issuer": issuer,
+    let dest_amount = match &params.iou {
+        Some(iou) => serde_json::json!({
+            "currency": iou.currency,
+            "issuer": iou.issuer,
             "value": params.amount.trim(),
         }),
-        _ => serde_json::json!(
+        None => serde_json::json!(
             xrp_to_drops(params.amount.trim())
                 .map_err(|e| format!("amount: {e}"))?
                 .to_string()
@@ -1639,21 +1619,9 @@ mod tests {
         use serde_json::{Value, json};
         use tokio::net::TcpListener;
 
-        const GENESIS: &str = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh";
+        const GENESIS: &str = rpc_mock::ACCOUNT;
         fn result_for(method: &str) -> Value {
             match method {
-                "server_info" => json!({"info": {"network_id": 1, "validated_ledger": {"seq": 1}}}),
-                "account_info" => json!({"account_data": {
-                    "Account": GENESIS, "Balance": "10000000", "Sequence": 7,
-                    "OwnerCount": 0, "Flags": 0
-                }}),
-                "simulate" => json!({
-                    "engine_result": "tesSUCCESS",
-                    // rippled 3.4.1 shape: no LastLedgerSequence; filled from ledger_index (TC-200).
-                    "ledger_index": 80_000_000,
-                    "tx_json": {"Sequence": 7, "Fee": "12"}
-                }),
-                "submit" => json!({"engine_result": "tesSUCCESS", "tx_json": {"hash": "ABC"}}),
                 "ripple_path_find" => json!({
                     "alternatives": [
                         {"paths_computed": [], "source_amount": "2000000"},
@@ -1662,7 +1630,7 @@ mod tests {
                     "destination_account": GENESIS,
                     "destination_amount": {"currency": "USD", "issuer": GENESIS, "value": "10"}
                 }),
-                other => panic!("unexpected local RPC method: {other}"),
+                other => rpc_mock::base_node(other),
             }
         }
 
@@ -1684,9 +1652,7 @@ mod tests {
             PaymentSubmitParams {
                 destination: GENESIS.into(),
                 amount: "1".into(),
-                iou_currency: None,
-                iou_issuer: None,
-                destination_tag: None,
+                iou: None,
                 send_max: None,
                 skip_mainnet_prompt: false,
                 network: Network::Testnet,
@@ -1731,8 +1697,10 @@ mod tests {
             PaymentQuoteParams {
                 destination: GENESIS.into(),
                 amount: "10".into(),
-                iou_currency: Some("USD".into()),
-                iou_issuer: Some(GENESIS.into()),
+                iou: Some(crate::xrpl::IouSpec {
+                    currency: "USD".into(),
+                    issuer: GENESIS.into(),
+                }),
                 send_max: String::new(),
                 slippage_bps: 100,
             },
@@ -1790,26 +1758,15 @@ mod tests {
         use serde_json::{Value, json};
         use tokio::net::TcpListener;
 
-        const GENESIS: &str = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh";
+        const GENESIS: &str = rpc_mock::ACCOUNT;
         fn result_for(method: &str) -> Value {
             match method {
-                "server_info" => json!({"info": {"network_id": 1, "validated_ledger": {"seq": 1}}}),
-                "account_info" => json!({"account_data": {
-                    "Account": GENESIS, "Balance": "100000000", "Sequence": 7,
-                    "OwnerCount": 0, "Flags": 0
-                }}),
-                "simulate" => json!({
-                    "engine_result": "tesSUCCESS",
-                    "ledger_index": 80_000_000,
-                    "tx_json": {"Sequence": 7, "Fee": "12"}
-                }),
-                "submit" => json!({"engine_result": "tesSUCCESS", "tx_json": {"hash": "ABC"}}),
                 "account_objects" => json!({"account_objects": [{
                     "LedgerEntryType": "Escrow", "Account": GENESIS, "Destination": GENESIS,
                     "Amount": "1000000", "FinishAfter": 800, "PreviousTxnID": "EE"
                 }]}),
                 "tx" => json!({"tx_json": {"Sequence": 0, "TicketSequence": 30}}),
-                other => panic!("unexpected local RPC method: {other}"),
+                other => rpc_mock::base_node(other),
             }
         }
 
@@ -1890,26 +1847,14 @@ mod tests {
         use serde_json::{Value, json};
         use tokio::net::TcpListener;
 
-        const GENESIS: &str = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh";
         const ISS: &str = "rJrRMgiRgrU6hDF4pgu5DXQdWyPbY35ErN";
         const LP: &str = "03930D02208264E2E40EC1B0C09E4DB96EE197B1";
         fn result_for(method: &str) -> Value {
             match method {
-                "server_info" => json!({"info": {"network_id": 1, "validated_ledger": {"seq": 1}}}),
-                "account_info" => json!({"account_data": {
-                    "Account": GENESIS, "Balance": "100000000", "Sequence": 7,
-                    "OwnerCount": 0, "Flags": 0
-                }}),
                 "amm_info" => json!({"amm": {"lp_token": {
                     "currency": LP, "issuer": ISS, "value": "100"
                 }}}),
-                "simulate" => json!({
-                    "engine_result": "tesSUCCESS",
-                    "ledger_index": 80_000_000,
-                    "tx_json": {"Sequence": 7, "Fee": "12"}
-                }),
-                "submit" => json!({"engine_result": "tesSUCCESS", "tx_json": {"hash": "ABC"}}),
-                other => panic!("unexpected local RPC method: {other}"),
+                other => rpc_mock::base_node(other),
             }
         }
 
@@ -1999,21 +1944,11 @@ mod tests {
         use xrpl::core::addresscodec::classic_address_to_xaddress;
         use xrpl::core::binarycodec::decode;
 
-        const GENESIS: &str = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh";
+        const GENESIS: &str = rpc_mock::ACCOUNT;
         fn result_for(method: &str) -> Value {
             match method {
-                "server_info" => json!({"info": {"network_id": 1, "validated_ledger": {"seq": 1}}}),
-                "account_info" => json!({"account_data": {
-                    "Account": GENESIS, "Balance": "100000000", "Sequence": 7,
-                    "OwnerCount": 0, "Flags": 0
-                }}),
-                "simulate" => json!({
-                    "engine_result": "tesSUCCESS",
-                    "ledger_index": 80_000_000,
-                    "tx_json": {"Sequence": 7, "Fee": "200000"}
-                }),
-                "submit" => json!({"engine_result": "tesSUCCESS", "tx_json": {"hash": "ABC"}}),
-                other => panic!("unexpected local RPC method: {other}"),
+                "simulate" => rpc_mock::simulate_ok("200000"),
+                other => rpc_mock::base_node(other),
             }
         }
 
@@ -2076,20 +2011,15 @@ mod tests {
         use serde_json::{Value, json};
         use tokio::net::TcpListener;
 
-        const GENESIS: &str = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh";
+        const GENESIS: &str = rpc_mock::ACCOUNT;
         fn result_for(method: &str) -> Value {
             match method {
-                "server_info" => json!({"info": {"network_id": 1, "validated_ledger": {"seq": 1}}}),
-                "account_info" => json!({"account_data": {
-                    "Account": GENESIS, "Balance": "10000000", "Sequence": 7,
-                    "OwnerCount": 0, "Flags": 0
-                }}),
                 "simulate" => json!({
                     "engine_result": "tecUNFUNDED_PAYMENT",
                     "engine_result_message": "Insufficient XRP balance to send.",
                     "tx_json": {}
                 }),
-                other => panic!("unexpected local RPC method: {other}"),
+                other => rpc_mock::base_node(other),
             }
         }
 
@@ -2105,9 +2035,7 @@ mod tests {
             PaymentSubmitParams {
                 destination: GENESIS.into(),
                 amount: "1".into(),
-                iou_currency: None,
-                iou_issuer: None,
-                destination_tag: None,
+                iou: None,
                 send_max: None,
                 skip_mainnet_prompt: false,
                 network: Network::Testnet,
@@ -2161,30 +2089,13 @@ mod tests {
     #[tokio::test]
     async fn smart_account_instruction_pays_pinned_operator_with_instruction_memo() {
         use crate::test_support::rpc_mock;
-        use serde_json::{Value, json};
+        use serde_json::json;
         use tokio::net::TcpListener;
         use xrpl::core::binarycodec::decode;
 
-        fn result_for(method: &str) -> Value {
-            match method {
-                "server_info" => json!({"info": {"network_id": 1, "validated_ledger": {"seq": 1}}}),
-                "account_info" => json!({"account_data": {
-                    "Account": "rSigner", "Balance": "10000000", "Sequence": 7,
-                    "OwnerCount": 0, "Flags": 0
-                }}),
-                "simulate" => json!({
-                    "engine_result": "tesSUCCESS",
-                    "ledger_index": 80_000_000,
-                    "tx_json": {"Sequence": 7, "Fee": "12"}
-                }),
-                "submit" => json!({"engine_result": "tesSUCCESS", "tx_json": {"hash": "ABC"}}),
-                other => panic!("unexpected local RPC method: {other}"),
-            }
-        }
-
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
         let url = format!("http://{}", listener.local_addr().expect("addr"));
-        let server = tokio::spawn(rpc_mock::serve(listener, 8, result_for));
+        let server = tokio::spawn(rpc_mock::serve(listener, 8, rpc_mock::base_node));
         let rpc = RpcClient::connect(&url).expect("rpc client");
         let credential = test_credential();
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -2440,9 +2351,7 @@ mod tests {
                             PaymentSubmitParams {
                                 destination: GENESIS.into(),
                                 amount: "0.001".into(),
-                                iou_currency: None,
-                                iou_issuer: None,
-                                destination_tag: None,
+                                iou: None,
                                 send_max: None,
                                 skip_mainnet_prompt: false,
                                 network: Network::Mainnet,
@@ -2913,9 +2822,7 @@ mod tests {
                             PaymentSubmitParams {
                                 destination: GENESIS.into(),
                                 amount: "0.001".into(),
-                                iou_currency: None,
-                                iou_issuer: None,
-                                destination_tag: None,
+                                iou: None,
                                 send_max: None,
                                 skip_mainnet_prompt: true,
                                 network: Network::Mainnet,
@@ -3006,18 +2913,8 @@ mod tests {
 
         fn result_for(method: &str) -> Value {
             match method {
-                "server_info" => json!({"info": {"network_id": 1, "validated_ledger": {"seq": 1}}}),
-                "account_info" => json!({"account_data": {
-                    "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "Balance": "10000000",
-                    "Sequence": 7, "OwnerCount": 0, "Flags": 0
-                }}),
-                "simulate" => json!({
-                    "engine_result": "tesSUCCESS",
-                    "ledger_index": 80_000_000,
-                    "tx_json": {"Sequence": 7, "Fee": "15"}
-                }),
-                "submit" => json!({"engine_result": "tesSUCCESS", "tx_json": {"hash": "ABC"}}),
-                other => panic!("unexpected local RPC method: {other}"),
+                "simulate" => rpc_mock::simulate_ok("15"),
+                other => rpc_mock::base_node(other),
             }
         }
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
@@ -3218,40 +3115,31 @@ mod tests {
         }
     }
 
+    /// AccountSet input errors come before the wallet check: a bad tick size with no credential
+    /// reports the tick size, not the missing credential.
     #[tokio::test]
-    async fn payment_rejects_half_set_iou_before_rpc() {
-        const DEST: &str = "rrrrrrrrrrrrrrrrrrrrrhoLvTp";
+    async fn account_set_reports_input_errors_before_wallet() {
         let rpc = RpcClient::connect("http://127.0.0.1:1").expect("rpc client");
-        let credential = test_credential();
-        for (iou_currency, iou_issuer) in [
-            (Some("USD".to_string()), None),
-            (None, Some(DEST.to_string())),
-        ] {
-            let (tx, mut rx) = mpsc::unbounded_channel();
-            submit_payment_transaction(
-                &rpc,
-                &Network::Testnet,
-                PaymentSubmitParams {
-                    destination: DEST.into(),
-                    amount: "1".into(),
-                    iou_currency,
-                    iou_issuer,
-                    destination_tag: None,
-                    send_max: None,
-                    skip_mainnet_prompt: false,
-                    network: Network::Testnet,
-                },
-                &tx,
-                Some(&credential),
-            )
-            .await;
-            match rx.try_recv() {
-                Ok(Action::PaymentSubmitErr(m)) => {
-                    assert!(m.contains("both currency and issuer"), "{m}");
-                }
-                other => panic!("expected PaymentSubmitErr, got {other:?}"),
-            }
-            assert!(rx.try_recv().is_err(), "exactly one action");
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        submit_account_set_transaction(
+            &rpc,
+            &Network::Testnet,
+            AccountSetSubmitParams {
+                set_flag: None,
+                clear_flag: None,
+                domain_ascii: String::new(),
+                tick_size: "x".into(),
+                transfer_rate: String::new(),
+                skip_mainnet_prompt: false,
+                network: Network::Testnet,
+            },
+            &tx,
+            None,
+        )
+        .await;
+        match rx.try_recv() {
+            Ok(Action::AccountSetSubmitErr(m)) => assert!(m.contains("tick size"), "{m}"),
+            other => panic!("expected AccountSetSubmitErr, got {other:?}"),
         }
     }
 }

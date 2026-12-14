@@ -85,11 +85,9 @@ impl FlareFtsoPanel {
             return;
         }
 
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
+        let now = crate::xrpl::unix_now_secs();
         let rows = self.prices.iter().map(|fp| {
-            let (age, stale) = feed_age(now, fp.timestamp);
+            let (age, stale) = feed_age(now, fp.timestamp_unix_secs);
             let age_style = if stale {
                 theme::warning_style()
             } else {

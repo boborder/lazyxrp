@@ -94,7 +94,7 @@ mod tests {
         assert_eq!(short_hex("ééééééééééééééééééé", 3, 3), "ééé…ééé");
     }
 
-    /// TC: backoff starts at 2, doubles each step, and caps at 60 secs.
+    /// Backoff starts at 2, doubles each step, and caps at 60 secs.
     #[test]
     fn next_backoff_secs_progression() {
         assert_eq!(next_backoff_secs(0), 2);
@@ -108,7 +108,7 @@ mod tests {
     }
 
     /// TC-004-005: json_str nested path / missing path
-    /// TC: json_str returns the string at the nested path, or "" when missing.
+    /// Json_str returns the string at the nested path, or "" when missing.
     #[test]
     fn json_str_path_access() {
         let present = json!({"a": {"b": "hello"}});
@@ -120,7 +120,7 @@ mod tests {
     }
 
     /// TC-006-007: json_u32 number / string coercion, missing or non-numeric is zero
-    /// TC: json_u32 coerces numbers and string numbers, else returns 0.
+    /// Json_u32 coerces numbers and string numbers, else returns 0.
     #[test]
     fn json_u32_coercion() {
         let number = json!({"a": 42});

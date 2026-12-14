@@ -110,8 +110,6 @@ pub struct App {
     action_rx: mpsc::UnboundedReceiver<Action>,
     poll_tx: mpsc::UnboundedSender<PollCommand>,
     /// Lets unit tests read the poll commands `App::new` queues; `run` replaces the channel.
-    #[cfg(test)]
-    test_poll_rx: Option<mpsc::UnboundedReceiver<PollCommand>>,
     rpc_server: String,
     ws_server: String,
     watch_account: String,
@@ -220,12 +218,8 @@ impl App {
             ws_url: ws_server,
         } = endpoints;
         let (action_tx, action_rx) = mpsc::unbounded_channel();
-        let (poll_tx, poll_rx) = mpsc::unbounded_channel();
-        // `run` replaces this channel; only unit tests keep the receiver to inspect what was queued.
-        #[cfg(test)]
-        let test_poll_rx = Some(poll_rx);
-        #[cfg(not(test))]
-        drop(poll_rx);
+        // `run` replaces this channel with one the poll task reads.
+        let (poll_tx, _) = mpsc::unbounded_channel();
         let (net_tx, _net_rx) = watch::channel(network);
         let (tab_tx, _tab_rx) = watch::channel(0usize);
         // Keep wallet UI / config network aligned with the resolved CLI/env network.
@@ -290,8 +284,6 @@ impl App {
             action_tx,
             action_rx,
             poll_tx,
-            #[cfg(test)]
-            test_poll_rx,
             rpc_server,
             ws_server,
             watch_account,
@@ -329,8 +321,6 @@ impl App {
         let (poll_tx, poll_rx) = mpsc::unbounded_channel();
         let (poll_trigger_tx, poll_trigger_rx) = mpsc::unbounded_channel();
         self.poll_tx = poll_tx;
-        #[cfg(test)]
-        drop(self.test_poll_rx.take());
         let cancel = CancellationToken::new();
 
         let book_pair = BookPair::from_config(&self.config.xrpl);
@@ -732,12 +722,12 @@ impl App {
         if self.toml_inflight.insert(domain.to_string()) {
             let domain = domain.to_string();
             let expected_pubkey = expected_pubkey.to_string();
-            let tx = self.action_tx.clone();
+            let action_tx = self.action_tx.clone();
             tokio::spawn(async move {
                 let fetched =
                     fetch_xrpl_toml_with_meta(&domain, &expected_pubkey, Duration::from_secs(10))
                         .await;
-                if tx
+                if action_tx
                     .send(Action::XrplTomlFetched {
                         domain,
                         status: fetched.status,
@@ -977,11 +967,12 @@ mod tests {
     async fn refresh_keys_send_poll_commands_debounced() -> color_eyre::Result<()> {
         for (key, expected) in [('r', PollCommand::Account), ('b', PollCommand::Book)] {
             let mut app = test_app().await?;
+            let (poll_tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            app.poll_tx = poll_tx;
             for _ in 0..2 {
                 app.on_key_event(KeyEvent::new(KeyCode::Char(key), KeyModifiers::empty()))?;
                 app.drain_and_dispatch_actions(None)?;
             }
-            let rx = app.test_poll_rx.as_mut().expect("test receiver");
             assert_eq!(rx.try_recv().expect("first press enqueues"), expected);
             assert!(rx.try_recv().is_err(), "second press must be debounced");
         }

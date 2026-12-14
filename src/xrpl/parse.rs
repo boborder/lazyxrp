@@ -164,7 +164,7 @@ pub(crate) fn parse_aggregate_price_value(value: &Value) -> color_eyre::Result<A
     Ok(AggregatePrice {
         entire_set: entire,
         trimmed_set,
-        time,
+        time_unix_secs: time,
         base_asset: String::new(),
         quote_asset: String::new(),
     })
@@ -842,8 +842,7 @@ mod tests {
         assert_eq!(parse_amm_lp_token(&json!({"result": {"amm": {}}})), None);
     }
 
-    /// `account_tx` pages: rows and direction, the paging marker, and the empty page for an unknown
-    /// account.
+    /// `account_tx` pages: rows and direction, and the paging marker (also on a page with no rows).
     ///
     /// TC-016
     ///
@@ -1518,7 +1517,7 @@ mod tests {
         assert_eq!(price.entire_set.standard_deviation, "0.0012");
         assert_eq!(price.trimmed_set.as_ref().unwrap().mean, "0.5233");
         assert_eq!(price.trimmed_set.as_ref().unwrap().size, 2);
-        assert_eq!(price.time, 1715779200);
+        assert_eq!(price.time_unix_secs, 1715779200);
 
         let no_trim = json!({
             "result": {
@@ -1533,6 +1532,6 @@ mod tests {
         let price = parse_aggregate_price_value(&no_trim).expect("should parse without trim");
         assert_eq!(price.entire_set.mean, "1.0");
         assert!(price.trimmed_set.is_none());
-        assert_eq!(price.time, 0);
+        assert_eq!(price.time_unix_secs, 0);
     }
 }

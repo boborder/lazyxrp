@@ -9,6 +9,18 @@ use crate::network::Network;
 /// Seconds between Unix epoch (1970-01-01) and Ripple epoch (2000-01-01).
 pub(crate) const RIPPLE_EPOCH_UNIX: i64 = 946_684_800;
 
+/// Ripple-epoch seconds → Unix seconds; saturates instead of wrapping on absurd inputs.
+pub(crate) fn ripple_to_unix(secs: u64) -> i64 {
+    RIPPLE_EPOCH_UNIX.saturating_add(i64::try_from(secs).unwrap_or(i64::MAX))
+}
+
+/// Current Unix time in seconds (0 if the clock is before 1970).
+pub(crate) fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 /// Newtype wrapper so `Arc<serde_json::Value>` can derive `Serialize`/`Deserialize`.
 ///
 /// # Immutability contract
@@ -133,12 +145,8 @@ impl DunlSummary {
 
     /// Whole days until blob expiry (negative if already expired).
     pub fn days_until_expiry(&self) -> Option<i64> {
-        let expiry_unix =
-            RIPPLE_EPOCH_UNIX.saturating_add(self.expiration_ripple.min(i64::MAX as u64) as i64);
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?
-            .as_secs() as i64;
+        let expiry_unix = ripple_to_unix(self.expiration_ripple);
+        let now = i64::try_from(unix_now_secs()).ok()?;
         // Euclidean division: truncation would report a blob that expired hours ago as 0 days.
         Some((expiry_unix - now).div_euclid(86_400))
     }
@@ -248,7 +256,7 @@ pub struct RipplePathFindResult {
 /// Key generation result (local via `signing::generate_wallet_keys_local`).
 ///
 /// Security: `Debug` redacts `master_seed` / `master_seed_hex`.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 pub struct GeneratedWalletKeys {
     /// Family seed (base58, starts with `s`).
     pub master_seed: String,
@@ -388,7 +396,8 @@ pub struct PriceStats {
 pub struct AggregatePrice {
     pub entire_set: PriceStats,
     pub trimmed_set: Option<PriceStats>,
-    pub time: u64,
+    #[serde(rename = "time")]
+    pub time_unix_secs: u64,
     pub base_asset: String,
     pub quote_asset: String,
 }
@@ -398,7 +407,8 @@ pub struct AggregatePrice {
 pub struct FlareFeedPrice {
     pub pair: String,
     pub price: String,
-    pub timestamp: u64,
+    #[serde(rename = "timestamp")]
+    pub timestamp_unix_secs: u64,
     pub source: String,
 }
 
@@ -418,12 +428,10 @@ pub struct FlareWalletSummary {
 /// (the limiter views are stale between writes). All amounts in UBA (XRP drops).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MintLimits {
-    /// `mintingCapAMG × granularity`; 0 = cap disabled.
-    pub cap_uba: u128,
+    /// Global minting cap; `None` = cap disabled (`mintingCapAMG == 0`).
+    pub cap: Option<MintCap>,
     /// FXRP total supply (the cap headroom derived from it is an upper bound).
     pub supply_uba: u128,
-    /// Largest single mint the global cap still accepts (`None` = cap disabled).
-    pub cap_headroom_uba: Option<u128>,
     /// Largest mint that neither window delays right now (min of hourly / daily).
     pub window_max_now_uba: u128,
     /// Mints at or above this are delayed by `large_delay_secs`.
@@ -431,6 +439,14 @@ pub struct MintLimits {
     pub large_delay_secs: u64,
     /// `assetMintingGranularityUBA` (mint amounts are floored to it).
     pub granularity_uba: u128,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MintCap {
+    /// `mintingCapAMG × granularity`.
+    pub cap_uba: u128,
+    /// Largest single mint the cap still accepts.
+    pub headroom_uba: u128,
 }
 
 /// FXRP Direct Mint read-only snapshot from AssetManagerFXRP (C1).
@@ -488,7 +504,8 @@ pub struct SmartAccountInfo {
 pub struct SmartAccountVault {
     pub id: u64,
     pub address: String,
-    /// `1` = Firelight, `2` = Upshift (`getVaults()` vault type).
+    /// `getVaults()` vault type; `cli::VaultProtocol::from_kind` names it (unknown types kept
+    /// so a position in a new vault type is still shown).
     pub kind: u8,
     /// `balanceOf(personal_account)` in vault share base units.
     pub shares: u128,
@@ -528,9 +545,9 @@ pub struct LedgerObjectRow {
     pub raw_json: ArcValue,
 }
 
+/// The XRP/quote book: the taker always gets XRP and pays `quote`.
 #[derive(Debug, Clone)]
 pub struct BookPair {
-    pub base: String,
     pub quote: String,
     pub quote_code: String,
     pub issuer: String,
@@ -541,7 +558,6 @@ impl BookPair {
     /// The XRP/quote book the TUI watches, as configured.
     pub fn from_config(cfg: &crate::config::LedgerConfig) -> Self {
         Self {
-            base: "XRP".to_string(),
             quote: cfg.currency.clone(),
             quote_code: cfg.quote_code(),
             issuer: if cfg.issuer.trim().is_empty() {
@@ -553,16 +569,12 @@ impl BookPair {
         }
     }
 
-    /// Base currency is what the taker gets (offer maker pays).
+    /// XRP is what the taker gets (offer maker pays).
     pub fn gets_currency(&self) -> &str {
-        &self.base
+        "XRP"
     }
     pub fn gets_issuer(&self) -> Option<&str> {
-        if self.base.eq_ignore_ascii_case("XRP") {
-            None
-        } else {
-            Some(&self.issuer)
-        }
+        None
     }
     /// Quote currency is what the taker pays (offer maker gets).
     pub fn pays_currency(&self) -> &str {
@@ -610,22 +622,27 @@ pub struct AccountSetSubmitParams {
     pub network: Network,
 }
 
+/// Issued currency of an IOU Payment amount: currency and issuer always travel together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IouSpec {
+    /// `"USD"`, `"BTC"`, or a 160-bit hex code.
+    pub currency: String,
+    /// Issuer address.
+    pub issuer: String,
+}
+
 /// XRP or IOU Payment from the Wallet modal.
 ///
-/// **XRP mode** (iou_currency == None): `amount` = XRP value, classic payment.
-/// **IOU mode** (iou_currency + iou_issuer set): `amount` = issued-currency value.
+/// **XRP mode** (`iou == None`): `amount` = XRP value, classic payment.
+/// **IOU mode** (`iou` set): `amount` = issued-currency value.
+/// The destination tag comes only from an X-address destination.
 /// Self-payment DEX swap previews use `PathFind` / `ripple_path_find`, not this params type.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaymentSubmitParams {
     pub destination: String,
     /// XRP amount (XRP mode) or IOU value (IOU mode).
     pub amount: String,
-    /// If set, triggers IOU mode: `"USD"`, `"BTC"` etc.
-    pub iou_currency: Option<String>,
-    /// Issuer address for IOU mode.
-    pub iou_issuer: Option<String>,
-    /// Destination tag extracted from an X-address (or set explicitly).
-    pub destination_tag: Option<u32>,
+    pub iou: Option<IouSpec>,
     /// Optional SendMax spec (`XRP:drops` or `CUR:issuer:value`) → cross-currency payment via default paths.
     pub send_max: Option<String>,
     pub skip_mainnet_prompt: bool,
@@ -637,8 +654,7 @@ pub struct PaymentSubmitParams {
 pub struct PaymentQuoteParams {
     pub destination: String,
     pub amount: String,
-    pub iou_currency: Option<String>,
-    pub iou_issuer: Option<String>,
+    pub iou: Option<IouSpec>,
     /// Raw Send max field; its currency prefix picks the source currency.
     pub send_max: String,
     pub slippage_bps: u32,
@@ -873,7 +889,7 @@ pub enum PollCommand {
     PaymentQuote(PaymentQuoteParams),
     /// Sign and submit TrustSet (wallet form).
     TrustSetSubmit(TrustSetSubmitParams),
-    /// Generate a new key pair locally ("ed25519" or "secp256k1").
+    /// Generate a new Ed25519 key pair locally.
     GenerateWalletKeys,
 }
 
@@ -937,10 +953,7 @@ mod tests {
     /// integer division truncates toward zero, so use Euclidean division.
     #[test]
     fn dunl_expiry_is_negative_once_expired() {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock after 1970")
-            .as_secs() as i64;
+        let now = unix_now_secs() as i64;
         let dunl = DunlSummary {
             sequence: 0,
             expiration_ripple: (now - 3_600 - RIPPLE_EPOCH_UNIX) as u64,
@@ -972,7 +985,6 @@ mod tests {
     #[test]
     fn book_pair_uses_currency_code_for_issued_quote() {
         let pair = BookPair {
-            base: "XRP".into(),
             quote: "RLUSD".into(),
             quote_code: "524C555344000000000000000000000000000000".into(),
             issuer: "rIssuer".into(),
@@ -987,7 +999,6 @@ mod tests {
         // XRP quote (any case): currency is the quote itself and there is no issuer,
         // even though `quote_code`/`issuer` are populated.
         let xrp = BookPair {
-            base: "rIssuer".into(),
             quote: "xrp".into(),
             quote_code: "524C555344000000000000000000000000000000".into(),
             issuer: "rIssuer".into(),

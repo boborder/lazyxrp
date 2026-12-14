@@ -94,34 +94,51 @@ impl Component for FpsCounter {
 }
 
 #[cfg(test)]
-impl FpsCounter {
-    /// Seed an elapsed tick window so rate calculation is deterministic offline.
-    pub(crate) fn seed_tick_window(&mut self, elapsed: std::time::Duration, pending_ticks: u32) {
-        self.last_tick_update = Instant::now() - elapsed;
-        self.tick_count = pending_ticks;
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    /// Both measurement windows opened 2 s ago, so the next event closes them deterministically.
+    fn counter_two_seconds_old() -> FpsCounter {
+        let then = Instant::now() - Duration::from_secs(2);
+        FpsCounter {
+            last_tick_update: then,
+            last_frame_update: then,
+            ..FpsCounter::default()
+        }
+    }
+
+    fn label(fps: &mut FpsCounter) -> String {
+        crate::test_support::render_to_string(40, 1, |f| {
+            fps.draw(f, f.area()).expect("draw");
+        })
+    }
 
     /// TC-103: FPS overlay counts actual draws, not ticks alone.
     #[test]
     fn render_counts_frames_but_tick_alone_does_not() {
-        let mut fps = FpsCounter::default();
-        assert!(!fps.note_action(&Action::Tick));
-        assert_eq!(fps.frame_count, 0);
-        assert!(!fps.note_frame());
-        assert_eq!(fps.frame_count, 1);
+        let mut fps = counter_two_seconds_old();
+        assert!(fps.note_action(&Action::Tick));
+        assert!(
+            label(&mut fps).contains("0.00 FPS"),
+            "tick must not count as a frame"
+        );
+        assert!(fps.note_frame());
+        assert!(label(&mut fps).contains("0.50 FPS"), "{}", label(&mut fps));
     }
 
     /// TC-104: tick-rate label refreshes after a one-second measurement window.
     #[test]
     fn tick_rate_updates_after_one_second_window() {
-        let mut fps = FpsCounter::default();
-        fps.seed_tick_window(std::time::Duration::from_secs(2), 7);
+        let mut fps = FpsCounter {
+            tick_count: 7,
+            ..counter_two_seconds_old()
+        };
         assert!(fps.note_action(&Action::Tick));
-        assert!((fps.ticks_per_second - 4.0).abs() < 0.01);
+        assert!(
+            label(&mut fps).contains("4.00 ticks/sec"),
+            "{}",
+            label(&mut fps)
+        );
     }
 }

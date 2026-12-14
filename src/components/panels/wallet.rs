@@ -173,8 +173,8 @@ enum ComposerKind {
     SetRegularKey,
     OfferCreate,
     TrustSet,
-    FxrpMint,
-    FxrpExecute,
+    FxrpDirectMint,
+    FxrpExecuteDirectMint,
     OfferCancel,
     EscrowCreate,
     Escrows,
@@ -182,7 +182,7 @@ enum ComposerKind {
     AmmWithdraw,
     AccountDelete,
     SmartAccount,
-    Transaction,
+    TxPick,
 }
 
 impl ComposerKind {
@@ -192,8 +192,8 @@ impl ComposerKind {
         Self::SetRegularKey,
         Self::OfferCreate,
         Self::TrustSet,
-        Self::FxrpMint,
-        Self::FxrpExecute,
+        Self::FxrpDirectMint,
+        Self::FxrpExecuteDirectMint,
         Self::OfferCancel,
         Self::EscrowCreate,
         Self::Escrows,
@@ -201,7 +201,7 @@ impl ComposerKind {
         Self::AmmWithdraw,
         Self::AccountDelete,
         Self::SmartAccount,
-        Self::Transaction,
+        Self::TxPick,
     ];
 
     fn shortcut(self) -> char {
@@ -211,8 +211,8 @@ impl ComposerKind {
             Self::SetRegularKey => '3',
             Self::OfferCreate => '4',
             Self::TrustSet => '5',
-            Self::FxrpMint => '6',
-            Self::FxrpExecute => '7',
+            Self::FxrpDirectMint => '6',
+            Self::FxrpExecuteDirectMint => '7',
             Self::OfferCancel => '8',
             Self::EscrowCreate => '9',
             Self::Escrows => '0',
@@ -220,7 +220,7 @@ impl ComposerKind {
             Self::AmmWithdraw => 'w',
             Self::AccountDelete => 'x',
             Self::SmartAccount => 'a',
-            Self::Transaction => 'm',
+            Self::TxPick => 'm',
         }
     }
 
@@ -231,8 +231,8 @@ impl ComposerKind {
             Self::SetRegularKey => "SetRegularKey",
             Self::OfferCreate => "OfferCreate",
             Self::TrustSet => "TrustSet",
-            Self::FxrpMint => "FXRP Mint",
-            Self::FxrpExecute => "FXRP Execute",
+            Self::FxrpDirectMint => "FXRP Mint",
+            Self::FxrpExecuteDirectMint => "FXRP Execute",
             Self::OfferCancel => "OfferCancel",
             Self::EscrowCreate => "EscrowCreate",
             Self::Escrows => "Escrows",
@@ -240,7 +240,7 @@ impl ComposerKind {
             Self::AmmWithdraw => "AMMWithdraw",
             Self::AccountDelete => "AccountDelete",
             Self::SmartAccount => "Smart Account",
-            Self::Transaction => "Transaction",
+            Self::TxPick => "Transaction",
         }
     }
 
@@ -251,8 +251,8 @@ impl ComposerKind {
             Self::SetRegularKey => "assign/clear key ⚠",
             Self::OfferCreate => "place DEX offer",
             Self::TrustSet => "open IOU trust line",
-            Self::FxrpMint => "pay Core Vault + memo",
-            Self::FxrpExecute => "paste FDC proof → Flare",
+            Self::FxrpDirectMint => "pay Core Vault + memo",
+            Self::FxrpExecuteDirectMint => "paste FDC proof → Flare",
             Self::OfferCancel => "cancel own DEX offer",
             Self::EscrowCreate => "lock XRP until a time",
             Self::Escrows => "finish / cancel escrow",
@@ -260,7 +260,7 @@ impl ComposerKind {
             Self::AmmWithdraw => "return LP tokens",
             Self::AccountDelete => "delete account, send rest ⚠",
             Self::SmartAccount => "FXRP transfer / redeem via Flare",
-            Self::Transaction => "NFT mint / burn / offers, more types",
+            Self::TxPick => "NFT mint / burn / offers, more types",
         }
     }
 
@@ -305,8 +305,8 @@ impl ComposerPhase {
             Self::SetRegularKey { .. } => ComposerKind::SetRegularKey,
             Self::OfferCreate { .. } => ComposerKind::OfferCreate,
             Self::TrustSet { .. } => ComposerKind::TrustSet,
-            Self::FxrpDirectMint { .. } => ComposerKind::FxrpMint,
-            Self::FxrpExecuteDirectMint { .. } => ComposerKind::FxrpExecute,
+            Self::FxrpDirectMint { .. } => ComposerKind::FxrpDirectMint,
+            Self::FxrpExecuteDirectMint { .. } => ComposerKind::FxrpExecuteDirectMint,
             Self::OfferCancel { .. } => ComposerKind::OfferCancel,
             Self::EscrowCreate { .. } => ComposerKind::EscrowCreate,
             Self::Escrows { .. } => ComposerKind::Escrows,
@@ -314,7 +314,7 @@ impl ComposerPhase {
             Self::AmmWithdraw { .. } => ComposerKind::AmmWithdraw,
             Self::AccountDelete { .. } => ComposerKind::AccountDelete,
             Self::SmartAccount { .. } => ComposerKind::SmartAccount,
-            Self::TxPick { .. } => ComposerKind::Transaction,
+            Self::TxPick { .. } => ComposerKind::TxPick,
             Self::PickKind { .. } | Self::DangerConfirm { .. } | Self::Tx { .. } => return None,
         })
     }
@@ -461,14 +461,18 @@ impl Component for WalletPanel {
     }
 
     fn update(&mut self, action: &Action) -> color_eyre::Result<Option<Action>> {
-        if is_write_result(action) {
+        let success = submit_success(action);
+        let err = submit_err(action);
+        if success.is_some()
+            || (err.is_some() && !matches!(action, Action::GenerateWalletKeysErr(_)))
+        {
             self.pending_submit = None;
         }
-        if let Some((label, msg)) = submit_err(action) {
+        if let Some((label, msg)) = err {
             self.set_submit_flash(SubmitFlash::Error(format!("{label} · {msg}")));
             return Ok(None);
         }
-        if let Some((text, queued_by)) = submit_success(action) {
+        if let Some((text, queued_by)) = success {
             let closes_composer = self.composer.as_ref().is_some_and(queued_by);
             return self.submit_ok(text, closes_composer);
         }
@@ -1117,13 +1121,8 @@ impl WalletPanel {
                 self.set_submit_flash(SubmitFlash::Error(m));
                 return KeyFlow::Break(None);
             }
-            // XRP mode must not leak leftover IOU fields into PaymentSubmitParams.
-            let (cur, iss) = if iou {
-                (cur, iss)
-            } else {
-                (String::new(), String::new())
-            };
-            return KeyFlow::Break(Some(self.queue_submit_payment(d, a, cur, iss, smax)));
+            let iou = Self::payment_iou(iou, &cur, &iss);
+            return KeyFlow::Break(Some(self.queue_submit_payment(d, a, iou, smax)));
         }
         KeyFlow::Continue(())
     }
@@ -1152,30 +1151,28 @@ impl WalletPanel {
             Some(ComposerPhase::AccountSet) => {
                 KeyFlow::Break(self.account_set_modal_key_to_action(*key))
             }
-            Some(ComposerPhase::Payment { row, .. }) => KeyFlow::Break(keymap_suppression(
-                Self::composer_row_nav(&mut self.is_form_editing, key, row, row_count),
-            )),
-            Some(ComposerPhase::SetRegularKey { .. } | ComposerPhase::AccountDelete { .. }) => {
-                KeyFlow::Break(keymap_suppression(Self::composer_edit_toggle_nav(
-                    &mut self.is_form_editing,
-                    key,
-                )))
-            }
-            Some(ComposerPhase::OfferCreate { row, .. }) => KeyFlow::Break(keymap_suppression(
-                Self::composer_row_nav(&mut self.is_form_editing, key, row, row_count),
-            )),
-            Some(ComposerPhase::TrustSet { row, .. }) => KeyFlow::Break(keymap_suppression(
-                Self::composer_row_nav(&mut self.is_form_editing, key, row, row_count),
-            )),
-            Some(ComposerPhase::FxrpDirectMint { row, .. }) => KeyFlow::Break(keymap_suppression(
-                Self::composer_row_nav(&mut self.is_form_editing, key, row, row_count),
-            )),
-            Some(ComposerPhase::FxrpExecuteDirectMint { .. }) => {
-                KeyFlow::Break(keymap_suppression(Self::composer_edit_toggle_nav(
-                    &mut self.is_form_editing,
-                    key,
-                )))
-            }
+            Some(
+                ComposerPhase::Payment { row, .. }
+                | ComposerPhase::OfferCreate { row, .. }
+                | ComposerPhase::TrustSet { row, .. }
+                | ComposerPhase::FxrpDirectMint { row, .. }
+                | ComposerPhase::AmmDeposit { row, .. }
+                | ComposerPhase::AmmWithdraw { row, .. }
+                | ComposerPhase::EscrowCreate { row, .. },
+            ) => KeyFlow::Break(keymap_suppression(Self::composer_row_nav(
+                &mut self.is_form_editing,
+                key,
+                row,
+                row_count,
+            ))),
+            Some(
+                ComposerPhase::SetRegularKey { .. }
+                | ComposerPhase::AccountDelete { .. }
+                | ComposerPhase::FxrpExecuteDirectMint { .. },
+            ) => KeyFlow::Break(keymap_suppression(Self::composer_edit_toggle_nav(
+                &mut self.is_form_editing,
+                key,
+            ))),
             Some(ComposerPhase::SmartAccount { row, redeem, .. }) => {
                 // `i` flips transfer ↔ redeem (not while typing, where it is a character).
                 if !self.is_form_editing
@@ -1196,15 +1193,6 @@ impl WalletPanel {
             Some(ComposerPhase::OfferCancel { offers, selected }) => {
                 KeyFlow::Break(move_selection(key, selected, offers))
             }
-            Some(ComposerPhase::AmmDeposit { row, .. }) => KeyFlow::Break(keymap_suppression(
-                Self::composer_row_nav(&mut self.is_form_editing, key, row, row_count),
-            )),
-            Some(ComposerPhase::AmmWithdraw { row, .. }) => KeyFlow::Break(keymap_suppression(
-                Self::composer_row_nav(&mut self.is_form_editing, key, row, row_count),
-            )),
-            Some(ComposerPhase::EscrowCreate { row, .. }) => KeyFlow::Break(keymap_suppression(
-                Self::composer_row_nav(&mut self.is_form_editing, key, row, row_count),
-            )),
             Some(ComposerPhase::Escrows { escrows, selected }) => {
                 KeyFlow::Break(move_selection(key, selected, escrows))
             }
@@ -1395,11 +1383,6 @@ fn submit_success(action: &Action) -> Option<(String, QueuedBy)> {
     })
 }
 
-fn is_write_result(action: &Action) -> bool {
-    submit_success(action).is_some()
-        || (submit_err(action).is_some() && !matches!(action, Action::GenerateWalletKeysErr(_)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1480,13 +1463,7 @@ mod tests {
         for skip in [false, true] {
             let mut panel = WalletPanel::new(skip);
             panel.is_focused = true;
-            match panel.queue_submit_payment(
-                DEST.into(),
-                "1".into(),
-                "".into(),
-                "".into(),
-                "".into(),
-            ) {
+            match panel.queue_submit_payment(DEST.into(), "1".into(), None, "".into()) {
                 Action::PaymentSubmit(p) => assert_eq!(p.skip_mainnet_prompt, skip, "payment"),
                 other => panic!("expected PaymentSubmit, got {other:?}"),
             }
@@ -1603,36 +1580,28 @@ mod tests {
         match panel.queue_submit_payment(
             "rDest".into(),
             "2.5".into(),
-            "usd".into(),
-            "rIssuer".into(),
+            WalletPanel::payment_iou(true, "usd", " rIssuer "),
             String::new(),
         ) {
             Action::PaymentSubmit(p) => {
-                assert_eq!(p.iou_currency.as_deref(), Some("USD"));
+                assert_eq!(
+                    p.iou,
+                    Some(crate::xrpl::IouSpec {
+                        currency: "USD".into(),
+                        issuer: "rIssuer".into(),
+                    })
+                );
             }
             other => panic!("expected PaymentSubmit, got {other:?}"),
         }
-        match panel.queue_submit_payment(
-            "rDest".into(),
-            "1".into(),
-            String::new(),
-            String::new(),
-            String::new(),
-        ) {
+        match panel.queue_submit_payment("rDest".into(), "1".into(), None, String::new()) {
             Action::PaymentSubmit(p) => {
-                assert!(p.iou_currency.is_none());
-                assert!(p.iou_issuer.is_none());
+                assert!(p.iou.is_none());
                 assert!(p.send_max.is_none());
             }
             other => panic!("expected PaymentSubmit, got {other:?}"),
         }
-        match panel.queue_submit_payment(
-            "rDest".into(),
-            "1".into(),
-            String::new(),
-            String::new(),
-            "  XRP:5  ".into(),
-        ) {
+        match panel.queue_submit_payment("rDest".into(), "1".into(), None, "  XRP:5  ".into()) {
             Action::PaymentSubmit(p) => assert_eq!(p.send_max.as_deref(), Some("XRP:5")),
             other => panic!("expected PaymentSubmit, got {other:?}"),
         }
@@ -1669,7 +1638,7 @@ mod tests {
             Some(Action::PaymentQuote(q)) => {
                 assert_eq!(q.destination, GENESIS);
                 assert_eq!(q.amount, "10");
-                assert_eq!(q.iou_currency.as_deref(), Some("USD"));
+                assert_eq!(q.iou.as_ref().map(|i| i.currency.as_str()), Some("USD"));
                 assert_eq!(q.send_max, "XRP");
                 assert_eq!(q.slippage_bps, 100);
             }
@@ -1719,8 +1688,7 @@ mod tests {
             Action::PaymentSubmit(p) => {
                 assert_eq!(p.destination, "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh");
                 assert_eq!(p.amount, "1.25");
-                assert!(p.iou_currency.is_none());
-                assert!(p.iou_issuer.is_none());
+                assert!(p.iou.is_none());
                 assert!(
                     !p.skip_mainnet_prompt,
                     "WalletPanel::new(false) keeps the prompt"
@@ -2881,9 +2849,11 @@ mod tests {
             minting_paused: Some(false),
             emergency_pause_level: Some(0),
             limits: Some(crate::xrpl::MintLimits {
-                cap_uba: 1_000_000_000,
+                cap: Some(crate::xrpl::MintCap {
+                    cap_uba: 1_000_000_000,
+                    headroom_uba: 10_000_000,
+                }),
                 supply_uba: 990_000_000,
-                cap_headroom_uba: Some(10_000_000),
                 window_max_now_uba: 1_000_000,
                 large_threshold_uba: 4_000_000_000,
                 large_delay_secs: 7200,

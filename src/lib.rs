@@ -82,7 +82,7 @@ fn refuses_insecure_signing(rpc_url: &str, ws_url: &str, has_signing_credential:
 
 /// Flare RPC answers choose the Core Vault Payment destination and the EVM tx
 /// target/fees, so the XRPL endpoint rules apply to it too.
-fn check_flare_endpoint(
+pub(crate) fn check_flare_endpoint(
     url: &str,
     allow_insecure: bool,
     has_signing_credential: bool,
@@ -107,12 +107,9 @@ fn sanitize_rate(rate: f64, default: f64) -> f64 {
 fn resolve_ws_url(args: &Cli, config: &Config, network: &Network) -> String {
     args.ws_server
         .clone()
-        .or_else(|| env_nonempty(config::XRPL_WS_SERVER_ENV))
         .or_else(|| config.xrpl.ws_server.clone())
         .unwrap_or_else(|| network.ws_url().to_string())
 }
-
-use config::env_nonempty;
 
 fn argv0_basename() -> String {
     env::args_os()
@@ -133,7 +130,6 @@ fn is_rp_alias_bin(name: &str) -> bool {
 
 fn resolve_rpc_url(cli_server: Option<String>, config: &Config, network: &Network) -> String {
     cli_server
-        .or_else(|| env_nonempty(config::XRPL_RPC_SERVER_ENV))
         .or_else(|| config.xrpl.rpc_server.clone())
         .unwrap_or_else(|| network.rpc_url().to_string())
 }
@@ -248,7 +244,10 @@ pub async fn run() -> color_eyre::Result<()> {
         }
         Some(cmd) if cmd.is_flare() => {
             let evm_key = secrets.flare_evm_key.as_ref();
-            run_flare_command(cmd, &config, &args, &rpc_url, &network, credential, evm_key).await?
+            flare_cmd::run_flare_command(
+                cmd, &config, &args, &rpc_url, &network, credential, evm_key,
+            )
+            .await?
         }
         Some(cmd) => {
             let wait = !args.no_wait;
@@ -256,476 +255,6 @@ pub async fn run() -> color_eyre::Result<()> {
         }
     }
     Ok(())
-}
-
-fn check_xrpl_tx_hash(h: &str) -> color_eyre::Result<()> {
-    let h = h.trim().trim_start_matches("0x");
-    if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
-        color_eyre::eyre::bail!("tx_hash must be 64 hex characters (the XRPL transaction hash)");
-    }
-    Ok(())
-}
-
-/// What every Flare subcommand needs once `run_flare_command` has checked the endpoint, the chain
-/// and the keys.
-#[derive(Clone, Copy)]
-struct FlareRun<'a> {
-    url: &'a str,
-    /// Flare EVM key; empty for the commands that do not write on Flare.
-    key: &'a str,
-    gate: flare::EvmGate,
-    config: &'a Config,
-    args: &'a Cli,
-    xrpl_rpc_url: &'a str,
-    xrpl_network: &'a Network,
-    credential: Option<&'a signing::SigningCredential>,
-}
-
-/// The `sa-memo` options other than the amount.
-struct MemoParams {
-    op: cli::MemoOp,
-    fee: u64,
-    target: Option<String>,
-    nonce: Option<u64>,
-    new_fee: Option<u64>,
-    executor: Option<String>,
-}
-
-fn say(message: &str) {
-    eprintln!("{message}");
-}
-
-/// Flare subcommands (`-x fxrp*`, `-x sa-*`): handled before the XRPL client because they
-/// need the Flare RPC / EVM key. EVM writes need `[flare.fassets] execute = true`, the Flare EVM key,
-/// an https RPC and `--yes` on Flare mainnet; every EVM write estimates gas (= simulates) first.
-async fn run_flare_command(
-    cmd: Cmd,
-    config: &Config,
-    args: &Cli,
-    xrpl_rpc_url: &str,
-    xrpl_network: &Network,
-    credential: Option<signing::SigningCredential>,
-    evm_key: Option<&secrecy::SecretString>,
-) -> color_eyre::Result<()> {
-    use secrecy::ExposeSecret;
-
-    let url = app::resolve_flare_rpc_url(&config.flare);
-    let writes = cmd.signs();
-    let pair = || {
-        flare::check_network_pair(xrpl_network, config.flare.network)
-            .map_err(|e| color_eyre::eyre::eyre!(e))
-    };
-    match &cmd {
-        Cmd::FxrpExecute { tx_hash, .. } => {
-            pair()?;
-            check_xrpl_tx_hash(tx_hash)?;
-        }
-        Cmd::FxrpRedeem { .. } | Cmd::SaVault { .. } | Cmd::SaMemo { .. } | Cmd::SaCall { .. } => {
-            pair()?;
-        }
-        Cmd::SaStatus { tx_hash } => check_xrpl_tx_hash(tx_hash)?,
-        _ => {}
-    }
-    let url = check_flare_endpoint(&url, args.allow_insecure_rpc, writes)?;
-    // What the Flare reads below return decides what gets signed (operator, Core Vault, fees),
-    // so the RPC must be the chain the config names before any command runs.
-    flare::verify_rpc_chain(&url, config.flare.network).await?;
-    // Each EVM write re-checks the chain id (and `--yes` on Flare mainnet, decided from the
-    // reported chain id) on its own provider before it signs anything.
-    let gate = flare::EvmGate {
-        network: config.flare.network,
-        yes: args.yes,
-    };
-    // EVM writes: opt-in + key. The key is borrowed from the caller's `Secrets`, never copied.
-    let key: &str = if !cmd.needs_evm_key() {
-        ""
-    } else {
-        flare::ensure_fassets_execute_enabled(config.flare.fassets.execute)?;
-        evm_key
-            .ok_or_else(|| {
-                color_eyre::eyre::eyre!(
-                    "env {} was not set at startup (Flare EVM key)",
-                    config.flare.fassets.evm_key_env
-                )
-            })?
-            .expose_secret()
-    };
-
-    let run = FlareRun {
-        url: &url,
-        key,
-        gate,
-        config,
-        args,
-        xrpl_rpc_url,
-        xrpl_network,
-        credential: credential.as_ref(),
-    };
-    match cmd {
-        Cmd::Fxrp { tag } => {
-            let report = flare::fetch_fxrp_report(&url, tag).await?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
-        }
-        Cmd::SaStatus { tx_hash } => {
-            // hash checked before the chain check above
-            let used =
-                flare::smart_account_tx_used(&url, flare_cmd::parse_tx_id(&tx_hash)?).await?;
-            println!(
-                "{}",
-                if used {
-                    "finalized"
-                } else {
-                    "not finalized (a payment pinned to another executor, or one nobody picked up, stays pending)"
-                }
-            );
-        }
-        Cmd::FxrpExecute {
-            tx_hash,
-            data,
-            round,
-        } => flare_fxrp_execute(&run, tx_hash, data, round).await?,
-        Cmd::FxrpRedeem { amount, to, tag } => {
-            let drops = xrpl::xrp_to_drops(amount.trim())?;
-            let hash =
-                flare_cmd::redeem_fxrp(&url, key, gate, u128::from(drops), &to, tag, say).await?;
-            println!("{hash}");
-        }
-        Cmd::FxrpTagReserve => {
-            let (hash, tag) = flare_cmd::reserve_tag(
-                &url,
-                key,
-                gate,
-                config.flare.fassets.expected_tag_manager.as_deref(),
-                say,
-            )
-            .await?;
-            println!("{hash} · reserved tag {tag}");
-        }
-        Cmd::FxrpTagSet {
-            tag,
-            recipient,
-            executor,
-        } => flare_fxrp_tag_set(&run, tag, recipient, executor).await?,
-        Cmd::FxrpTagTransfer { tag, to } => {
-            let to = alloy::primitives::Address::from(signing::parse_evm_address("--to", &to)?);
-            let hash = flare_cmd::transfer_tag(
-                &url,
-                key,
-                gate,
-                config.flare.fassets.expected_tag_manager.as_deref(),
-                tag,
-                to,
-                say,
-            )
-            .await?;
-            println!("{hash}");
-        }
-        Cmd::SaVault {
-            protocol,
-            action,
-            vault_id,
-            value,
-        } => flare_sa_vault(&run, protocol, action, vault_id, value).await?,
-        Cmd::SaMemo {
-            op,
-            amount,
-            fee,
-            target,
-            nonce,
-            new_fee,
-            executor,
-        } => {
-            let params = MemoParams {
-                op,
-                fee,
-                target,
-                nonce,
-                new_fee,
-                executor,
-            };
-            flare_sa_memo(&run, params, amount).await?
-        }
-        Cmd::SaCall { amount, calls, fee } => flare_sa_call(&run, amount, calls, fee).await?,
-        _ => color_eyre::eyre::bail!("not a Flare subcommand"),
-    }
-    Ok(())
-}
-
-/// `-x fxrp-execute`: FDC proof for an XRPL Direct Mint Payment, then `executeDirectMinting`.
-async fn flare_fxrp_execute(
-    run: &FlareRun<'_>,
-    tx_hash: String,
-    data: Option<String>,
-    round: Option<u64>,
-) -> color_eyre::Result<()> {
-    let FlareRun {
-        url,
-        key,
-        gate,
-        config,
-        ..
-    } = *run;
-    let data = data
-        .map(|d| hex::decode(d.trim().trim_start_matches("0x")).map(alloy::primitives::Bytes::from))
-        .transpose()
-        .map_err(|e| color_eyre::eyre::eyre!("--data must be hex: {e}"))?;
-    let cfg = fdc::fdc_config(config.flare.network, |v| env::var(v).ok())?;
-    say(&format!(
-        "FDC verifier {} · DA layer {} (attestation fee + gas are paid in FLR)",
-        cfg.verifier_base, cfg.da_base
-    ));
-    let proof = fdc::prove_xrp_payment(url, key, gate, &cfg, &tx_hash, round, say).await?;
-    say("proof ready; submitting executeDirectMinting…");
-    let (hash, outcome) =
-        flare::execute_direct_minting_with(url, key, gate, &proof, data, say).await?;
-    if let flare::DirectMintOutcome::PaymentTooSmall { .. } = outcome {
-        color_eyre::eyre::bail!("{hash} · {outcome}");
-    }
-    println!("{hash} · {outcome}");
-    Ok(())
-}
-
-/// `-x fxrp-tag-set`: point a tag at a recipient and/or executor.
-async fn flare_fxrp_tag_set(
-    run: &FlareRun<'_>,
-    tag: u64,
-    recipient: Option<String>,
-    executor: Option<String>,
-) -> color_eyre::Result<()> {
-    let FlareRun {
-        url,
-        key,
-        gate,
-        config,
-        ..
-    } = *run;
-    let parse = |label: &str, v: Option<String>| {
-        v.map(|s| signing::parse_evm_address(label, &s).map(alloy::primitives::Address::from))
-            .transpose()
-    };
-    let hashes = flare_cmd::set_tag(
-        url,
-        key,
-        gate,
-        config.flare.fassets.expected_tag_manager.as_deref(),
-        tag,
-        parse("--recipient", recipient)?,
-        parse("--executor", executor)?,
-        say,
-    )
-    .await?;
-    println!("{}", hashes.join("\n"));
-    Ok(())
-}
-
-/// `-x sa-vault`: a vault deposit / redeem instruction through the Smart Account operator.
-async fn flare_sa_vault(
-    run: &FlareRun<'_>,
-    protocol: cli::VaultProtocol,
-    action: cli::VaultAction,
-    vault_id: u16,
-    value: u128,
-) -> color_eyre::Result<()> {
-    let FlareRun {
-        url,
-        config,
-        args,
-        xrpl_rpc_url,
-        xrpl_network,
-        credential,
-        ..
-    } = *run;
-    let id = protocol.instruction_id(action);
-    let kind = u8::from(matches!(protocol, cli::VaultProtocol::Upshift)) + 1;
-    flare_cmd::ensure_vault_registered(url, vault_id, kind).await?;
-    let (operator, fee_drops) = flare_cmd::instruction_route(url, id).await?;
-    let reference = signing::encode_vault_instruction(id, 0, value, vault_id)?;
-    say(&format!(
-        "instruction 0x{id:02x} · vault {vault_id} · value {value} · memo {} · fee {} XRP → operator {operator}",
-        signing::smart_account_memo_data(&reference),
-        flare::uba_to_xrp_display(u128::from(fee_drops)),
-    ));
-    let params = xrpl::SmartAccountInstructionParams {
-        op: xrpl::SmartAccountOp::Vault {
-            op: xrpl::SmartAccountVaultOp {
-                instruction_id: id,
-                vault_id,
-            },
-            value,
-        },
-        operator_xrpl: operator,
-        fee_drops,
-        skip_mainnet_prompt: args.yes,
-        network: *xrpl_network,
-    };
-    let hash = xrpl::run_smart_account_instruction(
-        xrpl_rpc_url,
-        xrpl_network,
-        config.flare.network,
-        params,
-        config.flare.smart_accounts.expected_operator.as_deref(),
-        credential,
-    )
-    .await
-    .map_err(|e| color_eyre::eyre::eyre!(e))?;
-    println!("{hash}");
-    Ok(())
-}
-
-/// `-x sa-memo`: a Smart Account recovery / pinning memo as a Direct Mint Payment.
-async fn flare_sa_memo(
-    run: &FlareRun<'_>,
-    params: MemoParams,
-    amount: String,
-) -> color_eyre::Result<()> {
-    let FlareRun {
-        url,
-        args,
-        credential,
-        ..
-    } = *run;
-    let MemoParams {
-        op,
-        fee,
-        target,
-        nonce,
-        new_fee,
-        executor,
-    } = params;
-    let info = flare::fetch_fxrp_direct_mint_info(url).await?;
-    flare::check_direct_mint_open(&info, &amount).map_err(|e| color_eyre::eyre::eyre!(e))?;
-    let me = credential
-        .as_ref()
-        .ok_or_else(|| color_eyre::eyre::eyre!("no signing key"))?
-        .address()?;
-    let target_id = target.as_deref().map(flare_cmd::parse_tx_id).transpose()?;
-    let state = flare::fetch_memo_state(url, &me, target_id).await?;
-    flare_cmd::check_target_state(op, state.target_used)?;
-    let current_nonce = Some(state.nonce);
-    if state.executor != alloy::primitives::Address::ZERO {
-        say(&format!(
-            "executor pinned to {:#x}: only it can finalize this payment (0xD0 / 0xD1 bypass the pin)",
-            state.executor
-        ));
-    } else if matches!(op, cli::MemoOp::SetExecutor) {
-        say(
-            "no executor is pinned yet; after this, only the pinned one can finalize memo payments",
-        );
-    }
-    let memo = flare_cmd::recovery_memo(
-        op,
-        fee,
-        target.as_deref(),
-        nonce,
-        new_fee,
-        executor.as_deref(),
-        current_nonce,
-    )?;
-    say(&format!(
-        "memo {memo} · {amount} XRP → Core Vault {} (finalize afterwards with `fxrp-execute <tx> --data 0x`)",
-        info.core_vault_xrpl
-    ));
-    let hash = send_direct_mint(run, &info, amount, fee, memo).await?;
-    // Only a pinned executor can finalize E0 / E1 / E2 (0xD0 / 0xD1 bypass the pin), so a
-    // public executor is not worth waiting for then.
-    let pinned_blocks = state.executor != alloy::primitives::Address::ZERO
-        && !matches!(op, cli::MemoOp::SetExecutor | cli::MemoOp::RemoveExecutor);
-    if pinned_blocks {
-        say(&format!(
-            "executor {:#x} is pinned: only it can finalize this payment — run \
-             `lazyxrp -x fxrp-execute {hash} --data 0x` from that key (needs \
-             [flare.fassets] execute, FLARE_EVM_KEY and FLR)",
-            state.executor
-        ));
-    } else {
-        flare_cmd::await_public_executor(url, &hash, !args.no_wait, say).await;
-    }
-    Ok(())
-}
-
-/// `-x sa-call`: contract calls from the personal Smart Account (instruction `0xFE`).
-async fn flare_sa_call(
-    run: &FlareRun<'_>,
-    amount: String,
-    calls: Vec<String>,
-    fee: u64,
-) -> color_eyre::Result<()> {
-    let FlareRun {
-        url, credential, ..
-    } = *run;
-    let info = flare::fetch_fxrp_direct_mint_info(url).await?;
-    flare::check_direct_mint_open(&info, &amount).map_err(|e| color_eyre::eyre::eyre!(e))?;
-    let me = credential
-        .as_ref()
-        .ok_or_else(|| color_eyre::eyre::eyre!("no signing key"))?
-        .address()?;
-    let state = flare::fetch_memo_state(url, &me, None).await?;
-    if state.executor != alloy::primitives::Address::ZERO {
-        say(&format!(
-            "executor pinned to {:#x}: only it can finalize this payment",
-            state.executor
-        ));
-    }
-    let (user_op, memo) =
-        flare_cmd::build_user_operation(state.personal, state.nonce, &calls, fee)?;
-    say(&format!(
-        "personal account {:#x} · nonce {} · {} call(s) · memo {memo}",
-        state.personal,
-        state.nonce,
-        calls.len()
-    ));
-    say(&format!(
-        "after the payment validates, finalize with: fxrp-execute <tx> --data 0x{}",
-        hex::encode(&user_op)
-    ));
-    send_direct_mint(run, &info, amount, fee, memo).await?;
-    say(
-        "a public executor cannot finalize this: it needs the user-operation bytes above. \
-         Hand them to an executor you trust, or run fxrp-execute yourself (needs \
-         [flare.fassets] execute, FLARE_EVM_KEY and FLR)",
-    );
-    Ok(())
-}
-
-/// Send the Direct Mint Payment that carries `memo` to the Core Vault and print its hash.
-async fn send_direct_mint(
-    run: &FlareRun<'_>,
-    info: &xrpl::FxrpDirectMintInfo,
-    amount: String,
-    fee: u64,
-    memo: String,
-) -> color_eyre::Result<String> {
-    let FlareRun {
-        config,
-        args,
-        xrpl_rpc_url,
-        xrpl_network,
-        credential,
-        ..
-    } = *run;
-    let params = xrpl::FxrpDirectMintPaymentParams {
-        core_vault_xrpl: info.core_vault_xrpl.clone(),
-        min_fee_uba: info.min_fee_uba,
-        fee_bips: info.fee_bips,
-        executor_fee_uba: u128::from(fee),
-        flare_recipient: String::new(),
-        amount_xrp: amount,
-        custom_memo: Some(memo),
-        skip_mainnet_prompt: args.yes,
-        network: *xrpl_network,
-    };
-    let hash = xrpl::run_direct_mint_payment(
-        xrpl_rpc_url,
-        xrpl_network,
-        config.flare.network,
-        params,
-        config.flare.fassets.expected_core_vault.as_deref(),
-        credential,
-    )
-    .await
-    .map_err(|e| color_eyre::eyre::eyre!(e))?;
-    println!("{hash}");
-    Ok(hash)
 }
 
 /// Resolve the signing credential and optional `--watch` display address, dropping every secret
@@ -790,15 +319,11 @@ mod network_resolve_tests {
 
     use super::*;
     use crate::config::Config;
-    use crate::test_support::{TestEnvGuard, env_lock};
 
-    /// TC-043/TC-044: URL precedence cli > env > config file > network default, for HTTP and WS.
+    /// TC-043/TC-044: URL precedence cli > merged config (env already layered over the file by
+    /// `Config::new`, see `xrpl_env_and_file_merge`) > network default, for HTTP and WS.
     #[test]
-    fn resolve_urls_precedence_cli_env_config_default() {
-        let _env_lock = env_lock();
-        let _env = TestEnvGuard::new(&[config::XRPL_RPC_SERVER_ENV, config::XRPL_WS_SERVER_ENV]);
-        _env.remove(config::XRPL_RPC_SERVER_ENV);
-        _env.remove(config::XRPL_WS_SERVER_ENV);
+    fn resolve_urls_precedence_cli_config_default() {
         let cli = |extra: &[&str]| {
             Cli::try_parse_from(
                 ["lazyxrp"]
@@ -820,11 +345,6 @@ mod network_resolve_tests {
         config.xrpl.ws_server = Some("wss://cfg".into());
         assert_eq!(resolve_rpc_url(None, &config, &net), "https://cfg");
         assert_eq!(resolve_ws_url(&cli(&[]), &config, &net), "wss://cfg");
-
-        _env.set(config::XRPL_RPC_SERVER_ENV, "https://env");
-        _env.set(config::XRPL_WS_SERVER_ENV, "wss://env");
-        assert_eq!(resolve_rpc_url(None, &config, &net), "https://env");
-        assert_eq!(resolve_ws_url(&cli(&[]), &config, &net), "wss://env");
 
         assert_eq!(
             resolve_rpc_url(Some("https://cli".into()), &config, &net),
@@ -1035,10 +555,10 @@ mod command_resolve_tests {
             assert!(flare::check_network_pair(&x, f).is_err(), "{x:?}/{f:?}");
         }
         let h = "8B1625C463F2D71EA21806EB7B6C5D56642915EC8EDC0473A9F70CF9F92252E9";
-        assert!(check_xrpl_tx_hash(h).is_ok());
-        assert!(check_xrpl_tx_hash(&format!("0x{h}")).is_ok());
+        assert!(flare_cmd::check_xrpl_tx_hash(h).is_ok());
+        assert!(flare_cmd::check_xrpl_tx_hash(&format!("0x{h}")).is_ok());
         for bad in ["zz", &h[1..], &format!("{h}0"), &h.replace('8', "g")] {
-            assert!(check_xrpl_tx_hash(bad).is_err(), "{bad}");
+            assert!(flare_cmd::check_xrpl_tx_hash(bad).is_err(), "{bad}");
         }
     }
 
@@ -1055,9 +575,11 @@ mod command_resolve_tests {
             minting_paused: Some(false),
             emergency_pause_level: Some(0),
             limits: Some(xrpl::MintLimits {
-                cap_uba: 1_000_000_000,
+                cap: Some(xrpl::MintCap {
+                    cap_uba: 1_000_000_000,
+                    headroom_uba: 50_000_000,
+                }),
                 supply_uba: 950_000_000,
-                cap_headroom_uba: Some(50_000_000),
                 window_max_now_uba: 1_000_000_000,
                 large_threshold_uba: 4_000_000_000,
                 large_delay_secs: 7200,
@@ -1094,71 +616,5 @@ mod command_resolve_tests {
         for no in ["lazyxrp", "rpc", "", "xrp"] {
             assert!(!is_rp_alias_bin(no), "{no}");
         }
-    }
-}
-
-#[cfg(test)]
-mod flare_command_tests {
-    use clap::Parser;
-
-    use super::*;
-    use crate::test_support::{TestEnvGuard, env_lock_async};
-
-    /// TC-374: a Flare subcommand refuses, in order, an XRPL / Flare network that do not pair, a
-    /// malformed XRPL transaction hash and a plain-http Flare RPC for a signing command, all
-    /// before anything is sent to the network (the chain check is the first request).
-    #[tokio::test]
-    async fn run_flare_command_refuses_before_any_network_io() {
-        let _lock = env_lock_async().await;
-        let env = TestEnvGuard::new(&["FLARE_RPC_URL"]);
-        // unreachable: any request that slips past the checks fails with a connect error
-        env.set("FLARE_RPC_URL", "https://127.0.0.1:1");
-        let config = Config::default();
-        let run = |argv: &[&str], network: Network| {
-            let args =
-                Cli::try_parse_from(["lazyxrp", "-x"].into_iter().chain(argv.iter().copied()))
-                    .expect("argv");
-            let cmd = args.command.clone().expect("command");
-            let config = &config;
-            async move {
-                run_flare_command(
-                    cmd,
-                    config,
-                    &args,
-                    "https://xrpl.invalid",
-                    &network,
-                    None,
-                    None,
-                )
-                .await
-                .expect_err("must refuse")
-                .to_string()
-            }
-        };
-        let redeem = ["fxrp-redeem", "1", "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"];
-
-        // default [flare] network is Flare mainnet: a Testnet session does not pair with it
-        for argv in [
-            &redeem[..],
-            &["sa-call", "1", "--call", "0xab:0x"],
-            &["sa-status", "x"],
-        ] {
-            let msg = run(argv, Network::Testnet).await;
-            if argv[0] == "sa-status" {
-                assert!(msg.contains("64 hex"), "{argv:?}: {msg}"); // read-only: no pairing
-            } else {
-                assert!(msg.contains("does not pair"), "{argv:?}: {msg}");
-            }
-        }
-        // pairing is checked before the hash
-        let msg = run(&["fxrp-execute", "xyz"], Network::Testnet).await;
-        assert!(msg.contains("does not pair"), "{msg}");
-        let msg = run(&["fxrp-execute", "xyz"], Network::Mainnet).await;
-        assert!(msg.contains("64 hex"), "{msg}");
-
-        // plain http is refused for a signing command once the networks pair
-        env.set("FLARE_RPC_URL", "http://127.0.0.1:9");
-        let msg = run(&redeem, Network::Mainnet).await;
-        assert!(msg.contains("insecure"), "{msg}");
     }
 }

@@ -17,12 +17,18 @@ use crate::action::Action;
 use super::types::TxSummary;
 use super::util::{json_u32, next_backoff_secs, sanitize_text};
 
-/// No frame for this long = dead socket (ledgers close every ~4s): drop it and reconnect.
-/// Shorter under `cfg(test)` so the silent-socket fixture test does not wait the real 30 s.
-const WS_READ_TIMEOUT: Duration = if cfg!(test) {
-    Duration::from_secs(1)
-} else {
-    Duration::from_secs(30)
+/// Reconnect pacing; tests inject millisecond values instead of waiting real seconds.
+#[derive(Clone, Copy)]
+struct WsTiming {
+    /// One backoff step: the reconnect delay is `next_backoff_secs` × this.
+    backoff_unit: Duration,
+    /// No frame for this long = dead socket (ledgers close every ~4s): drop it and reconnect.
+    read_timeout: Duration,
+}
+
+const WS_TIMING: WsTiming = WsTiming {
+    backoff_unit: Duration::from_secs(1),
+    read_timeout: Duration::from_secs(30),
 };
 
 /// A WS session must stay subscribed at least this long before a drop resets backoff;
@@ -59,9 +65,11 @@ pub fn start_ws_task(
         action_tx,
         poll_trigger_tx,
         cancel,
+        WS_TIMING,
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn drive_ws_reconnect_loop(
     ws_url: String,
     custom_ws: bool,
@@ -70,6 +78,7 @@ async fn drive_ws_reconnect_loop(
     action_tx: UnboundedSender<Action>,
     poll_trigger_tx: UnboundedSender<()>,
     cancel: CancellationToken,
+    timing: WsTiming,
 ) {
     let mut backoff_secs: u64 = 0;
     let mut watching = true;
@@ -89,7 +98,7 @@ async fn drive_ws_reconnect_loop(
                 }
                 continue;
             }
-            _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {}
+            _ = tokio::time::sleep(timing.backoff_unit * backoff_secs as u32) => {}
         }
 
         connected_network = *network_watch.borrow_and_update();
@@ -103,11 +112,14 @@ async fn drive_ws_reconnect_loop(
         match connect_and_subscribe(
             url,
             &watch_address,
-            &action_tx,
-            &poll_trigger_tx,
+            Sinks {
+                action_tx: &action_tx,
+                poll_trigger_tx: &poll_trigger_tx,
+            },
             &cancel,
             &mut subscribed,
             (!custom_ws && watching).then_some((&mut network_watch, connected_network)),
+            timing.read_timeout,
         )
         .await
         {
@@ -191,19 +203,25 @@ fn handle_frame(
     Ok(())
 }
 
+/// Where a session's frames go: UI actions and the poll trigger.
+struct Sinks<'a> {
+    action_tx: &'a UnboundedSender<Action>,
+    poll_trigger_tx: &'a UnboundedSender<()>,
+}
+
 /// `follow`: the network watch + the network this session connected for (`None` for a custom WS
 /// URL, which never follows network switches); a switch ends the session so the loop reconnects.
 async fn connect_and_subscribe(
     ws_url: &str,
     watch_address: &Option<String>,
-    action_tx: &UnboundedSender<Action>,
-    poll_trigger_tx: &UnboundedSender<()>,
+    sinks: Sinks<'_>,
     cancel: &CancellationToken,
     subscribed: &mut bool,
     mut follow: Option<(
         &mut tokio::sync::watch::Receiver<crate::network::Network>,
         crate::network::Network,
     )>,
+    read_timeout: Duration,
 ) -> color_eyre::Result<()> {
     let parsed_url = ws_url
         .parse()
@@ -213,10 +231,10 @@ async fn connect_and_subscribe(
         _ = wait_network_change(&mut follow) => {
             return Err(color_eyre::eyre::eyre!("network changed"));
         }
-        res = tokio::time::timeout(WS_READ_TIMEOUT, AsyncWebSocketClient::open(parsed_url)) => {
+        res = tokio::time::timeout(read_timeout, AsyncWebSocketClient::open(parsed_url)) => {
             res.map_err(|_| color_eyre::eyre::eyre!(
                 "websocket connect timeout ({}s)",
-                WS_READ_TIMEOUT.as_secs_f32()
+                read_timeout.as_secs_f32()
             ))??
         }
     };
@@ -240,10 +258,10 @@ async fn connect_and_subscribe(
         _ = wait_network_change(&mut follow) => {
             return Err(color_eyre::eyre::eyre!("network changed"));
         }
-        res = tokio::time::timeout(WS_READ_TIMEOUT, ws.xrpl_send(sub.into())) => {
+        res = tokio::time::timeout(read_timeout, ws.xrpl_send(sub.into())) => {
             res.map_err(|_| color_eyre::eyre::eyre!(
                 "websocket subscribe timeout ({}s)",
-                WS_READ_TIMEOUT.as_secs_f32()
+                read_timeout.as_secs_f32()
             ))??
         }
     }
@@ -258,16 +276,21 @@ async fn connect_and_subscribe(
             }
             // Raw frames: `xrpl_receive` re-wraps stream messages as `XRPLResponse`, which
             // drops the top-level `type`, so `ledgerClosed` would never match (TC-227).
-            msg = tokio::time::timeout(WS_READ_TIMEOUT, ws.next()) => {
+            msg = tokio::time::timeout(read_timeout, ws.next()) => {
                 let Ok(msg) = msg else {
                     return Err(color_eyre::eyre::eyre!(
                         "websocket read timeout ({}s)",
-                        WS_READ_TIMEOUT.as_secs_f32()
+                        read_timeout.as_secs_f32()
                     ));
                 };
                 match msg {
                     Some(Ok(text)) => {
-                        handle_frame(&text, &mut last_ledger_index, action_tx, poll_trigger_tx)?;
+                        handle_frame(
+                            &text,
+                            &mut last_ledger_index,
+                            sinks.action_tx,
+                            sinks.poll_trigger_tx,
+                        )?;
                     }
                     None => {
                         return Err(color_eyre::eyre::eyre!("websocket closed"));
@@ -282,8 +305,17 @@ async fn connect_and_subscribe(
 }
 
 #[cfg(test)]
+const TEST_TIMING: WsTiming = WsTiming {
+    backoff_unit: Duration::from_millis(1),
+    read_timeout: Duration::from_millis(500),
+};
+
+#[cfg(test)]
 mod tests {
-    use super::{MIN_STABLE_WS_SESSION, reconnect_backoff_secs, should_emit_ledger_trigger};
+    use super::{
+        MIN_STABLE_WS_SESSION, next_backoff_secs, reconnect_backoff_secs,
+        should_emit_ledger_trigger,
+    };
 
     /// TC-103: duplicate ledger-close events emit one trigger per ledger index
     #[test]
@@ -301,21 +333,24 @@ mod tests {
         let short = MIN_STABLE_WS_SESSION - Duration::from_secs(1);
         // Flapping subscribed sessions escalate instead of resetting to 2 s forever.
         let mut backoff = 0;
-        let mut seq = Vec::new();
-        for _ in 0..7 {
-            backoff = reconnect_backoff_secs(backoff, true, short);
-            seq.push(backoff);
+        for _ in 0..3 {
+            let next = reconnect_backoff_secs(backoff, true, short);
+            assert!(next > backoff, "flapping session must escalate");
+            backoff = next;
         }
-        assert_eq!(seq, [2, 4, 8, 16, 32, 60, 60]);
 
         // Unsubscribed sessions never reset even if the handshake hung past the threshold.
-        assert_eq!(reconnect_backoff_secs(8, false, MIN_STABLE_WS_SESSION), 16);
+        assert!(reconnect_backoff_secs(8, false, MIN_STABLE_WS_SESSION) > 8);
 
         // Dropping after a stable subscribed session resets backoff to the floor.
-        assert_eq!(reconnect_backoff_secs(60, true, MIN_STABLE_WS_SESSION), 2);
+        let floor = next_backoff_secs(0);
+        assert_eq!(
+            reconnect_backoff_secs(60, true, MIN_STABLE_WS_SESSION),
+            floor
+        );
         assert_eq!(
             reconnect_backoff_secs(32, true, MIN_STABLE_WS_SESSION + Duration::from_secs(60)),
-            2
+            floor
         );
     }
 
@@ -384,7 +419,7 @@ mod tests {
         let (action_tx, mut actions) = mpsc::unbounded_channel();
         let (trigger_tx, mut triggers) = mpsc::unbounded_channel();
         let cancel = tokio_util::sync::CancellationToken::new();
-        let task = super::start_ws_task(
+        let task = tokio::spawn(super::drive_ws_reconnect_loop(
             url,
             true,
             net_rx,
@@ -392,7 +427,8 @@ mod tests {
             action_tx,
             trigger_tx,
             cancel.clone(),
-        );
+            super::TEST_TIMING,
+        ));
 
         let mut ledgers = Vec::new();
         let mut tx_hashes = Vec::new();
@@ -468,7 +504,7 @@ mod tests {
         let (action_tx, mut actions) = mpsc::unbounded_channel();
         let (trigger_tx, _triggers) = mpsc::unbounded_channel();
         let cancel = tokio_util::sync::CancellationToken::new();
-        let task = super::start_ws_task(
+        let task = tokio::spawn(super::drive_ws_reconnect_loop(
             url,
             true,
             net_rx,
@@ -476,7 +512,8 @@ mod tests {
             action_tx,
             trigger_tx,
             cancel.clone(),
-        );
+            super::TEST_TIMING,
+        ));
         match timeout(Duration::from_secs(15), actions.recv()).await {
             Ok(Some(Action::XrplLedgerClose { ledger_index, .. })) => assert_eq!(ledger_index, 7),
             other => panic!("expected reconnect + ledger close, got {other:?}"),

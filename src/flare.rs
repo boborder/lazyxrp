@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::config::FlareNetwork;
 use crate::network::Network;
 use crate::xrpl::{
-    FlareFeedPrice, FlareWalletSummary, FxrpDirectMintInfo, MintLimits, SmartAccountInfo,
+    FlareFeedPrice, FlareWalletSummary, FxrpDirectMintInfo, MintCap, MintLimits, SmartAccountInfo,
     SmartAccountVault,
 };
 
@@ -256,16 +256,6 @@ fn format_price(value: U256, decimals: i8) -> String {
     format!("{human:.6}")
 }
 
-fn format_token_balance(value: U256, decimals: u8) -> String {
-    let divisor = 10_f64.powi(decimals as i32);
-    let human = value.saturating_to::<u128>() as f64 / divisor;
-    if decimals <= 6 {
-        format!("{human:.6}")
-    } else {
-        format!("{human:.4}")
-    }
-}
-
 /// Stable UBA → XRP display (6 decimals like drops; trailing zeros trimmed).
 #[must_use]
 pub fn uba_to_xrp_display(uba: u128) -> String {
@@ -336,7 +326,7 @@ pub async fn fetch_ftso_prices(
             .map(|(((pair, _), value), decimals)| FlareFeedPrice {
                 pair: pair.clone(),
                 price: format_price(value, decimals),
-                timestamp: result.timestamp,
+                timestamp_unix_secs: result.timestamp,
                 source: "FLARE-FTSO".to_string(),
             })
             .collect::<Vec<_>>();
@@ -353,7 +343,7 @@ pub async fn fetch_ftso_prices(
         out.push(FlareFeedPrice {
             pair: pair.clone(),
             price: format_price(result.value, result.decimals),
-            timestamp: result.timestamp,
+            timestamp_unix_secs: result.timestamp,
             source: "FLARE-FTSO".to_string(),
         });
     }
@@ -377,7 +367,7 @@ pub async fn fetch_flare_wallet_balance(
         .map_err(|e| color_eyre::eyre::eyre!("invalid flare wallet address `{address}`: {e}"))?;
     let provider = ProviderBuilder::new().connect_http(rpc_url.parse()?);
     let native = provider.get_balance(wallet).await?;
-    let native_balance_display = format_token_balance(native, 18);
+    let native_balance_display = format_token_units(native.saturating_to(), 18);
 
     let asset_manager_addr = resolve_asset_manager_fxrp_address(provider.clone(), rpc_url).await?;
     let am = IAssetManager::new(asset_manager_addr, provider.clone());
@@ -394,7 +384,7 @@ pub async fn fetch_flare_wallet_balance(
     Ok(FlareWalletSummary {
         address: format!("{wallet:#x}"),
         native_balance_display,
-        fxrp_balance_display: format_token_balance(fxrp_balance, decimals),
+        fxrp_balance_display: format_token_units(fxrp_balance.saturating_to(), decimals),
         execute_enabled,
         executor_key_configured,
     })
@@ -844,14 +834,14 @@ pub fn check_core_vault(fetched: &str, expected: Option<&str>) -> Result<(), Str
 /// The minting tag manager is reached through the pinned Flare registry and AssetManager, but its
 /// final address is still RPC-supplied. Every tag-manager write (reserve, set, transfer) therefore
 /// requires this `expected_tag_manager` pin.
+/// `expected` is the config-normalized (lowercase `0x…`) pin.
 pub fn check_tag_manager(fetched: Address, expected: Option<&str>) -> Result<(), String> {
-    let expected = expected.map(|pin| pin.trim().to_ascii_lowercase());
     check_pinned(
         "minting tag manager",
         "fassets",
         "expected_tag_manager",
         &format!("{fetched:#x}"),
-        expected.as_deref(),
+        expected,
     )
 }
 
@@ -1320,11 +1310,14 @@ pub fn decode_direct_minting_outcome(
     Ok(DirectMintOutcome::Unknown)
 }
 
-/// BIPS is a fixed four-decimal basis: values above 10,000 are not valid fee rates.
+/// BIPS denominator (100%): a fixed four-decimal basis.
+const BIPS_PER_UNIT: u64 = 10_000;
+
+/// Values above `BIPS_PER_UNIT` are not valid fee rates.
 pub fn check_fee_bips(fee_bips: u64) -> Result<(), String> {
-    if fee_bips > 10_000 {
+    if fee_bips > BIPS_PER_UNIT {
         return Err(format!(
-            "Direct Mint fee bips {fee_bips} exceeds the maximum 10000"
+            "Direct Mint fee bips {fee_bips} exceeds the maximum {BIPS_PER_UNIT}"
         ));
     }
     Ok(())
@@ -1344,7 +1337,7 @@ pub fn check_direct_mint_amount(
 ) -> Result<(), String> {
     check_fee_bips(fee_bips)?;
     let amount = u128::from(amount_drops);
-    let pct_fee = amount * u128::from(fee_bips) / 10_000;
+    let pct_fee = amount * u128::from(fee_bips) / u128::from(BIPS_PER_UNIT);
     let required = min_fee_uba
         .max(pct_fee)
         .checked_add(executor_fee_uba)
@@ -1527,7 +1520,7 @@ pub enum MintClass {
 pub fn classify_mint(amount_uba: u128, limits: &MintLimits) -> MintClass {
     let granule = limits.granularity_uba.max(1);
     let amount = amount_uba / granule * granule;
-    if limits.cap_headroom_uba.is_some_and(|h| amount > h) {
+    if limits.cap.is_some_and(|c| amount > c.headroom_uba) {
         MintClass::CapExceeded
     } else if amount >= limits.large_threshold_uba {
         MintClass::DelayedLarge {
@@ -1648,9 +1641,6 @@ async fn fetch_mint_limits<P: Provider + Clone>(
         color_eyre::eyre::bail!("Flare RPC returned zero asset minting granularity");
     }
     let cap_amg = settings_minting_cap_amg(&settings_raw)?;
-    let cap_uba = u128::from(cap_amg)
-        .checked_mul(granule)
-        .ok_or_else(|| color_eyre::eyre::eyre!("Flare RPC returned out-of-range minting cap"))?;
     let supply_uba = to_u128(supply)?;
     let (hourly, daily) = (to_u128(hourly)?, to_u128(daily)?);
     // Window sizes: upstream `MintingRateLimiter.State.windowSizeSeconds` is governance-settable
@@ -1674,23 +1664,27 @@ async fn fetch_mint_limits<P: Provider + Clone>(
         86_400,
     )
     .map_err(|e| color_eyre::eyre::eyre!(e))?;
-    let cap_headroom_uba = if cap_amg == 0 {
+    let cap = if cap_amg == 0 {
         None
     } else {
+        let cap_uba = u128::from(cap_amg).checked_mul(granule).ok_or_else(|| {
+            color_eyre::eyre::eyre!("Flare RPC returned out-of-range minting cap")
+        })?;
         // Reserved capacity has no getter, so `cap - supply` is an upper bound.
         let headroom_amg = u128::from(cap_amg).saturating_sub(supply_uba / granule);
-        Some(
-            headroom_amg
-                .checked_mul(granule)
-                .ok_or_else(|| color_eyre::eyre::eyre!("mint cap headroom overflows UBA"))?,
-        )
+        let headroom_uba = headroom_amg
+            .checked_mul(granule)
+            .ok_or_else(|| color_eyre::eyre::eyre!("mint cap headroom overflows UBA"))?;
+        Some(MintCap {
+            cap_uba,
+            headroom_uba,
+        })
     };
     let large_delay_secs = u64::try_from(to_u128(large_delay)?)
         .map_err(|_| color_eyre::eyre::eyre!("Flare RPC returned out-of-range large-mint delay"))?;
     Ok(MintLimits {
-        cap_uba,
+        cap,
         supply_uba,
-        cap_headroom_uba,
         window_max_now_uba: hourly_max.min(daily_max),
         large_threshold_uba: to_u128(large_threshold)?,
         large_delay_secs,
@@ -1774,7 +1768,6 @@ mod tests {
         let manager = Address::repeat_byte(0xab);
         let manager_text = format!("{manager:#x}");
         assert!(check_tag_manager(manager, Some(&manager_text)).is_ok());
-        assert!(check_tag_manager(manager, Some(&manager_text.to_uppercase())).is_ok());
         assert!(
             check_tag_manager(manager, Some(&format!("{:#x}", Address::repeat_byte(0x45))))
                 .unwrap_err()
@@ -1812,9 +1805,8 @@ mod tests {
             minting_paused: Some(false),
             emergency_pause_level: Some(0),
             limits: Some(MintLimits {
-                cap_uba: 0,
+                cap: None,
                 supply_uba: 0,
-                cap_headroom_uba: None,
                 window_max_now_uba: u128::MAX,
                 large_threshold_uba: u128::MAX,
                 large_delay_secs: 0,
@@ -2110,10 +2102,6 @@ mod tests {
         assert_eq!(
             format_price(U256::MAX, 6),
             format_price(U256::from(u128::MAX), 6)
-        );
-        assert_eq!(
-            format_token_balance(U256::MAX, 18),
-            format_token_balance(U256::from(u128::MAX), 18)
         );
         assert_eq!(format_price(U256::from(1_500_000_u64), 6), "1.500000");
 
@@ -2426,10 +2414,10 @@ mod tests {
             .as_secs();
         for p in &prices {
             assert!(
-                now.abs_diff(p.timestamp) < 120,
+                now.abs_diff(p.timestamp_unix_secs) < 120,
                 "{} timestamp {} vs now {now}",
                 p.pair,
-                p.timestamp
+                p.timestamp_unix_secs
             );
         }
 
@@ -2620,9 +2608,11 @@ mod tests {
         assert!(window_max_now(3700, 3600, used, 1, limit, 0).is_err());
 
         let limits = MintLimits {
-            cap_uba: 1_000_000_000,
+            cap: Some(MintCap {
+                cap_uba: 1_000_000_000,
+                headroom_uba: 50_000_000,
+            }),
             supply_uba: 950_000_000,
-            cap_headroom_uba: Some(50_000_000),
             window_max_now_uba: 20_000_000,
             large_threshold_uba: 4_000_000_000,
             large_delay_secs: 7200,
@@ -2637,7 +2627,7 @@ mod tests {
             MintClass::CapExceeded
         );
         let no_cap = MintLimits {
-            cap_headroom_uba: None,
+            cap: None,
             ..limits
         };
         assert_eq!(

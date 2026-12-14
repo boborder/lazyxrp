@@ -114,6 +114,16 @@ pub fn parse_validator_manifest_b64(b64: &str) -> Option<ValidatorManifestMeta> 
     meta
 }
 
+/// STObject end marker (`ObjectEndMarker`).
+const ST_OBJECT_END: u8 = 0xE1;
+/// Serialized type codes.
+const ST_TYPE_UINT32: u16 = 2;
+const ST_TYPE_BLOB: u16 = 7;
+/// Field codes within those types.
+const SF_SEQUENCE: u16 = 4; // UInt32
+const SF_PUBLIC_KEY: u16 = 1; // Blob: the master key
+const SF_DOMAIN: u16 = 7; // Blob
+
 fn parse_validator_manifest_bytes(data: &[u8]) -> Option<ValidatorManifestMeta> {
     let mut byte_offset = 0usize;
     let mut sequence = None;
@@ -121,28 +131,28 @@ fn parse_validator_manifest_bytes(data: &[u8]) -> Option<ValidatorManifestMeta> 
     let mut master_public_key = None;
 
     while byte_offset < data.len() {
-        if data[byte_offset] == 0xE1 {
+        if data[byte_offset] == ST_OBJECT_END {
             break;
         }
         let (field_type, field_code, next) = read_st_field_header(data, byte_offset)?;
         byte_offset = next;
         match field_type {
-            2 => {
+            ST_TYPE_UINT32 => {
                 if byte_offset + 4 > data.len() {
                     return None;
                 }
                 let value = u32::from_be_bytes(data[byte_offset..byte_offset + 4].try_into().ok()?);
                 byte_offset += 4;
-                if field_code == 4 {
+                if field_code == SF_SEQUENCE {
                     sequence = Some(value);
                 }
             }
-            7 => {
+            ST_TYPE_BLOB => {
                 let (blob, next) = read_st_vl(data, byte_offset)?;
                 byte_offset = next;
                 match field_code {
-                    1 => master_public_key = Some(validator_key_bytes_to_hex(&blob)),
-                    7 => {
+                    SF_PUBLIC_KEY => master_public_key = Some(validator_key_bytes_to_hex(&blob)),
+                    SF_DOMAIN => {
                         let text = std::str::from_utf8(&blob).ok()?;
                         let clean = sanitize_text(text, 256);
                         if !clean.is_empty() {

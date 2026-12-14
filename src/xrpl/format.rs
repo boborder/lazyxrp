@@ -3,16 +3,17 @@
 use serde_json::Value;
 
 use super::types::{
-    ArcValue, PathFindRow, PathFindSnapshot, RIPPLE_EPOCH_UNIX, RipplePathFindResult,
-    asset_display_name,
+    ArcValue, PathFindRow, PathFindSnapshot, RipplePathFindResult, asset_display_name,
+    ripple_to_unix,
 };
+
+/// Basis points in 100 %.
+const BPS_DENOMINATOR: u128 = 10_000;
 
 /// Ripple epoch seconds (2000-01-01 UTC) → `YYYY-MM-DD HH:MM UTC`.
 pub fn format_ripple_time_utc(seconds: u64) -> String {
     // Clamp the rare absurd-seconds case to 9999-12-31T23:59:59Z.
-    let unix = RIPPLE_EPOCH_UNIX
-        .saturating_add(seconds.min(i64::MAX as u64 - RIPPLE_EPOCH_UNIX as u64) as i64)
-        .min(253_402_300_799);
+    let unix = ripple_to_unix(seconds).min(253_402_300_799);
     let (y, m, d) = civil_from_days(unix.div_euclid(86_400));
     let sod = unix.rem_euclid(86_400);
     format!(
@@ -309,8 +310,8 @@ pub fn send_max_spec_from_quote(
             let drops: u128 = d.parse().map_err(|_| format!("bad source drops: {d}"))?;
             let bps = u128::from(slippage_bps);
             drops
-                .checked_mul(10_000 + bps)
-                .map(|v| format!("XRP:{}", v.div_ceil(10_000)))
+                .checked_mul(BPS_DENOMINATOR + bps)
+                .map(|v| format!("XRP:{}", v.div_ceil(BPS_DENOMINATOR)))
                 .ok_or_else(|| format!("source drops out of range: {d}"))
         }
         Some(JsonAmount::Issued {
@@ -323,7 +324,7 @@ pub fn send_max_spec_from_quote(
                 .ok()
                 .filter(|v: &f64| v.is_finite() && *v > 0.0)
                 .ok_or_else(|| format!("bad source value: {value}"))?;
-            let with_slip = v * (1.0 + f64::from(slippage_bps) / 10_000.0);
+            let with_slip = v * (1.0 + f64::from(slippage_bps) / BPS_DENOMINATOR as f64);
             if !with_slip.is_finite() {
                 return Err(format!("source value out of range: {value}"));
             }

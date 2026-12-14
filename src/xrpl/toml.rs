@@ -184,8 +184,9 @@ mod tests {
         }
     }
 
-    /// TC-142: parse_xrpl_toml — a validator whose public_key matches (case-insensitive for hex) is
-    /// found and carries its attestation through; a non-matching key is not found.
+    /// TC-142/TC-143: parse_xrpl_toml — a validator whose public_key matches (case-insensitive for
+    /// hex) is found and carries its attestation through; a non-matching key is not found.
+    /// Malformed TOML is an error; no VALIDATORS section reports zero validators.
     #[test]
     fn parse_xrpl_toml_matches_or_misses_validator() {
         struct Case {

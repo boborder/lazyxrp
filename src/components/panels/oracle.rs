@@ -9,6 +9,7 @@ use crate::{
     components::{
         Component,
         shared::{
+            fmt::fmt_local_datetime,
             selectable_table::{SelectableTableState, render_selectable_table},
             theme,
             widgets::{render_loading_inline, titled_block_with_count},
@@ -17,20 +18,32 @@ use crate::{
     xrpl::{AggregatePrice, asset_display_name},
 };
 
-#[derive(Default)]
 pub struct OraclePanel {
     prices: Vec<AggregatePrice>,
     table_state: SelectableTableState,
     tick: usize,
     pub is_focused: bool,
-    not_configured: bool,
+    /// Assumed until `XrplOracleNotConfigured` arrives, so startup shows "loading".
+    configured: bool,
+}
+
+impl Default for OraclePanel {
+    fn default() -> Self {
+        Self {
+            prices: Vec::new(),
+            table_state: SelectableTableState::default(),
+            tick: 0,
+            is_focused: false,
+            configured: true,
+        }
+    }
 }
 
 impl OraclePanel {
     pub(crate) fn render_content(&mut self, frame: &mut Frame, area: Rect) {
         let has_xrpl = !self.prices.is_empty();
 
-        if self.not_configured && !has_xrpl {
+        if !self.configured && !has_xrpl {
             let para = Paragraph::new("No XRPL oracles — set [[xrpl.oracles]] in config");
             frame.render_widget(para, area);
             return;
@@ -51,8 +64,8 @@ impl OraclePanel {
                 Cell::from(p.entire_set.mean.as_str()),
                 Cell::from(p.entire_set.size.to_string()),
                 Cell::from(p.entire_set.standard_deviation.as_str()),
-                Cell::from(if p.time > 0 {
-                    p.time.to_string()
+                Cell::from(if p.time_unix_secs > 0 {
+                    fmt_local_datetime(i64::try_from(p.time_unix_secs).unwrap_or(i64::MAX))
                 } else {
                     "-".to_owned()
                 }),
@@ -89,10 +102,10 @@ impl Component for OraclePanel {
                     )
                 });
                 self.table_state.reset_len(self.prices.len());
-                self.not_configured = false;
+                self.configured = true;
             }
             Action::XrplOracleNotConfigured => {
-                self.not_configured = true;
+                self.configured = false;
             }
             _ => {
                 self.table_state
@@ -141,7 +154,7 @@ mod tests {
                     standard_deviation: "0.01".into(),
                 },
                 trimmed_set: None,
-                time: 1_700_000_000,
+                time_unix_secs: 1_700_000_000,
             }]))
             .unwrap();
         let out = crate::test_support::render_to_string(90, 8, |frame| {

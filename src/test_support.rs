@@ -30,7 +30,7 @@ impl Drop for TempRootGuard {
     }
 }
 
-pub static ENV_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static ENV_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Acquire the env-test lock (sync tests only: plain `#[test]`, no runtime).
 pub fn env_lock() -> tokio::sync::MutexGuard<'static, ()> {
@@ -147,6 +147,40 @@ pub(crate) mod rpc_mock {
                 )?);
             }
         }
+    }
+
+    /// Account every [`base_node`] answer describes (the XRPL genesis address).
+    pub(crate) const ACCOUNT: &str = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh";
+
+    /// A testnet node that accepts one write: `server_info` (network 1), `account_info` for
+    /// [`ACCOUNT`] (100 XRP, Sequence 7), `simulate` tesSUCCESS (Fee 12, rippled 3.4.1 shape
+    /// without LastLedgerSequence), `submit` hash `ABC`. Tests wrap it and override only the
+    /// methods they change; anything else panics.
+    pub(crate) fn base_node(method: &str) -> Value {
+        match method {
+            "server_info" => json!({"info": {
+                "network_id": 1,
+                "validated_ledger": {"seq": 80_000_000},
+                "hostid": "local-test",
+                "build_version": "local"
+            }}),
+            "account_info" => json!({"account_data": {
+                "Account": ACCOUNT, "Balance": "100000000", "Sequence": 7,
+                "OwnerCount": 0, "Flags": 0
+            }}),
+            "simulate" => simulate_ok("12"),
+            "submit" => json!({"engine_result": "tesSUCCESS", "tx_json": {"hash": "ABC"}}),
+            other => panic!("unexpected local RPC method: {other}"),
+        }
+    }
+
+    /// `simulate` tesSUCCESS for Sequence 7 with the given `Fee` drops.
+    pub(crate) fn simulate_ok(fee: &str) -> Value {
+        json!({
+            "engine_result": "tesSUCCESS",
+            "ledger_index": 80_000_000,
+            "tx_json": {"Sequence": 7, "Fee": fee}
+        })
     }
 
     /// Answer `expected` requests with `{"result": result(method)}`; returns request bodies in order.

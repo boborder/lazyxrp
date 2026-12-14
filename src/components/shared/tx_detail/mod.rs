@@ -11,13 +11,8 @@ use serde_json::Value;
 use crate::action::Action;
 use crate::components::shared::{theme, widgets::centered_popup_rect};
 use crate::xrpl::ArcValue;
-use crate::xrpl::RIPPLE_EPOCH_UNIX;
-
-/// Ripple-epoch seconds from an untrusted tx field → unix seconds without overflow
-/// (out-of-range values saturate and render as the `----` placeholder).
-fn ripple_to_unix(secs: u64) -> i64 {
-    RIPPLE_EPOCH_UNIX.saturating_add(i64::try_from(secs).unwrap_or(i64::MAX))
-}
+// Out-of-range tx times saturate and render as the `----` placeholder.
+use crate::xrpl::ripple_to_unix;
 
 mod format;
 mod parsers;

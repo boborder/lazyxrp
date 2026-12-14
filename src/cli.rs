@@ -412,19 +412,42 @@ pub enum MemoOp {
 }
 
 impl VaultProtocol {
-    /// Smart Account instruction id: type nibble (`1` Firelight, `2` Upshift) + command nibble
+    /// `MasterAccountController.getVaults()` vault type.
+    #[must_use]
+    pub fn kind(self) -> u8 {
+        match self {
+            Self::Firelight => 1,
+            Self::Upshift => 2,
+        }
+    }
+
+    #[must_use]
+    pub fn from_kind(kind: u8) -> Option<Self> {
+        match kind {
+            1 => Some(Self::Firelight),
+            2 => Some(Self::Upshift),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Firelight => "Firelight",
+            Self::Upshift => "Upshift",
+        }
+    }
+
+    /// Smart Account instruction id: type nibble (`kind()`) + command nibble
     /// (`1` deposit, `2` redeem, `3` claim).
     #[must_use]
     pub fn instruction_id(self, action: VaultAction) -> u8 {
-        let kind = match self {
-            Self::Firelight => 0x10,
-            Self::Upshift => 0x20,
-        };
-        kind | match action {
-            VaultAction::Deposit => 1,
-            VaultAction::RequestRedeem => 2,
-            VaultAction::Claim => 3,
-        }
+        (self.kind() << 4)
+            | match action {
+                VaultAction::Deposit => 1,
+                VaultAction::RequestRedeem => 2,
+                VaultAction::Claim => 3,
+            }
     }
 }
 

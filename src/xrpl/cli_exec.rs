@@ -265,7 +265,7 @@ struct WriteFlow<'a> {
     rpc: &'a RpcClient,
     network: &'a Network,
     credential: Option<&'a SigningCredential>,
-    yes: bool,
+    skip_mainnet_prompt: bool,
     wait: bool,
 }
 
@@ -299,7 +299,7 @@ impl WriteFlow<'_> {
         let Self {
             rpc,
             network,
-            yes,
+            skip_mainnet_prompt,
             wait,
             ..
         } = *self;
@@ -308,7 +308,7 @@ impl WriteFlow<'_> {
             .map_err(|e| color_eyre::eyre::eyre!(e))?;
         let fill = signing::sequence_fee_ledger_from_simulate(&sim.tx_json)?;
         let prompt = describe(&sim.engine_result, fill.fee_drops, fill.sequence)?;
-        if !prompt_production_confirmation(&prompt, network, yes) {
+        if !prompt_production_confirmation(&prompt, network, skip_mainnet_prompt) {
             println!("Transaction cancelled by user.");
             return Ok(());
         }
@@ -341,7 +341,7 @@ pub async fn execute_cli_command(
     rpc_url: &str,
     network: &Network,
     signing_credential: Option<SigningCredential>,
-    yes: bool,
+    skip_mainnet_prompt: bool,
     wait: bool,
 ) -> color_eyre::Result<()> {
     validate_cmd_inputs(&cmd)?;
@@ -363,7 +363,7 @@ pub async fn execute_cli_command(
         rpc: &rpc,
         network,
         credential: signing_credential.as_ref(),
-        yes,
+        skip_mainnet_prompt,
         wait,
     };
     match cmd {
@@ -730,7 +730,7 @@ async fn cmd_faucet(network: &Network, address: Option<String>) -> color_eyre::R
     let (address, keys) = match address {
         Some(address) => (address, None),
         None => {
-            let keys = signing::generate_wallet_keys_local("ed25519")?;
+            let keys = signing::generate_wallet_keys_local()?;
             (keys.account_id.clone(), Some(keys))
         }
     };
@@ -755,21 +755,21 @@ async fn cmd_book(
     issuer: Option<String>,
     limit: u16,
 ) -> color_eyre::Result<()> {
+    let base_is_xrp = base.eq_ignore_ascii_case("XRP");
+    let quote_is_xrp = quote.eq_ignore_ascii_case("XRP");
+    if !base_is_xrp && !quote_is_xrp {
+        // `--issuer` is a single address, so an IOU/IOU book would silently reuse it for both sides.
+        color_eyre::eyre::bail!(
+            "book: one side must be XRP (--issuer applies to the single IOU side; IOU/IOU books are not supported)"
+        );
+    }
     let issuer = issuer.unwrap_or_default();
     let rows = rpc
         .book_offers(
             &base,
-            if base.eq_ignore_ascii_case("XRP") {
-                None
-            } else {
-                Some(&issuer)
-            },
+            (!base_is_xrp).then_some(issuer.as_str()),
             &quote,
-            if quote.eq_ignore_ascii_case("XRP") {
-                None
-            } else {
-                Some(&issuer)
-            },
+            (!quote_is_xrp).then_some(issuer.as_str()),
             limit,
         )
         .await?;
@@ -905,29 +905,12 @@ mod tests {
         use crate::network::Network;
         use crate::test_support::rpc_mock;
 
-        const GENESIS: &str = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh";
+        const GENESIS: &str = rpc_mock::ACCOUNT;
         const RLUSD_ISSUER: &str = "rMxCKbEDwqr76QuheSUMdEGf4B9xJ8m5De";
 
         fn result_for(method: &str) -> Value {
             match method {
-                "server_info" => json!({
-                    "info": {
-                        "network_id": 1,
-                        "validated_ledger": {"seq": 80_000_000},
-                        "hostid": "local-test",
-                        "build_version": "local"
-                    }
-                }),
                 "fee" => json!({"drops": {"open_ledger_fee": 15}}),
-                "account_info" => json!({
-                    "account_data": {
-                        "Account": GENESIS,
-                        "Balance": "10000000",
-                        "Sequence": 7,
-                        "OwnerCount": 1,
-                        "Flags": 0
-                    }
-                }),
                 "book_offers" => json!({
                     "offers": [{
                         "quality": "0.5",
@@ -957,14 +940,7 @@ mod tests {
                 "account_offers" => json!({
                     "offers": [{"seq": 42, "taker_gets": "1000000", "taker_pays": "2000000"}]
                 }),
-                "simulate" => json!({
-                    "engine_result": "tesSUCCESS",
-                    // rippled 3.4.1 shape: no LastLedgerSequence; filled from ledger_index (TC-200).
-                    "ledger_index": 80_000_000,
-                    "tx_json": {"Sequence": 7, "Fee": "12"}
-                }),
-                "submit" => json!({"engine_result": "tesSUCCESS", "tx_json": {"hash": "ABC"}}),
-                other => panic!("unexpected local RPC method: {other}"),
+                other => rpc_mock::base_node(other),
             }
         }
 
@@ -1118,11 +1094,7 @@ mod tests {
 
             fn node(method: &str) -> Value {
                 match method {
-                    "simulate" => json!({
-                        "engine_result": "tesSUCCESS",
-                        "ledger_index": 80_000_000,
-                        "tx_json": {"Sequence": 7, "Fee": "13"}
-                    }),
+                    "simulate" => rpc_mock::simulate_ok("13"),
                     other => result_for(other),
                 }
             }
@@ -1466,11 +1438,7 @@ mod tests {
                     "lp_token": {"currency": LP_CURRENCY, "issuer": AMM_ACCOUNT, "value": "42"},
                     "trading_fee": 12
                 }}),
-                "simulate" => json!({
-                    "engine_result": "tesSUCCESS",
-                    "ledger_index": 80_000_000,
-                    "tx_json": {"Sequence": 7, "Fee": "200000"}
-                }),
+                "simulate" => rpc_mock::simulate_ok("200000"),
                 other => result_for(other),
             }
         }
@@ -1665,6 +1633,28 @@ mod tests {
             .expect_err("zero amount");
             assert!(err.to_string().contains("amount must be > 0"), "{err}");
             Ok(())
+        }
+
+        /// `-x book` takes one `--issuer`, so an IOU/IOU pair is refused before any RPC instead of
+        /// querying both sides with the same issuer.
+        #[tokio::test]
+        async fn book_refuses_iou_iou_pair_before_rpc() {
+            let err = execute_cli_command(
+                Cmd::Book {
+                    base: "USD".into(),
+                    quote: "RLUSD".into(),
+                    issuer: Some(RLUSD_ISSUER.into()),
+                    limit: 5,
+                },
+                "http://127.0.0.1:1",
+                &Network::Testnet,
+                None,
+                false,
+                false,
+            )
+            .await
+            .expect_err("IOU/IOU book");
+            assert!(err.to_string().contains("one side must be XRP"), "{err}");
         }
 
         /// TC-196: `-x send` exits non-zero when submit is rejected (scripts must see failure).

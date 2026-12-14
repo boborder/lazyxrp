@@ -39,15 +39,17 @@ fn pause_label(info: &FxrpDirectMintInfo) -> Option<String> {
 fn limit_now_display(l: &MintLimits) -> String {
     let large_below = l.large_threshold_uba.saturating_sub(l.granularity_uba);
     let mut max = l.window_max_now_uba.min(large_below);
-    if let Some(h) = l.cap_headroom_uba {
-        max = max.min(h);
+    if let Some(c) = l.cap {
+        max = max.min(c.headroom_uba);
     }
     uba_to_xrp_display(max)
 }
 
 /// Share of the FXRP minting cap used by the supply (`None` when the cap is disabled).
 fn cap_used_percent(l: &MintLimits) -> Option<u128> {
-    (l.cap_uba > 0).then(|| l.supply_uba.saturating_mul(100) / l.cap_uba)
+    l.cap
+        .filter(|c| c.cap_uba > 0)
+        .map(|c| l.supply_uba.saturating_mul(100) / c.cap_uba)
 }
 
 impl FxrpDirectMintPanel {
@@ -187,11 +189,8 @@ fn smart_account_lines(smart: &SmartAccountInfo) -> Vec<Line<'static>> {
         ),
     ];
     for v in &smart.vaults {
-        let kind = match v.kind {
-            1 => "Firelight".to_string(),
-            2 => "Upshift".to_string(),
-            n => format!("type {n}"),
-        };
+        let kind = crate::cli::VaultProtocol::from_kind(v.kind)
+            .map_or_else(|| format!("type {}", v.kind), |p| p.name().to_string());
         let held = v.assets.map_or_else(
             || format!("{} shares", v.shares),
             |a| format!("{} FXRP", format_token_units(a, smart.fxrp_decimals)),
@@ -356,9 +355,11 @@ mod tests {
         assert!(!render(&mut panel).contains("Max now"));
 
         info.limits = Some(MintLimits {
-            cap_uba: 1_000_000_000,
+            cap: Some(crate::xrpl::MintCap {
+                cap_uba: 1_000_000_000,
+                headroom_uba: 750_000_000,
+            }),
             supply_uba: 250_000_000,
-            cap_headroom_uba: Some(750_000_000),
             window_max_now_uba: 60_000_000,
             large_threshold_uba: 4_000_000_000,
             large_delay_secs: 7200,

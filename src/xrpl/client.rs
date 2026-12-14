@@ -17,12 +17,22 @@ use super::parse::{
 };
 use super::types::{
     AccountOfferRow, AccountSummary, AccountTxPage, AggregatePrice, AmmSummary, BookMidPrice,
-    DunlSummary, EscrowRow, FeeSummary, LedgerObjectRow, NftRow, OfferRow, OracleId,
+    BookPair, DunlSummary, EscrowRow, FeeSummary, LedgerObjectRow, NftRow, OfferRow, OracleId,
     RipplePathFindResult, ServerInfoSummary, SimulateResult, TrustLineRow, TxRow,
 };
 use super::util::{json_str, json_u32};
 
 pub(crate) const RPC_TIMEOUT: Duration = Duration::from_secs(20);
+/// `account_objects` / `account_offers` page size (rippled's own ceiling is 400).
+const ACCOUNT_OBJECTS_PAGE_LIMIT: u32 = 200;
+/// ponytail: 50 pages × 200 caps a node that keeps returning markers.
+const MAX_PAGES: usize = 50;
+/// Response-body chars kept in error messages.
+const BODY_PREVIEW_CHARS: usize = 120;
+
+fn body_preview(text: &str) -> String {
+    text.chars().take(BODY_PREVIEW_CHARS).collect()
+}
 /// Post-submit `tx` lookups after an ambiguous transport failure (spaced, not retried blindly).
 const SUBMIT_LOOKUP_TRIES: usize = 3;
 const SUBMIT_LOOKUP_INTERVAL: Duration = Duration::from_secs(3);
@@ -111,13 +121,13 @@ impl RpcClient {
         let status = resp.status();
         let text = read_response_text_capped(resp, method).await?;
         if status.as_u16() == 429 {
-            let preview: String = text.chars().take(120).collect();
+            let preview = body_preview(&text);
             return Err(color_eyre::eyre::eyre!(
                 "{method} Rate limited (HTTP 429); body={preview:?}"
             ));
         }
         let value = serde_json::from_str::<Value>(&text).map_err(|e| {
-            let preview: String = text.chars().take(120).collect();
+            let preview = body_preview(&text);
             color_eyre::eyre::eyre!(
                 "{method} JSON parse error: {e}; status={status}; body={preview:?}"
             )
@@ -232,9 +242,9 @@ impl RpcClient {
         Ok(parse_fee_value(&value))
     }
 
-    pub async fn account_info(&self, watch_address: &str) -> color_eyre::Result<AccountSummary> {
+    pub async fn account_info(&self, account: &str) -> color_eyre::Result<AccountSummary> {
         let value = self
-            .rpc_value("account_info", json!({ "account": watch_address }))
+            .rpc_value("account_info", json!({ "account": account }))
             .await?;
         let balance = json_str(&value, &["result", "account_data", "Balance"]);
         let balance_drops = balance.parse::<u64>().map_err(|_| {
@@ -258,12 +268,9 @@ impl RpcClient {
         })
     }
 
-    pub async fn account_nfts(&self, watch_address: &str) -> color_eyre::Result<Vec<NftRow>> {
+    pub async fn account_nfts(&self, account: &str) -> color_eyre::Result<Vec<NftRow>> {
         let Some(value) = self
-            .rpc_value_or_none(
-                "account_nfts",
-                json!({ "account": watch_address, "limit": 100 }),
-            )
+            .rpc_value_or_none("account_nfts", json!({ "account": account, "limit": 100 }))
             .await?
         else {
             return Ok(vec![]);
@@ -271,12 +278,9 @@ impl RpcClient {
         Ok(parse_account_nfts_value(&value))
     }
 
-    pub async fn account_lines(
-        &self,
-        watch_address: &str,
-    ) -> color_eyre::Result<Vec<TrustLineRow>> {
+    pub async fn account_lines(&self, account: &str) -> color_eyre::Result<Vec<TrustLineRow>> {
         let Some(value) = self
-            .rpc_value_or_none("account_lines", json!({ "account": watch_address }))
+            .rpc_value_or_none("account_lines", json!({ "account": account }))
             .await?
         else {
             return Ok(vec![]);
@@ -326,31 +330,31 @@ impl RpcClient {
 
     pub async fn account_tx(
         &self,
-        watch_address: &str,
+        account: &str,
         limit: u32,
         marker: Option<serde_json::Value>,
     ) -> color_eyre::Result<AccountTxPage> {
-        let mut req = json!({ "account": watch_address, "limit": limit });
+        let mut req = json!({ "account": account, "limit": limit });
         if let Some(m) = marker {
             req["marker"] = m;
         }
         let value = self.rpc_value_or_none("account_tx", req).await?;
         Ok(value.map_or_else(AccountTxPage::default, |value| {
-            parse_account_tx_page(value, watch_address)
+            parse_account_tx_page(value, account)
         }))
     }
 
     pub async fn account_overview(
         &self,
-        watch_address: &str,
+        account: &str,
     ) -> color_eyre::Result<(
         Option<AccountSummary>,
         Vec<TxRow>,
         Option<serde_json::Value>,
     )> {
         let (info_res, tx_res) = tokio::join!(
-            tokio::time::timeout(RPC_TIMEOUT, self.account_info(watch_address)),
-            tokio::time::timeout(RPC_TIMEOUT, self.account_tx(watch_address, 20, None)),
+            tokio::time::timeout(RPC_TIMEOUT, self.account_info(account)),
+            tokio::time::timeout(RPC_TIMEOUT, self.account_tx(account, 20, None)),
         );
 
         let account = match info_res {
@@ -369,14 +373,11 @@ impl RpcClient {
         Ok((account, txs, marker))
     }
 
-    pub async fn account_objects(
-        &self,
-        watch_address: &str,
-    ) -> color_eyre::Result<Vec<LedgerObjectRow>> {
+    pub async fn account_objects(&self, account: &str) -> color_eyre::Result<Vec<LedgerObjectRow>> {
         let Some(value) = self
             .rpc_value_or_none(
                 "account_objects",
-                json!({ "account": watch_address, "limit": 200 }),
+                json!({ "account": account, "limit": ACCOUNT_OBJECTS_PAGE_LIMIT }),
             )
             .await?
         else {
@@ -386,11 +387,10 @@ impl RpcClient {
     }
 
     pub async fn account_offers(&self, account: &str) -> color_eyre::Result<Vec<AccountOfferRow>> {
-        // ponytail: 50 pages × 200 caps a node that keeps returning markers
         let mut rows = Vec::new();
         let mut marker: Option<Value> = None;
-        for _ in 0..50 {
-            let mut req = json!({ "account": account, "limit": 200 });
+        for _ in 0..MAX_PAGES {
+            let mut req = json!({ "account": account, "limit": ACCOUNT_OBJECTS_PAGE_LIMIT });
             if let Some(m) = marker.take() {
                 req["marker"] = m;
             }
@@ -414,7 +414,7 @@ impl RpcClient {
         let Some(value) = self
             .rpc_value_or_none(
                 "account_objects",
-                json!({ "account": account, "type": "escrow", "limit": 200 }),
+                json!({ "account": account, "type": "escrow", "limit": ACCOUNT_OBJECTS_PAGE_LIMIT }),
             )
             .await?
         else {
@@ -453,18 +453,17 @@ impl RpcClient {
         Ok(parse_book_offers_value(&value))
     }
 
-    pub async fn book_mid_price(
-        &self,
-        quote_currency: &str,
-        issuer: &str,
-    ) -> color_eyre::Result<BookMidPrice> {
+    /// Best bid/ask of XRP/`pair.quote`: the RPC uses the wire currency code, the label the
+    /// human ticker (a >3-char currency's code is 40-hex).
+    pub async fn book_mid_price(&self, pair: &BookPair) -> color_eyre::Result<BookMidPrice> {
+        let quote = book_currency(pair.pays_currency(), pair.pays_issuer());
         let bid_params = json!({
             "taker_gets": book_currency("XRP", None),
-            "taker_pays": book_currency(quote_currency, Some(issuer)),
+            "taker_pays": quote,
             "limit": 1
         });
         let ask_params = json!({
-            "taker_gets": book_currency(quote_currency, Some(issuer)),
+            "taker_gets": quote,
             "taker_pays": book_currency("XRP", None),
             "limit": 1
         });
@@ -508,17 +507,17 @@ impl RpcClient {
         };
 
         Ok(BookMidPrice {
-            pair: format!("XRP/{quote_currency}"),
+            pair: format!("XRP/{}", pair.quote),
             bid: bid_str,
             ask: ask_str,
             mid: mid_str,
         })
     }
 
-    /// Whether `address` exists on the ledger: a successful `account_info` is activation
+    /// Whether `account` exists on the ledger: a successful `account_info` is activation
     /// (the reserve is not a balance threshold — an account may hold less than the reserve).
-    pub async fn fetch_account_activation_status(&self, address: &str) -> color_eyre::Result<bool> {
-        match self.account_info(address).await {
+    pub async fn fetch_account_activation_status(&self, account: &str) -> color_eyre::Result<bool> {
+        match self.account_info(account).await {
             Ok(_) => Ok(true),
             Err(e) if is_not_found(&e) => Ok(false),
             Err(e) => Err(e),
@@ -1076,6 +1075,46 @@ mod tests {
         assert_eq!(sent["Memos"][0]["Memo"]["MemoData"], json!(memo));
     }
 
+    fn usd_pair() -> BookPair {
+        BookPair {
+            quote: "USD".into(),
+            quote_code: "USD".into(),
+            issuer: "rIssuer".into(),
+            limit: 10,
+        }
+    }
+
+    /// A >3-char quote: the label shows the ticker while `book_offers` gets the 40-hex code.
+    #[tokio::test]
+    async fn book_mid_price_labels_long_currency_by_ticker() {
+        use crate::test_support::rpc_mock;
+
+        const RLUSD_HEX: &str = "524C555344000000000000000000000000000000";
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(rpc_mock::serve_raw(listener, 2, |body| {
+            let p = &body["params"][0];
+            let quote = if p["taker_gets"]["currency"] == "XRP" {
+                &p["taker_pays"]
+            } else {
+                &p["taker_gets"]
+            };
+            assert_eq!(quote["currency"], RLUSD_HEX, "{body}");
+            json!({"result": {"offers": []}})
+        }));
+        let rpc = RpcClient::connect(&url).unwrap();
+        let pair = BookPair {
+            quote: "RLUSD".into(),
+            quote_code: RLUSD_HEX.into(),
+            ..usd_pair()
+        };
+        let price = rpc.book_mid_price(&pair).await.unwrap();
+        assert_eq!(price.pair, "XRP/RLUSD");
+        server.await.unwrap().unwrap();
+    }
+
     #[tokio::test]
     async fn book_mid_price_errors_when_both_sides_fail() {
         use crate::test_support::rpc_mock;
@@ -1091,7 +1130,7 @@ mod tests {
         ));
         let rpc = RpcClient::connect(&url).unwrap();
         let err = rpc
-            .book_mid_price("USD", "rIssuer")
+            .book_mid_price(&usd_pair())
             .await
             .expect_err("dual book_offers failure must error");
         assert!(err.to_string().contains("both sides"), "{err}");
@@ -1112,7 +1151,7 @@ mod tests {
         }));
         let rpc = RpcClient::connect(&url).unwrap();
         let price = rpc
-            .book_mid_price("USD", "rIssuer")
+            .book_mid_price(&usd_pair())
             .await
             .expect("single-side failure keeps partial resilience");
         assert_eq!(price.bid, "-");
@@ -1177,9 +1216,13 @@ mod submit_tests {
     async fn network_id_is_set_only_above_1024() {
         use crate::network::Network;
         use crate::test_support::rpc_mock;
-        let cred = crate::signing::SigningCredential::from_bip39_mnemonic(
-            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        let cred = crate::signing::credential_from_secrets(
+            None,
+            Some(&secrecy::SecretString::from(
+                "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            )),
         )
+        .unwrap()
         .unwrap();
         let wallet = cred.wallet().unwrap();
         for (net, expect) in [

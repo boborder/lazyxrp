@@ -160,7 +160,7 @@ mod tests {
             crate::xrpl::FlareFeedPrice {
                 pair: "XRP/USD".into(),
                 price: "0.52".into(),
-                timestamp: 1,
+                timestamp_unix_secs: 1,
                 source: "test".into(),
             },
         ]))

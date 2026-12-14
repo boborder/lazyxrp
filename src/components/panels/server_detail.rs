@@ -71,10 +71,6 @@ impl ValidatorDetail {
 
 /// Validator domain, TOML text and HTTP headers come from remote hosts: strip controls and
 /// bidi/format characters (TC-236) before they reach the terminal.
-fn clean(s: &str) -> String {
-    crate::xrpl::sanitize_text(s, 512)
-}
-
 pub(super) fn validator_detail_lines(
     row: &DunlValidatorRow,
     index: usize,
@@ -111,7 +107,7 @@ fn identity_lines(row: &DunlValidatorRow, index: usize) -> Vec<Line<'static>> {
     let push = |lines: &mut Vec<Line<'static>>, key: &str, val: String, style: Style| {
         lines.push(Line::from(vec![
             Span::styled(format!("{key:<16}"), label_style),
-            Span::styled(clean(&val), style),
+            Span::styled(crate::xrpl::sanitize_remote(&val), style),
         ]));
     };
 
@@ -237,7 +233,7 @@ fn toml_lines(
     if let Some(ct) = content_type {
         lines.push(Line::from(vec![
             Span::styled("  Content-Type:", label_style),
-            Span::styled(clean(ct), value_style),
+            Span::styled(crate::xrpl::sanitize_remote(ct), value_style),
         ]));
     }
     match toml {
@@ -268,13 +264,13 @@ fn toml_lines(
             if let Some(att) = &data.attestation {
                 lines.push(Line::from(vec![
                     Span::styled("  Attestation:", label_style),
-                    Span::styled(clean(att), theme::secondary_style()),
+                    Span::styled(crate::xrpl::sanitize_remote(att), theme::secondary_style()),
                 ]));
             }
         }
         Some(Err(e)) => {
             lines.push(Line::from(Span::styled(
-                clean(&format!("  Error: {e}")),
+                crate::xrpl::sanitize_remote(&format!("  Error: {e}")),
                 theme::error_style(),
             )));
         }
@@ -290,7 +286,7 @@ fn raw_toml_lines(raw: &str) -> Vec<Line<'static>> {
     lines.push(Line::from(vec![Span::styled("Raw TOML", label_style)]));
     for line_text in raw.lines() {
         lines.push(Line::from(Span::styled(
-            clean(line_text),
+            crate::xrpl::sanitize_remote(line_text),
             theme::dim_style(),
         )));
     }

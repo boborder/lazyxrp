@@ -24,7 +24,7 @@ pub fn credential_from_secrets(
         }
         (Some(seed), None) => Ok(Some(SigningCredential::from_family_seed(
             seed.expose_secret(),
-        ))),
+        )?)),
         (None, Some(mnemonic)) => Ok(Some(SigningCredential::from_bip39_mnemonic(
             mnemonic.expose_secret(),
         )?)),
@@ -32,32 +32,39 @@ pub fn credential_from_secrets(
     }
 }
 
-/// Supported XRPL signing credentials.
+/// A validated XRPL signing credential; only [`credential_from_secrets`] builds one.
 ///
 /// BIP39 currently derives the XRPL secp256k1 account at index 0 only.
 #[derive(Clone)]
-pub enum SigningCredential {
+pub struct SigningCredential(CredentialSecret);
+
+#[derive(Clone)]
+enum CredentialSecret {
     FamilySeed(SecretString),
     Bip39Mnemonic(SecretString),
 }
 
 impl SigningCredential {
-    #[must_use]
-    pub fn from_family_seed(seed: impl Into<String>) -> Self {
-        Self::FamilySeed(SecretString::from(seed.into()))
+    fn from_family_seed(seed: &str) -> color_eyre::Result<Self> {
+        wallet_from_family_seed(seed, 0)
+            .map_err(|e| color_eyre::eyre::eyre!("invalid family seed: {e}"))?;
+        Ok(Self(CredentialSecret::FamilySeed(SecretString::from(
+            seed.to_string(),
+        ))))
     }
 
-    pub fn from_bip39_mnemonic(mnemonic: impl Into<String>) -> color_eyre::Result<Self> {
-        let mnemonic = SecretString::from(mnemonic.into());
-        kobe_core::Wallet::from_mnemonic(mnemonic.expose_secret(), None)
+    fn from_bip39_mnemonic(mnemonic: &str) -> color_eyre::Result<Self> {
+        kobe_core::Wallet::from_mnemonic(mnemonic, None)
             .map_err(|e| color_eyre::eyre::eyre!("invalid BIP39 mnemonic: {e}"))?;
-        Ok(Self::Bip39Mnemonic(mnemonic))
+        Ok(Self(CredentialSecret::Bip39Mnemonic(SecretString::from(
+            mnemonic.to_string(),
+        ))))
     }
 
     pub fn wallet(&self) -> color_eyre::Result<xrpl::wallet::Wallet> {
-        match self {
-            Self::FamilySeed(seed) => wallet_from_family_seed(seed.expose_secret(), 0),
-            Self::Bip39Mnemonic(mnemonic) => {
+        match &self.0 {
+            CredentialSecret::FamilySeed(seed) => wallet_from_family_seed(seed.expose_secret(), 0),
+            CredentialSecret::Bip39Mnemonic(mnemonic) => {
                 let wallet = kobe_core::Wallet::from_mnemonic(mnemonic.expose_secret(), None)
                     .map_err(|e| color_eyre::eyre::eyre!("BIP39 wallet: {e}"))?;
                 let account = kobe_xrpl::Deriver::new(&wallet)
@@ -85,36 +92,26 @@ impl SigningCredential {
 
 impl std::fmt::Debug for SigningCredential {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple(match self {
-            Self::FamilySeed(_) => "FamilySeed",
-            Self::Bip39Mnemonic(_) => "Bip39Mnemonic",
+        f.debug_tuple(match self.0 {
+            CredentialSecret::FamilySeed(_) => "FamilySeed",
+            CredentialSecret::Bip39Mnemonic(_) => "Bip39Mnemonic",
         })
         .field(&"[REDACTED]")
         .finish()
     }
 }
 
-/// Generate a new key pair locally (no `wallet_propose` RPC).
+/// Generate a new Ed25519 key pair locally (no `wallet_propose` RPC).
 ///
 /// Public RPC / Clio endpoints often omit `master_seed` or reject the method;
 /// local generation matches rippled `wallet_propose` semantics for TUI keygen.
-pub fn generate_wallet_keys_local(key_type: &str) -> color_eyre::Result<GeneratedWalletKeys> {
+pub fn generate_wallet_keys_local() -> color_eyre::Result<GeneratedWalletKeys> {
     use xrpl::constants::CryptoAlgorithm;
     use xrpl::core::addresscodec::decode_seed;
     use xrpl::wallet::Wallet;
 
-    let (algo, key_type_label) = match key_type.to_lowercase().as_str() {
-        "ed25519" => (CryptoAlgorithm::ED25519, "ed25519"),
-        "secp256k1" => (CryptoAlgorithm::SECP256K1, "secp256k1"),
-        other => {
-            return Err(color_eyre::eyre::eyre!(
-                "unsupported key_type: {other} (expected ed25519 or secp256k1)"
-            ));
-        }
-    };
-
-    let wallet =
-        Wallet::create(Some(algo)).map_err(|e| color_eyre::eyre::eyre!("keygen: {e:?}"))?;
+    let wallet = Wallet::create(Some(CryptoAlgorithm::ED25519))
+        .map_err(|e| color_eyre::eyre::eyre!("keygen: {e:?}"))?;
     let (entropy, _) = decode_seed(&wallet.seed)
         .map_err(|e| color_eyre::eyre::eyre!("keygen: decode seed: {e:?}"))?;
     let entropy = secrecy::zeroize::Zeroizing::new(entropy);
@@ -125,7 +122,7 @@ pub fn generate_wallet_keys_local(key_type: &str) -> color_eyre::Result<Generate
         master_seed_hex,
         account_id: wallet.classic_address.clone(),
         public_key: wallet.public_key.clone(),
-        key_type: key_type_label.into(),
+        key_type: "ed25519".into(),
     })
 }
 
@@ -179,17 +176,17 @@ pub fn wallet_from_family_seed(
 /// (`Network::is_production()`: XRPL mainnet or Xahau).
 ///
 /// Returns `true` if the operation should proceed:
-/// - Always `true` when `skip_prompt` is set (scripting / `--yes`).
+/// - Always `true` when `skip_mainnet_prompt` is set (scripting / `--yes`).
 /// - Always `true` when `network` is not production.
 /// - `true` only if the user types `y` or `yes` (case-insensitive) otherwise.
 ///
-/// Non-TUI `Send` on production calls this unless the caller passes `skip_prompt`.
+/// Non-TUI `Send` on production calls this unless the caller passes `skip_mainnet_prompt`.
 pub fn prompt_production_confirmation(
     operation: &str,
     network: &Network,
-    skip_prompt: bool,
+    skip_mainnet_prompt: bool,
 ) -> bool {
-    if !network.is_production() || skip_prompt {
+    if !network.is_production() || skip_mainnet_prompt {
         return true;
     }
     eprint!(
@@ -438,17 +435,16 @@ fn payment_memos_from_memo_data(
         }]
     })
 }
-/// Build the Payment `Amount` from composer input (IOU when currency+issuer, else XRP drops).
+/// Build the Payment `Amount` from composer input (IOU when `(currency, issuer)`, else XRP drops).
 fn payment_amount(
     amount_spec: &str,
-    iou_currency: Option<&str>,
-    iou_issuer: Option<&str>,
+    iou: Option<(&str, &str)>,
 ) -> color_eyre::Result<xrpl::models::Amount<'static>> {
     use xrpl::models::{Amount, IssuedCurrencyAmount};
 
     let amount_spec = amount_spec.trim();
-    match (iou_currency, iou_issuer) {
-        (Some(cur), Some(iss)) => {
+    match iou {
+        Some((cur, iss)) => {
             let cur = crate::xrpl::iou_currency_from_input(cur);
             let iss = validate_iou_fields(&cur, iss, amount_spec)?;
             Ok(Amount::IssuedCurrencyAmount(IssuedCurrencyAmount {
@@ -457,10 +453,7 @@ fn payment_amount(
                 value: amount_spec.to_string().into(),
             }))
         }
-        (None, None) => Ok(crate::xrpl::xrp_to_drops(amount_spec)?.into()),
-        _ => Err(color_eyre::eyre::eyre!(
-            "IOU payment requires both currency and issuer"
-        )),
+        None => Ok(crate::xrpl::xrp_to_drops(amount_spec)?.into()),
     }
 }
 
@@ -596,10 +589,8 @@ pub struct PaymentSpec<'a> {
     pub destination: &'a str,
     /// XRP value (XRP mode) or IOU value (IOU mode).
     pub amount_spec: &'a str,
-    /// If `Some`, triggers IOU mode (e.g. "USD").
-    pub iou_currency: Option<&'a str>,
-    /// If `Some`, the issuer address for IOU mode.
-    pub iou_issuer: Option<&'a str>,
+    /// `(currency, issuer)` triggers IOU mode (e.g. `("USD", "r…")`).
+    pub iou: Option<(&'a str, &'a str)>,
     /// Optional SendMax (`XRP:drops` / `CUR:issuer:value`) → cross-currency, default paths.
     pub send_max_spec: Option<&'a str>,
     pub destination_tag: Option<u32>,
@@ -620,14 +611,13 @@ pub fn create_and_sign_payment(
     let PaymentSpec {
         destination,
         amount_spec,
-        iou_currency,
-        iou_issuer,
+        iou,
         send_max_spec,
         destination_tag,
         memo_data,
     } = *spec;
 
-    let amount = payment_amount(amount_spec, iou_currency, iou_issuer)?;
+    let amount = payment_amount(amount_spec, iou)?;
     let mut common = CommonFields::from_account(account.to_string())
         .with_transaction_type(TransactionType::Payment)
         .with_sequence(fill.sequence)
@@ -661,14 +651,13 @@ pub fn build_payment_tx_json_for_simulate(
     let PaymentSpec {
         destination,
         amount_spec,
-        iou_currency,
-        iou_issuer,
+        iou,
         send_max_spec,
         destination_tag,
         memo_data,
     } = *spec;
 
-    let amount = payment_amount(amount_spec, iou_currency, iou_issuer)?;
+    let amount = payment_amount(amount_spec, iou)?;
     let mut common = CommonFields::from_account(account.to_string())
         .with_transaction_type(TransactionType::Payment)
         .with_sequence(sequence);
@@ -1758,22 +1747,22 @@ mod tests {
         let cred = credential_from_secrets(Some(&seed), None)
             .expect("seed only")
             .expect("credential");
-        match cred {
-            SigningCredential::FamilySeed(s) => {
+        match &cred.0 {
+            CredentialSecret::FamilySeed(s) => {
                 assert_eq!(s.expose_secret(), sample_family_seed());
             }
-            other => panic!("expected FamilySeed, got {other:?}"),
+            _ => panic!("expected FamilySeed, got {cred:?}"),
         }
 
         let mnemonic = SecretString::from(sample_mnemonic());
         let cred = credential_from_secrets(None, Some(&mnemonic))
             .expect("mnemonic only")
             .expect("credential");
-        match cred {
-            SigningCredential::Bip39Mnemonic(s) => {
+        match &cred.0 {
+            CredentialSecret::Bip39Mnemonic(s) => {
                 assert_eq!(s.expose_secret(), &sample_mnemonic());
             }
-            other => panic!("expected Bip39Mnemonic, got {other:?}"),
+            _ => panic!("expected Bip39Mnemonic, got {cred:?}"),
         }
 
         let err =
@@ -1788,8 +1777,10 @@ mod tests {
         let seed = crate::test_support::TEST_SEED;
         let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
         for credential in [
-            SigningCredential::FamilySeed(secrecy::SecretString::from(seed)),
-            SigningCredential::Bip39Mnemonic(secrecy::SecretString::from(mnemonic)),
+            SigningCredential(CredentialSecret::FamilySeed(SecretString::from(seed))),
+            SigningCredential(CredentialSecret::Bip39Mnemonic(SecretString::from(
+                mnemonic,
+            ))),
         ] {
             let shown = format!("{credential:?}");
             assert!(
@@ -1802,7 +1793,8 @@ mod tests {
     /// Ed25519 and secp256k1 family seeds derive their known address; corrupted, truncated or empty
     /// seeds are refused.
     ///
-    /// A family seed is not validated at credential creation; garbage / bad checksum fails at `wallet()`.
+    /// A family seed is validated at credential creation (like a mnemonic): garbage / bad checksum
+    /// is refused before any credential exists.
     ///
     /// The ed25519 family-seed wallet derives the known address; surrounding whitespace is trimmed.
     #[test]
@@ -1813,10 +1805,12 @@ mod tests {
         corrupted.push('1'); // checksum no longer matches
         for bad in [corrupted.as_str(), "sEdgarbage", "garbage", ""] {
             assert!(wallet_from_family_seed(bad, 0).is_err(), "{bad:?}");
-            let cred = credential_from_secrets(Some(&SecretString::from(bad.to_string())), None)
-                .expect("seed accepted lazily")
-                .expect("credential");
-            assert!(cred.wallet().is_err(), "{bad:?}");
+            let err = credential_from_secrets(Some(&SecretString::from(bad.to_string())), None)
+                .expect_err("bad seed refused at creation");
+            assert!(
+                err.to_string().contains("invalid family seed"),
+                "{bad:?}: {err}"
+            );
         }
 
         // ed25519 family seed wallet
@@ -1995,8 +1989,7 @@ mod tests {
         assert!(tx_hash_from_blob("zz").is_err());
     }
 
-    /// Payment tx_json for simulate: XRP, IOU and optional fields are encoded; a partial IOU is
-    /// refused.
+    /// Payment tx_json for simulate: XRP, IOU and optional fields are encoded.
     #[test]
     fn build_payment_tx_json_for_simulate_contract() {
         // for simulate xrp
@@ -2023,8 +2016,7 @@ mod tests {
             &PaymentSpec {
                 destination: "rDest",
                 amount_spec: "12.5",
-                iou_currency: Some("USD"),
-                iou_issuer: Some(issuer),
+                iou: Some(("USD", issuer)),
                 ..Default::default()
             },
             9,
@@ -2067,22 +2059,6 @@ mod tests {
         .unwrap();
         let data = v["Memos"][0]["Memo"]["MemoData"].as_str().unwrap();
         assert_eq!(data, memo);
-
-        // rejects partial iou
-        {
-            let err = build_payment_tx_json_for_simulate(
-                "rSender",
-                &PaymentSpec {
-                    destination: "rDest",
-                    amount_spec: "1",
-                    iou_currency: Some("USD"),
-                    ..Default::default()
-                },
-                1,
-            )
-            .expect_err("partial iou");
-            assert!(format!("{err}").contains("both currency and issuer"));
-        }
     }
 
     /// Direct Mint memo carries only the recipient; malformed addresses and bad EIP-55 checksums
@@ -2320,7 +2296,7 @@ mod tests {
 
     #[test]
     fn generate_wallet_keys_local_ed25519() {
-        let r = generate_wallet_keys_local("ed25519").expect("local keygen");
+        let r = generate_wallet_keys_local().expect("local keygen");
         assert!(r.master_seed.starts_with("sEd"));
         assert!(r.account_id.starts_with('r'));
         assert_eq!(r.key_type, "ed25519");
@@ -2334,7 +2310,7 @@ mod tests {
     #[test]
     fn bip39_wallet_derivation_and_signing() {
         // derives known xrpl wallet
-        let credential = SigningCredential::from_bip39_mnemonic(sample_mnemonic())
+        let credential = SigningCredential::from_bip39_mnemonic(&sample_mnemonic())
             .expect("valid BIP39 mnemonic");
         let wallet = credential.wallet().expect("XRPL wallet");
 
@@ -2693,8 +2669,7 @@ mod tests {
             &PaymentSpec {
                 destination: DEST,
                 amount_spec: "10",
-                iou_currency: Some("USD"),
-                iou_issuer: Some(ISS),
+                iou: Some(("USD", ISS)),
                 send_max_spec: Some("XRP:5000000"),
                 ..Default::default()
             },
@@ -2939,7 +2914,7 @@ mod tests {
         let amount = parse_offer_amount(&format!("RLUSD:{iss}:1")).expect("symbol spec");
         let json = serde_json::to_value(&amount).unwrap();
         assert_eq!(json["currency"], rlusd);
-        let pay = payment_amount(" 12.5 ", Some(" RLUSD "), Some(&format!(" {iss} ")))
+        let pay = payment_amount(" 12.5 ", Some((" RLUSD ", &format!(" {iss} "))))
             .expect("trimmed RLUSD payment_amount");
         let pay_json = serde_json::to_value(&pay).unwrap();
         assert_eq!(pay_json["currency"], rlusd);

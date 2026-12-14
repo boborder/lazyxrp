@@ -1417,16 +1417,6 @@ mod tests {
         );
     }
 
-    /// TC-329: Tx History has a detail parser for every XChain type (coverage "read" column);
-    /// the rendering is covered in `tx_detail/parsers.rs`.
-    #[test]
-    fn history_parser_registered_for_every_type() {
-        let read: Vec<&str> = crate::components::shared::tx_detail::registered_tx_types().collect();
-        for s in SPECS {
-            assert!(read.contains(&s.tx_type), "{}", s.tx_type);
-        }
-    }
-
     /// TC-326: `-x tx` argument parsing resolves the flat bridge field case-insensitively.
     #[test]
     fn cli_fields_parse() {

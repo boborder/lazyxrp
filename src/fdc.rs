@@ -56,32 +56,14 @@ sol! {
 }
 
 /// Verifier / DA endpoints and the XRPL source id for one Flare network.
-#[derive(Clone, PartialEq, Eq)]
+/// `Debug` is derived: `SecretString` redacts the verifier key in logs and test failures.
+#[derive(Clone, Debug)]
 pub struct FdcConfig {
     pub verifier_base: String,
     pub da_base: String,
-    pub api_key: String,
+    pub api_key: secrecy::SecretString,
     /// `XRP` (mainnet) / `testXRP` (testnet) as the verifier's `sourceId`.
     pub source_id: &'static str,
-}
-
-// Manual (not derived) so the verifier key can never reach a log line or a test failure.
-impl std::fmt::Debug for FdcConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FdcConfig")
-            .field("verifier_base", &self.verifier_base)
-            .field("da_base", &self.da_base)
-            .field(
-                "api_key",
-                &if self.api_key.is_empty() {
-                    ""
-                } else {
-                    "<redacted>"
-                },
-            )
-            .field("source_id", &self.source_id)
-            .finish()
-    }
 }
 
 /// Defaults per network; `FDC_VERIFIER_URL` / `FDC_DA_URL` / `FDC_VERIFIER_API_KEY` override.
@@ -117,7 +99,8 @@ pub fn fdc_config(
         api_key: env("FDC_VERIFIER_API_KEY")
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| PUBLIC_VERIFIER_KEY.to_string()),
+            .unwrap_or_else(|| PUBLIC_VERIFIER_KEY.to_string())
+            .into(),
         source_id,
     };
     for (what, url) in [("verifier", &cfg.verifier_base), ("DA layer", &cfg.da_base)] {
@@ -218,7 +201,10 @@ async fn prepare_request(
             "{}/verifier/xrp/XRPPayment/prepareRequest",
             cfg.verifier_base
         ))
-        .header("X-API-KEY", &cfg.api_key)
+        .header(
+            "X-API-KEY",
+            secrecy::ExposeSecret::expose_secret(&cfg.api_key),
+        )
         .json(&body)
         .send()
         .await?;
@@ -451,18 +437,22 @@ pub async fn prove_xrp_payment(
     let tx_id = crate::flare_cmd::parse_tx_id(xrpl_tx_hash)?;
     let request = prepare_request(cfg, &tx_id, owner).await?;
 
-    let (hub, fees, relay, systems) = tokio::try_join!(
-        flare::resolve_registry_contract(provider.clone(), rpc_url, "FdcHub"),
-        flare::resolve_registry_contract(provider.clone(), rpc_url, "FdcRequestFeeConfigurations"),
-        flare::resolve_registry_contract(provider.clone(), rpc_url, "Relay"),
-        flare::resolve_registry_contract(provider.clone(), rpc_url, "FlareSystemsManager"),
-    )?;
+    let relay = flare::resolve_registry_contract(provider.clone(), rpc_url, "Relay").await?;
     let (round, paid_tx) = if let Some(r) = resume_round {
         progress(&format!(
             "resuming voting round {r}: not paying for a new attestation"
         ));
         (r, None)
     } else {
+        let (hub, fees, systems) = tokio::try_join!(
+            flare::resolve_registry_contract(provider.clone(), rpc_url, "FdcHub"),
+            flare::resolve_registry_contract(
+                provider.clone(),
+                rpc_url,
+                "FdcRequestFeeConfigurations"
+            ),
+            flare::resolve_registry_contract(provider.clone(), rpc_url, "FlareSystemsManager"),
+        )?;
         let (round, tx_hash) =
             pay_attestation(&provider, hub, fees, systems, &request, &progress).await?;
         (round, Some(tx_hash))
@@ -671,7 +661,8 @@ mod tests {
         Ok(())
     }
 
-    /// TC-340: round arithmetic, network defaults, https-only overrides, no Songbird.
+    /// TC-340: round arithmetic, network defaults, https-only overrides, no Songbird; the
+    /// verifier key never appears in `Debug` output.
     #[test]
     fn round_math_and_endpoint_config() {
         assert_eq!(voting_round(1_658_430_090, 1_658_430_000, 90).unwrap(), 1);
@@ -697,5 +688,12 @@ mod tests {
             fdc_config(FlareNetwork::Flare, custom).unwrap().da_base,
             "https://da.example"
         );
+        let keyed = |v: &str| (v == "FDC_VERIFIER_API_KEY").then(|| "k-secret-123".to_string());
+        let cfg = fdc_config(FlareNetwork::Flare, keyed).unwrap();
+        assert_eq!(
+            secrecy::ExposeSecret::expose_secret(&cfg.api_key),
+            "k-secret-123"
+        );
+        assert!(!format!("{cfg:?}").contains("k-secret-123"));
     }
 }

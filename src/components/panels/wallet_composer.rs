@@ -14,7 +14,7 @@ use crate::{
     xrpl::{
         AccountDeleteSubmitParams, AccountOfferRow, AccountSetSubmitParams, AmmDepositSubmitParams,
         AmmWithdrawSubmitParams, EscrowCloseSubmitParams, EscrowCreateSubmitParams, EscrowRow,
-        FxrpDirectMintPaymentParams, FxrpExecuteDirectMintParams, GenericTxSubmitParams,
+        FxrpDirectMintPaymentParams, FxrpExecuteDirectMintParams, GenericTxSubmitParams, IouSpec,
         OfferCancelSubmitParams, OfferCreateSubmitParams, PaymentQuoteParams, PaymentSubmitParams,
         SetRegularKeySubmitParams, SmartAccountInstructionParams, SmartAccountOp,
         TrustSetSubmitParams,
@@ -188,8 +188,8 @@ impl WalletPanel {
             ComposerKind::SetRegularKey => self.open_set_regular_key_composer(),
             ComposerKind::OfferCreate => self.open_offer_create_composer(),
             ComposerKind::TrustSet => self.open_trust_set_composer(),
-            ComposerKind::FxrpMint => self.open_fxrp_direct_mint_composer(),
-            ComposerKind::FxrpExecute => self.open_fxrp_execute_direct_mint_composer(),
+            ComposerKind::FxrpDirectMint => self.open_fxrp_direct_mint_composer(),
+            ComposerKind::FxrpExecuteDirectMint => self.open_fxrp_execute_direct_mint_composer(),
             ComposerKind::OfferCancel => return Some(self.open_offer_cancel_composer()),
             ComposerKind::EscrowCreate => self.open_escrow_create_composer(),
             ComposerKind::Escrows => return Some(self.open_escrows_composer()),
@@ -197,7 +197,7 @@ impl WalletPanel {
             ComposerKind::AmmWithdraw => self.open_amm_withdraw_composer(),
             ComposerKind::AccountDelete => self.open_account_delete_composer(),
             ComposerKind::SmartAccount => self.open_smart_account_composer(),
-            ComposerKind::Transaction => self.open_tx_pick_composer(),
+            ComposerKind::TxPick => self.open_tx_pick_composer(),
         }
         None
     }
@@ -871,28 +871,25 @@ impl WalletPanel {
         })
     }
 
+    /// The form's IOU half; `None` in XRP mode so leftover IOU text never reaches the params.
+    pub(super) fn payment_iou(is_iou: bool, currency: &str, issuer: &str) -> Option<IouSpec> {
+        is_iou.then(|| IouSpec {
+            currency: crate::xrpl::iou_currency_from_input(currency),
+            issuer: issuer.trim().to_string(),
+        })
+    }
+
     pub(super) fn queue_submit_payment(
         &self,
         dest: String,
         amt: String,
-        iou_currency: String,
-        iou_issuer: String,
+        iou: Option<IouSpec>,
         send_max: String,
     ) -> Action {
         Action::PaymentSubmit(PaymentSubmitParams {
             destination: dest,
             amount: amt,
-            iou_currency: if iou_currency.is_empty() {
-                None
-            } else {
-                Some(crate::xrpl::iou_currency_from_input(&iou_currency))
-            },
-            iou_issuer: if iou_issuer.is_empty() {
-                None
-            } else {
-                Some(iou_issuer)
-            },
-            destination_tag: None,
+            iou,
             send_max: Some(send_max.trim().to_string()).filter(|s| !s.is_empty()),
             skip_mainnet_prompt: self.skip_mainnet_prompt,
             network: self.network,
@@ -919,19 +916,10 @@ impl WalletPanel {
             self.set_submit_flash(SubmitFlash::Error(format!("Quote · {m}")));
             return None;
         }
-        let (iou_currency, iou_issuer) = if *is_iou {
-            (
-                Some(crate::xrpl::iou_currency_from_input(iou_currency)),
-                Some(iou_issuer.trim().to_string()),
-            )
-        } else {
-            (None, None)
-        };
         Some(Action::PaymentQuote(PaymentQuoteParams {
             destination: destination.trim().to_string(),
             amount: amount.trim().to_string(),
-            iou_currency,
-            iou_issuer,
+            iou: Self::payment_iou(*is_iou, iou_currency, iou_issuer),
             send_max: send_max.trim().to_string(),
             slippage_bps: self
                 .config

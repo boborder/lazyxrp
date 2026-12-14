@@ -94,11 +94,11 @@ pub struct FlareFassetsConfig {
     pub evm_key_env: String,
     /// Core Vault XRPL address the operator verified out of band. FXRP Direct Mint Payments are
     /// refused unless the Flare RPC answer equals it (the RPC alone is not trusted for funds).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_optional_classic_address")]
     pub expected_core_vault: Option<String>,
     /// Minting Tag Manager EVM address verified out of band. Tag-manager writes are refused until
     /// this pin is set and the Flare RPC answer equals it.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_optional_evm_address")]
     pub expected_tag_manager: Option<String>,
 }
 
@@ -108,7 +108,7 @@ pub struct FlareSmartAccountsConfig {
     /// Operator XRPL address verified out of band. Smart Account instruction Payments are
     /// refused unless `getXrplProviderWallets()[0]` from the Flare RPC equals it (the RPC alone
     /// is not trusted for funds).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_optional_classic_address")]
     pub expected_operator: Option<String>,
 }
 
@@ -140,6 +140,22 @@ where
         Some(raw) => normalize_evm_address(&raw)
             .ok_or_else(|| D::Error::custom(format!("invalid EVM address: {raw}")))
             .map(Some),
+    }
+}
+
+fn deserialize_optional_classic_address<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    match Option::<String>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(raw) if raw.trim().is_empty() => Ok(None),
+        Some(raw) if xrpl::core::addresscodec::is_valid_classic_address(raw.trim()) => {
+            Ok(Some(raw.trim().to_string()))
+        }
+        Some(raw) => Err(D::Error::custom(format!(
+            "invalid XRPL classic address: {raw}"
+        ))),
     }
 }
 
@@ -738,6 +754,8 @@ mod tests {
     /// TC-113/TC-114: Flare config presets load from a config file and default sensibly
     ///
     /// TC-246: `[flare.smart_accounts] expected_operator` parses; unset by default (writes refused).
+    /// Pin typos (`expected_operator` / `expected_core_vault` not a classic address,
+    /// `expected_tag_manager` not EVM hex) fail at load; EVM pins normalize to lowercase.
     ///
     /// TC-120: `[flare.wallet] address` validates EVM hex and normalizes to `0x…`
     #[test]
@@ -762,15 +780,35 @@ mod tests {
             cfg.fassets.expected_tag_manager.as_deref(),
             Some("0xabcdef0123456789abcdef0123456789abcdef01")
         );
+        let cfg: FlareConfig = toml::from_str(
+            "[fassets]\nexpected_tag_manager = \"0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed\"",
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.fassets.expected_tag_manager.as_deref(),
+            Some("0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed")
+        );
+        assert!(
+            toml::from_str::<FlareConfig>("[fassets]\nexpected_tag_manager = \"0xabc\"").is_err()
+        );
         let cfg: FlareConfig = toml::from_str("").unwrap();
         assert_eq!(cfg.fassets.expected_tag_manager, None);
 
         // smart accounts expected operator parses
-        let cfg: FlareConfig =
-            toml::from_str("[smart_accounts]\nexpected_operator = \"rOperator\"").unwrap();
+        let cfg: FlareConfig = toml::from_str(
+            "[smart_accounts]\nexpected_operator = \" rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh \"",
+        )
+        .unwrap();
         assert_eq!(
             cfg.smart_accounts.expected_operator.as_deref(),
-            Some("rOperator")
+            Some("rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh")
+        );
+        assert!(
+            toml::from_str::<FlareConfig>("[smart_accounts]\nexpected_operator = \"rOperator\"")
+                .is_err()
+        );
+        assert!(
+            toml::from_str::<FlareConfig>("[fassets]\nexpected_core_vault = \"rVault\"").is_err()
         );
         let cfg: FlareConfig = toml::from_str("").unwrap();
         assert_eq!(cfg.smart_accounts.expected_operator, None);

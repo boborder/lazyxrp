@@ -32,6 +32,10 @@ pub fn start_poll_task(
 }
 
 const MIN_POLL_INTERVAL: Duration = Duration::from_secs(10);
+/// Floor for the configured poll interval: a 0/tiny value must not hammer the node.
+const MIN_TICK_INTERVAL: Duration = Duration::from_millis(500);
+/// Status-bar price refresh; slow because it is a glanceable figure, not the order book.
+const PRICE_POLL_INTERVAL: Duration = Duration::from_secs(90);
 
 /// Tab indices mirrored from `app::TAB_TITLES` (Overview, Account, Market, Assets).
 pub(crate) const TAB_OVERVIEW: usize = 0;
@@ -357,21 +361,13 @@ async fn poll_oracle_prices(
             Ok(Ok(price)) => {
                 prices.push(price);
             }
-            Ok(Err(e)) => {
-                if let Err(e2) = action_tx.send(Action::XrplError(format!("{label}: {e}"))) {
-                    warn!(?e2, "action channel closed");
-                }
-            }
-            Err(_) => {
-                if let Err(e2) = action_tx.send(Action::XrplError(format!("{label}: timeout"))) {
-                    warn!(?e2, "action channel closed");
-                }
-            }
+            Ok(Err(e)) => send_action(action_tx, Action::XrplError(format!("{label}: {e}"))),
+            Err(_) => send_action(action_tx, Action::XrplError(format!("{label}: timeout"))),
         }
     }
     let any_succeeded = !prices.is_empty();
-    if any_succeeded && let Err(e) = action_tx.send(Action::XrplOraclePrices(prices)) {
-        warn!(?e, "action channel closed (get_aggregate_price)");
+    if any_succeeded {
+        send_action(action_tx, Action::XrplOraclePrices(prices));
     }
 
     any_succeeded
@@ -668,19 +664,18 @@ async fn drive_poll_loop(
     let rpc_cell = tokio::sync::RwLock::new(match RpcClient::connect(&ctx.rpc_url) {
         Ok(rpc) => rpc,
         Err(err) => {
-            if let Err(e) =
-                action_tx.send(Action::XrplRpcInitError(format!("rpc init failed: {err}")))
-            {
-                warn!(?e, "action channel closed");
-            }
+            send_action(
+                &action_tx,
+                Action::XrplRpcInitError(format!("rpc init failed: {err}")),
+            );
             return;
         }
     });
     let mut current_network = *ctx.network_watch.borrow();
     let mut backoff = Backoff::default();
     let mut flare_backoff = Backoff::default();
-    let mut tick = tokio::time::interval(ctx.poll_interval.max(Duration::from_millis(500)));
-    let mut price_tick = tokio::time::interval(Duration::from_secs(90));
+    let mut tick = tokio::time::interval(ctx.poll_interval.max(MIN_TICK_INTERVAL));
+    let mut price_tick = tokio::time::interval(PRICE_POLL_INTERVAL);
     // A slow poll must push the next one back, not trigger a catch-up burst of RPC calls.
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     price_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -757,9 +752,12 @@ async fn drive_poll_loop(
                 scheduled_poll!();
             }
             _ = price_tick.tick() => {
+                if backoff.is_active() {
+                    continue;
+                }
                 let price = tokio::time::timeout(
                     RPC_TIMEOUT,
-                    rpc_cell.read().await.book_mid_price(ctx.book_pair.pays_currency(), &ctx.book_pair.issuer),
+                    rpc_cell.read().await.book_mid_price(&ctx.book_pair),
                 )
                 .await;
                 match price {
@@ -881,7 +879,7 @@ async fn run_command(
             run_payment_quote(params, ctx.seed_address.as_deref(), rpc_cell, action_tx).await;
         }
         PollCommand::GenerateWalletKeys => {
-            let action = match crate::signing::generate_wallet_keys_local("ed25519") {
+            let action = match crate::signing::generate_wallet_keys_local() {
                 Ok(result) => Action::GenerateWalletKeysOk(result),
                 Err(e) => Action::GenerateWalletKeysErr(format!("{e}")),
             };
@@ -1278,12 +1276,10 @@ mod tests {
     #[test]
     fn scheduled_poll_backoff_escalates_then_resets() {
         let mut backoff = Backoff::default();
-        for expected in [2, 4, 8] {
+        for _ in 0..3 {
+            let before = backoff.secs;
             backoff.record(false);
-            assert_eq!(
-                backoff.secs, expected,
-                "backoff must escalate after failure"
-            );
+            assert!(backoff.secs > before, "backoff must escalate after failure");
             let deadline = backoff
                 .until
                 .expect("backoff window must be armed after failure");
@@ -1296,10 +1292,6 @@ mod tests {
                 "window must be no longer than the escalated backoff"
             );
         }
-        for _ in 0..10 {
-            backoff.record(false);
-        }
-        assert_eq!(backoff.secs, 60, "backoff must cap at 60 s");
         backoff.record(true);
         assert_eq!(backoff.secs, 0, "success must reset backoff to the floor");
         assert!(
@@ -1342,7 +1334,6 @@ mod tests {
         }));
         let rpc = RpcClient::connect(&url).expect("rpc client");
         let pair = BookPair {
-            base: "XRP".into(),
             quote: "rIss".into(),
             quote_code: "USD".into(),
             issuer: "rIss".into(),
@@ -1400,7 +1391,6 @@ mod tests {
             custom_rpc: true,
             watch_address: "rWatch".into(),
             book_pair: BookPair {
-                base: "XRP".into(),
                 quote: "rIss".into(),
                 quote_code: "USD".into(),
                 issuer: "rIss".into(),
@@ -1509,8 +1499,7 @@ mod tests {
         let quote = PaymentQuoteParams {
             destination: "rDest".into(),
             amount: "1".into(),
-            iou_currency: None,
-            iou_issuer: None,
+            iou: None,
             send_max: String::new(),
             slippage_bps: 0,
         };

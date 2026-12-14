@@ -154,7 +154,7 @@ impl NftTab {
             .table_state
             .selected()
             .and_then(|i| self.nfts.get(i))
-            .map(|n| crate::xrpl::sanitize_text(&crate::xrpl::display_uri(&n.uri), 512))
+            .map(|n| crate::xrpl::sanitize_remote(&crate::xrpl::display_uri(&n.uri)))
             .filter(|u| !u.is_empty());
         let inner = match uri {
             Some(uri) if inner.height > 6 => {
@@ -295,7 +295,7 @@ impl Component for NftTab {
             let short_id = fmt::truncate_end(&n.nft_id, 17);
             // On-chain, issuer-controlled text: strip control / bidi / zero-width characters.
             let short_uri = fmt::truncate_end(
-                &crate::xrpl::sanitize_text(&crate::xrpl::display_uri(&n.uri), 512),
+                &crate::xrpl::sanitize_remote(&crate::xrpl::display_uri(&n.uri)),
                 uri_width,
             );
             let dnft = if n.is_mutable { "yes" } else { "no" };

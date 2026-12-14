@@ -176,7 +176,7 @@ mod tests {
         let prices = Action::FlareOraclePrices(vec![crate::xrpl::FlareFeedPrice {
             pair: "FLR/USD".into(),
             price: "0.03".into(),
-            timestamp: 1,
+            timestamp_unix_secs: 1,
             source: "test".into(),
         }]);
         full.update(&prices).unwrap();
@@ -222,7 +222,7 @@ mod tests {
             crate::xrpl::FlareFeedPrice {
                 pair: "FLR/USD".into(),
                 price: "0.03".into(),
-                timestamp: 1,
+                timestamp_unix_secs: 1,
                 source: "test".into(),
             },
         ]))
