@@ -794,9 +794,10 @@ Install from source instead:
 
     if [ -f "$EXTRACTED_RP" ]; then
         RP_DEST="${INSTALL_DIR}/rp"
-        # Mirror link_rp_alias: never clobber someone else's `rp`.
+        # Only replace an existing `rp` that is lazyxrp's (its --help carries
+        # rp's about string); never clobber someone else's.
         if [ -e "$RP_DEST" ] && [ ! -L "$RP_DEST" ] \
-            && ! "$RP_DEST" --help 2>/dev/null | grep -q 'Quick XRPL lookup'; then
+            && ! "$RP_DEST" --help </dev/null 2>/dev/null | grep -q 'Quick XRPL lookup'; then
             warn "Skipping rp: ${RP_DEST} exists and is not lazyxrp's"
         else
             PARTIAL_RP_DEST="${RP_DEST}.partial.$$"
@@ -1015,7 +1016,8 @@ cleanup() {
 trap cleanup EXIT
 # Separate from EXIT: an INT/TERM handler that returns would resume the script
 # (Ctrl-C at a prompt would take the default answer and keep installing).
-trap 'exit 130' INT TERM
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # ── Main ─────────────────────────────────────────────────────────────────────
 main() {

@@ -91,6 +91,7 @@ Full TUI: lazyxrp --help";
 #[derive(Parser, Debug)]
 #[command(
     name = "rp",
+    // install.sh detects lazyxrp's rp by the text 'Quick XRPL lookup' here.
     about = "Quick XRPL lookup — transaction hash or account address",
     after_help = RP_AFTER_HELP
 )]
