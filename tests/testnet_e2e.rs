@@ -1,5 +1,6 @@
 //! Opt-in live testnet E2E for the `-x` write paths (public faucet + node; never in CI).
-//! Run: `mise run e2e-testnet` (= `cargo test --test testnet_e2e -- --ignored --nocapture`).
+//! Run: `mise run e2e-testnet`
+//! (= `cargo test --locked --test testnet_e2e -- --ignored --nocapture --test-threads=1`).
 //! Mocks once diverged from live `simulate` (TC-200); this run is the release-time check.
 
 use std::process::Command;
@@ -12,6 +13,11 @@ use common::TempRoot;
 /// (`devnet` is a quiet fallback while the testnet open-ledger fee is escalated); `seed` signs.
 /// Panics on failure.
 fn lazyxrp(root: &TempRoot, seed: Option<&str>, args: &[&str]) -> String {
+    try_lazyxrp(root, seed, args).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Like [`lazyxrp`], but a failed run is an `Err` (for polling loops).
+fn try_lazyxrp(root: &TempRoot, seed: Option<&str>, args: &[&str]) -> Result<String, String> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_lazyxrp"));
     command
         .env("LAZYXRP_CONFIG", root.0.join("config"))
@@ -39,12 +45,33 @@ fn lazyxrp(root: &TempRoot, seed: Option<&str>, args: &[&str]) -> String {
     } else {
         ""
     };
-    assert!(
-        output.status.success(),
-        "lazyxrp -x {} failed: {stderr}{hint}",
-        args.join(" ")
-    );
-    stdout
+    if !output.status.success() {
+        return Err(format!(
+            "lazyxrp -x {} failed: {stderr}{hint}",
+            args.join(" ")
+        ));
+    }
+    Ok(stdout)
+}
+
+/// Isolated config/data dirs, removed on drop (registered before creation so a
+/// failed `create_dir_all` still cleans up).
+fn temp_root(name: &str) -> TempRoot {
+    let root = TempRoot(std::env::temp_dir().join(format!("{name}-{}", std::process::id())));
+    std::fs::create_dir_all(root.0.join("config")).expect("config dir");
+    std::fs::create_dir_all(root.0.join("data")).expect("data dir");
+    root
+}
+
+/// `-x faucet` → (seed, funded address).
+fn faucet(root: &TempRoot) -> (String, String) {
+    let out = lazyxrp(root, None, &["faucet"]);
+    let address = field(&out, "Funded")
+        .split_whitespace()
+        .next()
+        .expect("address after Funded")
+        .to_owned();
+    (field(&out, "Seed:").to_owned(), address)
 }
 
 fn field<'a>(stdout: &'a str, prefix: &str) -> &'a str {
@@ -55,11 +82,22 @@ fn field<'a>(stdout: &'a str, prefix: &str) -> &'a str {
         .trim()
 }
 
-/// Faucet-created accounts appear once the funding payment validates.
+/// Faucet-created accounts appear once the funding payment validates; transient
+/// node errors are retried until the deadline.
 fn wait_activated(root: &TempRoot, address: &str) {
     let deadline = Instant::now() + Duration::from_secs(60);
-    while !lazyxrp(root, None, &["account-status", address]).contains("Status: Activated") {
-        assert!(Instant::now() < deadline, "{address} not activated in 60 s");
+    loop {
+        let last = try_lazyxrp(root, None, &["account-status", address]);
+        if last
+            .as_deref()
+            .is_ok_and(|s| s.contains("Status: Activated"))
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{address} not activated in 60 s: {last:?}"
+        );
         std::thread::sleep(Duration::from_secs(3));
     }
 }
@@ -67,24 +105,10 @@ fn wait_activated(root: &TempRoot, address: &str) {
 #[test]
 #[ignore = "live testnet: public faucet + node; run via `mise run e2e-testnet`"]
 fn testnet_write_paths_validate() {
-    let dir = std::env::temp_dir().join(format!("lazyxrp-e2e-{}", std::process::id()));
-    std::fs::create_dir_all(dir.join("config")).expect("config dir");
-    std::fs::create_dir_all(dir.join("data")).expect("data dir");
-    let root = TempRoot(dir);
+    let root = temp_root("lazyxrp-e2e");
 
-    let funded = lazyxrp(&root, None, &["faucet"]);
-    let seed = field(&funded, "Seed:").to_owned();
-    let account = field(&funded, "Funded")
-        .split_whitespace()
-        .next()
-        .unwrap()
-        .to_owned();
-    let issuer_out = lazyxrp(&root, None, &["faucet"]);
-    let issuer = field(&issuer_out, "Funded")
-        .split_whitespace()
-        .next()
-        .unwrap()
-        .to_owned();
+    let (seed, account) = faucet(&root);
+    let (_, issuer) = faucet(&root);
     wait_activated(&root, &account);
     wait_activated(&root, &issuer);
 
@@ -118,11 +142,16 @@ fn testnet_write_paths_validate() {
 
 /// `-x nfts <account>` rows (`nft_id`, `taxon`, …) as JSON.
 fn account_nfts(root: &TempRoot, account: &str) -> Vec<serde_json::Value> {
-    let out = lazyxrp(root, None, &["nfts", account]);
-    serde_json::from_str(out.trim()).expect("nfts JSON array")
+    try_account_nfts(root, account).unwrap_or_else(|e| panic!("{e}"))
 }
 
-/// Poll `nfts` until `want(rows)` holds (validated ledgers lag the submit result).
+fn try_account_nfts(root: &TempRoot, account: &str) -> Result<Vec<serde_json::Value>, String> {
+    let out = try_lazyxrp(root, None, &["nfts", account])?;
+    serde_json::from_str(out.trim()).map_err(|e| format!("nfts JSON array: {e}: {out}"))
+}
+
+/// Poll `nfts` until `want(rows)` holds (validated ledgers lag the submit result);
+/// transient failures are retried until the deadline.
 fn wait_nfts(
     root: &TempRoot,
     account: &str,
@@ -131,9 +160,11 @@ fn wait_nfts(
 ) -> Vec<serde_json::Value> {
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
-        let rows = account_nfts(root, account);
-        if want(&rows) {
-            return rows;
+        let rows = try_account_nfts(root, account);
+        if let Ok(rows) = &rows
+            && want(rows)
+        {
+            return rows.clone();
         }
         assert!(
             Instant::now() < deadline,
@@ -147,18 +178,9 @@ fn wait_nfts(
 #[ignore = "live testnet: public faucet + node; run via `mise run e2e-testnet`"]
 fn testnet_nft_mint_burn_validate() {
     const TAXON: u64 = 4242;
-    let dir = std::env::temp_dir().join(format!("lazyxrp-e2e-nft-{}", std::process::id()));
-    std::fs::create_dir_all(dir.join("config")).expect("config dir");
-    std::fs::create_dir_all(dir.join("data")).expect("data dir");
-    let root = TempRoot(dir);
+    let root = temp_root("lazyxrp-e2e-nft");
 
-    let funded = lazyxrp(&root, None, &["faucet"]);
-    let seed = field(&funded, "Seed:").to_owned();
-    let account = field(&funded, "Funded")
-        .split_whitespace()
-        .next()
-        .unwrap()
-        .to_owned();
+    let (seed, account) = faucet(&root);
     wait_activated(&root, &account);
     assert!(account_nfts(&root, &account).is_empty());
 

@@ -9,7 +9,7 @@ use common::TempRoot;
 
 const ACCOUNT: &str = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh";
 
-fn spawn_rpc(result: &str) -> (String, JoinHandle<()>) {
+fn spawn_rpc(result: &str) -> (String, JoinHandle<String>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind local RPC");
     let address = listener.local_addr().expect("local RPC address");
     let result = result.to_owned();
@@ -35,7 +35,7 @@ fn spawn_rpc(result: &str) -> (String, JoinHandle<()>) {
         // blocking I/O so read/write wait for the client.
         stream.set_nonblocking(false).expect("blocking RPC stream");
         let mut request = [0_u8; 8192];
-        let _ = stream.read(&mut request).expect("read RPC request");
+        let n = stream.read(&mut request).expect("read RPC request");
         let body = format!("{{\"result\":{result}}}");
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -45,6 +45,7 @@ fn spawn_rpc(result: &str) -> (String, JoinHandle<()>) {
         stream
             .write_all(response.as_bytes())
             .expect("write RPC response");
+        String::from_utf8_lossy(&request[..n]).into_owned()
     });
     (format!("http://{address}"), handle)
 }
@@ -54,9 +55,10 @@ fn isolated_env(name: &str) -> (TempRoot, PathBuf, PathBuf) {
         std::env::temp_dir().join(format!("lazyxrp-cli-smoke-{name}-{}", std::process::id()));
     let config = root.join("config");
     let data = root.join("data");
+    let root = TempRoot(root);
     std::fs::create_dir_all(&config).expect("create config dir");
     std::fs::create_dir_all(&data).expect("create data dir");
-    (TempRoot(root), config, data)
+    (root, config, data)
 }
 
 fn command_with_isolated_env(program: &str, name: &str) -> (Command, TempRoot) {
@@ -104,13 +106,13 @@ fn lazyxrp_binary_executes_info_against_local_rpc() {
         ])
         .output()
         .expect("run lazyxrp info");
-    server.join().expect("RPC server thread");
-
     assert!(
         output.status.success(),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    let request = server.join().expect("RPC server thread");
+    assert!(request.contains("\"method\":\"server_info\""), "{request}");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("\"ledger_index\": 80000000"), "{stdout}");
     assert!(stdout.contains("\"hostid\": \"smoke\""), "{stdout}");
@@ -127,13 +129,13 @@ fn rp_binary_queries_account_against_local_rpc() {
         .args(["--allow-insecure-rpc", "--server", &rpc_url, ACCOUNT])
         .output()
         .expect("run rp binary");
-    server.join().expect("RPC server thread");
-
     assert!(
         output.status.success(),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    let request = server.join().expect("RPC server thread");
+    assert!(request.contains("\"method\":\"account_info\""), "{request}");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains("\"balance_xrp\": \"10.000000\""),
