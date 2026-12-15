@@ -224,21 +224,10 @@ jobs:
 
       - name: Create release tag when Cargo.toml version bumps
         env:
-          BEFORE: ${{ github.event.before }}
           SHA: ${{ github.sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-
-          if [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
-            echo "Branch creation push — skipping auto-tag"
-            exit 0
-          fi
-
-          if ! git cat-file -e "$BEFORE:Cargo.toml" 2>/dev/null; then
-            echo "No Cargo.toml at $BEFORE — skipping"
-            exit 0
-          fi
 
           NEW_VERSION=$(grep -m1 '^version = ' Cargo.toml | sed -E 's/^version = "([^"]+)"/\1/')
           LATEST_TAG=$(git tag --list 'v[0-9]*' --sort=-version:refname | sed -n '1p')
@@ -254,19 +243,8 @@ jobs:
             exit 0
           fi
 
-          if [ -n "$LATEST_VERSION" ]; then
-            echo "Unreleased version detected: $LATEST_VERSION → $NEW_VERSION"
-          else
-            echo "No previous release tag found; tagging $NEW_VERSION"
-          fi
-
-          TAG="v${NEW_VERSION}"
-          if git rev-parse "$TAG" >/dev/null 2>&1; then
-            echo "Tag $TAG already exists — skipping"
-            exit 0
-          fi
-
           echo "Version bump detected: ${LATEST_VERSION:-<none>} → $NEW_VERSION"
+          TAG="v${NEW_VERSION}"
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

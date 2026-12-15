@@ -186,7 +186,8 @@ TAG="v${VERSION}"
 [ -z "$(git status --porcelain)" ] || { echo "error: worktree not clean" >&2; exit 1; }
 git fetch -q origin main
 [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || { echo "error: HEAD is not origin/main (push the release commit first)" >&2; exit 1; }
-if git rev-parse "$TAG" >/dev/null 2>&1; then
+if git rev-parse "$TAG" >/dev/null 2>&1 \
+  || git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
   echo "error: tag $TAG already exists" >&2
   exit 1
 fi

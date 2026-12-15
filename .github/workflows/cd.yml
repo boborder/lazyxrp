@@ -16,7 +16,7 @@ jobs:
   # the tagged commit (if any) is watched to completion and must succeed.
   ci-gate:
     name: CI Gate
-    # Releases (crates.io publish is irreversible) only from v<semver> tags;
+    # Releases (crates.io publish is irreversible) only from refs/tags/v* refs;
     # a dispatch from a branch skips the whole chain.
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest

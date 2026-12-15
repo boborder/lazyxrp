@@ -104,7 +104,7 @@ check_dependencies() {
     exit 1
   fi
   if ! command -v jq >/dev/null 2>&1; then
-    log "⚠ jq not found — hyperfine startup benchmarks will SKIP"
+    log "⚠ jq not found — hyperfine startup benchmarks will FAIL"
     log "  macOS: brew install jq | Ubuntu: sudo apt-get install -y jq"
   fi
 }
