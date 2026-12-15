@@ -4,6 +4,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-15
+
 ### Fixed
 
 - CD: a `workflow_dispatch` from a branch no longer publishes to crates.io; release jobs run only for `v*` tag refs (the push trigger matches `v<x.y.z>`), and the crates.io publish runs after the GitHub Release.
@@ -359,7 +361,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 See [GitHub Releases](https://github.com/boborder/lazyxrp/releases) for 0.2.11 and older.
 
-[Unreleased]: https://github.com/boborder/lazyxrp/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/boborder/lazyxrp/compare/v0.12.1...HEAD
+[0.12.1]: https://github.com/boborder/lazyxrp/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/boborder/lazyxrp/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/boborder/lazyxrp/compare/v0.10.2...v0.11.0
 [0.10.2]: https://github.com/boborder/lazyxrp/compare/v0.10.1...v0.10.2

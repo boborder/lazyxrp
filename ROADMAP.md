@@ -6,8 +6,8 @@
 
 **Planning view.** Requirements → [`requirements.md`](docs/requirements.md) · System behavior → [`architecture.md`](docs/architecture.md) · UI/UX → [`DESIGN.md`](DESIGN.md) · Pivot log → [`roadmap-log.md`](docs/roadmap-log.md).
 
-**Current version:** `Cargo.toml` → 0.12.0 (2026-12-15)
-**Last updated:** 2026-12-08
+**Current version:** `Cargo.toml` → 0.12.1 (2026-12-15)
+**Last updated:** 2026-12-15
 
 **Priority:** P0 = release blocker · P1 = main goal of the next milestone · P2 = planned · P3 = spare capacity / demand-driven · "Later" = unscheduled. Within a horizon, work from the top.
 
@@ -331,6 +331,7 @@ Chronological. Mid-term (0.4.0), short-term and shipped items are merged here; t
 | 2026-11-11 | 0.10.2 | Review follow-up: security + correctness | **Done**. Field-less composer crash and poll-task spin fixed; strict balance/drops parsing; typed connectivity errors; per-field `[xrpl]` defaults and unknown-key warnings; dead `[styles]` removed; tag reservation requires `expected_tag_manager` plus a fee cap; direct-mint reads fail closed; FDC proofs bound to tx/owner/round; signing invariants and panic-safe NetworkID; overlay scrolling/cache and txspec helper/validation cleanup |
 | 2026-12-08 | 0.11.0 | Full review: fixes + cleanup | **Done**. Status-bar pair label follows config; Server panel separates open-ledger and reference fee; config file secrets zeroized; XRP amount grammar unified with `MAX_DROPS` cap; EIP-55 for `[flare.wallet] address`; submit pipeline dedup, `SmartAccountOp` enum, one test per contract, docs synced |
 | 2026-12-15 | 0.12.0 | Full-read review: fixes | **Done**. Flare EVM fee cap applies to the fee actually sent; status-bar bid/ask labels corrected; tx detail shows every field once (partial-payment Flags, SendMax); `sa-*` print the bare hash and wait for validation; Flare RPC timeout; paged account lists; one pending wallet write; production prompt decline exits non-zero |
+| 2026-12-15 | 0.12.1 | Full-read review: fixes | **Done**. Benchmark toolchain restored; TUI polls fetch only the first page (CLI pages fully) and stream results per group; tx history keeps loaded pages without duplicates; panels clear on network switch; unactivated accounts show "account not activated"; AccountSet refuses invalid TickSize/TransferRate pastes whole; secrets kept out of config errors; `<Ctrl-A>` stays Ctrl+a; CD manual runs from a branch stop before publish; install.sh stops on Ctrl-C |
 
 Long-term items shipped: F-01 AccountDelete (0.5.0, 2026-10-11) with composer `x` + `-x account-delete`, TC-232–233; Watch / Operate split (0.6.0, 2026-10-11), TC-234–235.
 
