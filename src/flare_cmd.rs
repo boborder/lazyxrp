@@ -857,6 +857,8 @@ async fn flare_fxrp_execute(
     let (round, proof) = fdc::prove_xrp_payment(url, key, gate, &cfg, &tx_hash, round, say).await?;
     // Reuses the paid attestation: `--round` skips paying again.
     let rerun = fxrp_execute_rerun(run.args, &tx_hash, round, data.as_ref().map(|d| &d[..]));
+    // Startup still checks the XRPL endpoints, which the rerun line leaves out.
+    let rerun = format!("`{rerun}`; add your --server/--ws-server if you used them");
     say("proof ready; submitting executeDirectMinting…");
     let (hash, outcome) = flare::execute_direct_minting_with(url, key, gate, &proof, data, say)
         .await
@@ -864,7 +866,7 @@ async fn flare_fxrp_execute(
             let msg = e.to_string();
             if direct_mint_was_sent(&msg) {
                 color_eyre::eyre::eyre!(
-                    "{msg} (the transaction was sent: check its hash before rerunning `{rerun}`)"
+                    "{msg} (the transaction was sent; rerun only if it did not mint: {rerun})"
                 )
             } else {
                 color_eyre::eyre::eyre!("{msg} (retry without paying again: {rerun})")

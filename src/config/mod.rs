@@ -506,11 +506,26 @@ fn redacted_toml_error(e: &toml::de::Error, text: &str) -> color_eyre::Report {
 /// serde quotes values two ways: Debug-escaped `"…"` (invalid type / value) and raw `` `…` ``
 /// (unknown variant / field), where the raw value may itself contain backticks. A backtick span
 /// therefore runs to serde's own `, expected` / `, there are` suffix, else to the last backtick.
+/// Other backtick spans are toml's own syntax tokens (``expected `=` ``) and stay readable.
 fn mask_quoted(msg: &str) -> String {
     let mut out = String::with_capacity(msg.len());
     let mut rest = msg;
     while let Some(open) = rest.find(['"', '`']) {
         let quote = &rest[open..=open];
+        if quote == "`"
+            && !["unknown variant ", "unknown field "]
+                .iter()
+                .any(|p| rest[..open].ends_with(p))
+        {
+            let Some(close) = rest[open + 1..].find('`') else {
+                out.push_str(rest);
+                return out;
+            };
+            let end = open + 1 + close + 1;
+            out.push_str(&rest[..end]);
+            rest = &rest[end..];
+            continue;
+        }
         out.push_str(&rest[..open]);
         out.push_str(quote);
         out.push('…');
@@ -1242,6 +1257,11 @@ network = "mainnet"
             assert!(err.contains("line 2"), "{name}: {err}");
             assert!(!err.contains(needle), "{name}: {err}");
         }
+        // toml's own syntax tokens stay readable: only user values are masked.
+        let (root, _guard) = write_config_dir("tc375g", "[xrpl]\noffer_limit 5\n").unwrap();
+        _test_env.set("LAZYXRP_CONFIG", root.to_str().unwrap());
+        let err = format!("{:?}", Config::new().expect_err("tc375g"));
+        assert!(err.contains("`=`"), "tc375g: {err}");
     }
 
     /// `[xrpl]` network and server merge from the file and the environment.
