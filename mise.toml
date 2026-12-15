@@ -5,8 +5,9 @@
 rust = "stable"
 hyperfine = "latest"
 # CI security-advisories parity (`.github/workflows/ci.yml`): cargo-audit and cargo-deny (ignores in deny.toml and .cargo/audit.toml).
-"cargo:cargo-audit" = "latest"
-"cargo:cargo-deny" = "latest"
+# Pinned to the versions ci.yml installs; bump both together.
+"cargo:cargo-audit" = "0.23.0"
+"cargo:cargo-deny" = "0.22.3"
 # benchmark.sh --full runs cargo bloat; without it that step SKIPs.
 "cargo:cargo-bloat" = "latest"
 # `mise run demo` renders docs/demo.gif with vhs (it also needs ttyd and ffmpeg on PATH, plus a Nerd Font).
