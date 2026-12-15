@@ -78,9 +78,9 @@ pub struct ServerPanel {
 }
 
 impl ServerPanel {
-    pub fn new(server_url: String) -> Self {
+    pub fn new(server_url: String, network: Network) -> Self {
         Self {
-            network: preset_network(&server_url).unwrap_or_default(),
+            network,
             server_url,
             is_focused: false,
             ..Self::default()
@@ -421,7 +421,7 @@ mod tests {
     /// TC-165: Server panel loading / metrics
     #[test]
     fn server_panel_renders_loading_then_metrics() {
-        let mut panel = ServerPanel::new("http://local-rpc".into());
+        let mut panel = ServerPanel::new("http://local-rpc".into(), Network::Mainnet);
         assert!(output(&mut panel).contains("loading server info"));
 
         panel
@@ -463,7 +463,7 @@ mod tests {
         use crate::xrpl::{DunlValidatorRow, XrplTomlData};
         use std::time::SystemTime;
 
-        let mut panel = ServerPanel::new("http://local-rpc".into());
+        let mut panel = ServerPanel::new("http://local-rpc".into(), Network::Mainnet);
         panel.is_focused = true;
         panel
             .update(&Action::XrplDunl(DunlSummary {
@@ -527,7 +527,7 @@ mod tests {
         use crate::xrpl::DunlValidatorRow;
         use std::time::SystemTime;
 
-        let mut panel = ServerPanel::new("http://local-rpc".into());
+        let mut panel = ServerPanel::new("http://local-rpc".into(), Network::Mainnet);
         panel.is_focused = true;
         panel
             .update(&Action::XrplDunl(DunlSummary {
@@ -586,7 +586,7 @@ mod tests {
         assert!(panel.server_info.is_none() && panel.fee_history.is_empty());
         assert_eq!(panel.server_url, "http://local-rpc");
 
-        let mut preset = ServerPanel::new(Network::Mainnet.rpc_url().into());
+        let mut preset = ServerPanel::new(Network::Mainnet.rpc_url().into(), Network::Mainnet);
         preset
             .update(&Action::NetworkChange(Network::Testnet))
             .unwrap();

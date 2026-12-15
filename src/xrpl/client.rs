@@ -1090,7 +1090,7 @@ mod tests {
     /// The TUI poll bounds `account_lines` by one `RPC_TIMEOUT`: a page 2 that never answers
     /// (here: the mock stops after one request) must not cost the page-1 rows.
     #[tokio::test]
-    async fn account_lines_first_page_keeps_page_one_when_page_two_never_answers() {
+    async fn account_lines_first_page_requests_one_page_only() {
         use crate::test_support::rpc_mock;
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await

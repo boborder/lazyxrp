@@ -79,7 +79,7 @@ impl AccountPanel {
                 Span::raw(self.last_tx_hash.clone().unwrap_or_else(|| "-".to_string())),
             ]),
             Line::from(vec![
-                Span::styled("Top Price:  ", label_style),
+                Span::styled("Mid Price:  ", label_style),
                 Span::raw(self.last_price.clone().unwrap_or_else(|| "-".to_string())),
             ]),
             Line::from(vec![

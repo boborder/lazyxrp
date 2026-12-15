@@ -81,6 +81,13 @@ impl Component for PathFindPanel {
                 self.received = true;
                 self.error = None;
             }
+            Action::NetworkChange(_) => {
+                self.received = false;
+                self.rows.clear();
+                self.dest_summary.clear();
+                self.table_state.reset_len(0);
+                self.error = None;
+            }
             Action::XrplError(e) if e.contains("ripple_path_find") => {
                 self.received = true;
                 self.rows.clear();

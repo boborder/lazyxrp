@@ -15,6 +15,7 @@ use crate::{
         },
     },
     config::{Config, FlareDisplay},
+    network::Network,
 };
 
 /// Dashboard tab: server (left), Oracle/FTSO/FXRP combined (right).
@@ -28,8 +29,8 @@ pub struct OverviewTab {
 }
 
 impl OverviewTab {
-    pub fn new(server_url: String, flare_display: FlareDisplay) -> Self {
-        let mut server = ServerPanel::new(server_url);
+    pub fn new(server_url: String, network: Network, flare_display: FlareDisplay) -> Self {
+        let mut server = ServerPanel::new(server_url, network);
         server.is_focused = true;
         let combined = CombinedOraclePanel::new(flare_display);
         Self {
@@ -123,7 +124,7 @@ mod tests {
     /// TC-116: Overview Off omits the combined Flare panel.
     #[test]
     fn overview_off_omits_combined_flare_panel() {
-        let mut tab = OverviewTab::new("wss://example".into(), FlareDisplay::Off);
+        let mut tab = OverviewTab::new("wss://example".into(), Network::Mainnet, FlareDisplay::Off);
         tab.update(&Action::XrplServerInfo(Box::new(
             crate::xrpl::ServerInfoSummary {
                 ledger_index: 100,
@@ -145,7 +146,7 @@ mod tests {
     /// With Flare Off focus never leaves the server panel (combined panel is hidden).
     #[test]
     fn overview_off_focus_stays_on_server() {
-        let mut tab = OverviewTab::new("wss://example".into(), FlareDisplay::Off);
+        let mut tab = OverviewTab::new("wss://example".into(), Network::Mainnet, FlareDisplay::Off);
         for action in [Action::FocusNext, Action::FocusPrev, Action::FocusNext] {
             tab.update(&action).unwrap();
             assert!(tab.server.is_focused && !tab.combined.is_focused);
@@ -155,7 +156,11 @@ mod tests {
     /// TC-117: Overview Compact keeps split but uses one-line FTSO/FXRP summaries.
     #[test]
     fn overview_compact_uses_one_line_flare_summaries() {
-        let mut tab = OverviewTab::new("wss://example".into(), FlareDisplay::Compact);
+        let mut tab = OverviewTab::new(
+            "wss://example".into(),
+            Network::Mainnet,
+            FlareDisplay::Compact,
+        );
         tab.update(&Action::FlareOraclePrices(vec![
             crate::xrpl::FlareFeedPrice {
                 pair: "XRP/USD".into(),

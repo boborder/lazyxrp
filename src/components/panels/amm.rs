@@ -35,6 +35,11 @@ impl Component for AmmPanel {
                 self.has_received_amm_info = true;
                 self.error = None;
             }
+            Action::NetworkChange(_) => {
+                self.amm = None;
+                self.has_received_amm_info = false;
+                self.error = None;
+            }
             Action::XrplError(e) if e.contains("amm_info") => {
                 self.has_received_amm_info = true;
                 self.error = Some(e.to_string());
@@ -92,7 +97,7 @@ impl Component for AmmPanel {
             ]),
             Line::from(vec![
                 Span::styled("LP Token:    ", label_style),
-                Span::raw(amm.lp_token.clone()),
+                Span::raw(fmt::amount_label(&amm.lp_token)),
             ]),
             Line::from(vec![
                 Span::styled("Trading Fee: ", label_style),

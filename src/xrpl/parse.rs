@@ -597,6 +597,12 @@ pub(crate) fn is_not_found(e: &color_eyre::Report) -> bool {
     node_error(e).is_some_and(NodeError::is_not_found)
 }
 
+/// `e` is the node saying the account is not activated (`actNotFound`). Narrower than
+/// [`is_not_found`]: a missing ledger or malformed address is an error, not an unfunded account.
+pub(crate) fn is_account_not_found(e: &color_eyre::Report) -> bool {
+    node_error(e).is_some_and(|n| n.token == "actNotFound")
+}
+
 /// Best XRP-quoted price (IOU per 1 XRP) from the first `book_offers` entry. `quality` is
 /// TakerPays/TakerGets: the ask book (taker gets XRP drops, pays IOU) is IOU/drop → ×1e6; the
 /// bid book (taker gets IOU, pays XRP drops) is drops/IOU, so `invert` gives IOU per XRP =

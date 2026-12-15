@@ -588,4 +588,25 @@ mod tests {
         assert!(rendered.contains("XRP/USD"), "pair label: {rendered}");
         assert!(!rendered.contains("RLUSD"), "no fixed label: {rendered}");
     }
+
+    #[test]
+    fn network_change_clears_price_and_network_state() {
+        let mut bar = StatusBar::new("acct".into(), Network::Testnet, false);
+        bar.update(&Action::BookMidPrice(crate::xrpl::BookMidPrice {
+            pair: "XRP/USD".into(),
+            bid: "1".into(),
+            ask: "2".into(),
+            mid: "1.5".into(),
+        }))
+        .expect("update");
+        bar.update(&Action::XrplServerInfoError("boom".into()))
+            .expect("update");
+        assert!(!bar.cached_price_spans.is_empty() && bar.server_connectivity_error);
+        bar.update(&Action::NetworkChange(Network::Devnet))
+            .expect("update");
+        assert!(bar.cached_price_spans.is_empty());
+        assert!(bar.cached_error_display.is_none());
+        assert!(!bar.server_connectivity_error);
+        assert_eq!(bar.network, Network::Devnet);
+    }
 }

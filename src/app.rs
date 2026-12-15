@@ -243,7 +243,7 @@ impl App {
         let custom_rpc = rpc_server != network.rpc_url();
         let custom_ws = ws_server != network.ws_url();
         let panels: Vec<Box<dyn Component>> = vec![
-            Box::new(OverviewTab::new(rpc_server.clone(), flare_display)),
+            Box::new(OverviewTab::new(rpc_server.clone(), network, flare_display)),
             Box::new(AccountWalletTab::new(skip_mainnet_prompt, wallet)),
             Box::new(MarketOracleTab::new(flare_display)),
             Box::new(AssetsTab::new()),
@@ -314,8 +314,6 @@ impl App {
             .register_config_handler(Arc::clone(&self.config))?;
         self.status_bar.init(tui.terminal.size()?)?;
         self.splash.register_action_handler(action_tx.clone())?;
-        self.splash
-            .register_config_handler(Arc::clone(&self.config))?;
         self.splash.init(tui.terminal.size()?)?;
         tui.start();
 
@@ -414,8 +412,8 @@ impl App {
             }
         }
         tui.exit()?;
-        // The poll loop checks `cancel` only between commands: let an in-flight submit finish
-        // (bounded, so a hung RPC cannot block quitting).
+        // The poll loop aborts a scheduled poll on `cancel` but checks it only between commands:
+        // let an in-flight command (e.g. a submit) finish, bounded so a hung RPC cannot block quitting.
         let _ = tokio::time::timeout(POLL_SHUTDOWN_GRACE, poll_task).await;
         Ok(())
     }

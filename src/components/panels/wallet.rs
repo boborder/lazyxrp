@@ -1728,7 +1728,10 @@ mod tests {
             Some(ComposerPhase::Payment { send_max, .. }) if send_max == "XRP:1010000"
         ));
         // A second `p` while the first quote is pending is refused.
-        panel.on_key_event(key('p')).expect("p");
+        assert!(matches!(
+            panel.on_key_event(key('p')).expect("p"),
+            Some(Action::PaymentQuote(_))
+        ));
         assert!(panel.on_key_event(key('p')).expect("p").is_none());
         panel
             .update(&Action::PaymentQuoteErr("no path".into()))

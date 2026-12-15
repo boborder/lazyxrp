@@ -498,7 +498,7 @@ async fn poll_wallet_overview(
                 send_action(action_tx, Action::XrplWalletOverview(Some(acc)));
                 true
             }
-            Ok(Err(e)) if super::parse::is_not_found(&e) => {
+            Ok(Err(e)) if super::parse::is_account_not_found(&e) => {
                 send_action(action_tx, Action::XrplWalletOverview(None));
                 true
             }
@@ -563,7 +563,7 @@ fn send_account_info(
     >,
 ) -> bool {
     if let Ok(Err(e)) = &result
-        && super::parse::is_not_found(e)
+        && super::parse::is_account_not_found(e)
     {
         send_action(action_tx, Action::XrplAccountNotFound);
         return true;
@@ -654,6 +654,44 @@ fn stale_write_refusal(cmd: &PollCommand, active: Network) -> Option<Action> {
     })
 }
 
+/// Drive `work` (which must own the sender of `rx`, so `rx` closes when it finishes) and forward
+/// each action as it arrives, dropping it once the network moved off `network`: a read against the
+/// old network must not overwrite the new network's panels, and one slow RPC must not hold back
+/// the rest of the results.
+async fn forward_if_current<F: std::future::Future>(
+    network_watch: &tokio::sync::watch::Receiver<Network>,
+    network: Network,
+    action_tx: &UnboundedSender<Action>,
+    mut rx: UnboundedReceiver<Action>,
+    work: F,
+) -> F::Output {
+    let forward = async {
+        while let Some(action) = rx.recv().await {
+            if *network_watch.borrow() == network {
+                send_action(action_tx, action);
+            }
+        }
+    };
+    tokio::join!(work, forward).0
+}
+
+/// Commands that only read network state for a panel; their results are dropped after a network
+/// switch. Writes always report their outcome, and a quote or key generation answers a form.
+fn is_panel_read(cmd: &PollCommand) -> bool {
+    matches!(
+        cmd,
+        PollCommand::Account
+            | PollCommand::Book
+            | PollCommand::Nfts
+            | PollCommand::Lines
+            | PollCommand::LedgerObjects
+            | PollCommand::TxHistory
+            | PollCommand::TxHistoryMore(_)
+            | PollCommand::AccountOffers
+            | PollCommand::AccountEscrows
+    )
+}
+
 /// What one scheduled poll reads, taken from the task's settings for the active tab.
 fn batch_inputs<'a>(
     ctx: &'a PollContext,
@@ -711,14 +749,15 @@ async fn drive_poll_loop(
     // the same guard).
     let mut watching_network = true;
     // Shared by the interval and trigger arms: one scheduled poll against the live client.
-    // Its actions are buffered and dropped if the network switched while it ran, so a slow
-    // batch from the old network never overwrites the new network's panels.
+    // Results are forwarded as they arrive (see `forward_if_current`). Quit aborts it: only
+    // in-flight commands get the shutdown grace.
     macro_rules! scheduled_poll {
         () => {{
             let rpc = &*rpc_cell.read().await;
             let active_tab = *ctx.tab_watch.borrow();
-            let (batch_tx, mut batch_rx) = tokio::sync::mpsc::unbounded_channel();
-            last_poll = Some(
+            let (batch_tx, batch_rx) = tokio::sync::mpsc::unbounded_channel();
+            let poll = async {
+                let batch_tx = batch_tx;
                 execute_scheduled_poll(
                     rpc,
                     batch_inputs(&ctx, rpc, active_tab),
@@ -728,18 +767,25 @@ async fn drive_poll_loop(
                     &mut backoff,
                     &mut flare_backoff,
                 )
-                .await,
-            );
-            drop(batch_tx);
-            if *ctx.network_watch.borrow() == current_network {
-                while let Ok(action) = batch_rx.try_recv() {
-                    send_action(&action_tx, action);
-                }
+                .await
+            };
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return,
+                finished = forward_if_current(
+                    &ctx.network_watch,
+                    current_network,
+                    &action_tx,
+                    batch_rx,
+                    poll,
+                ) => last_poll = Some(finished),
             }
         }};
     }
     loop {
         tokio::select! {
+            // Checked first so a queued submit never starts after quit.
+            biased;
             _ = cancel.cancelled() => return,
             network_res = ctx.network_watch.changed(), if watching_network => {
                 if network_res.is_err() {
@@ -804,6 +850,9 @@ async fn drive_poll_loop(
                     rpc_cell.read().await.book_mid_price(&ctx.book_pair),
                 )
                 .await;
+                if *ctx.network_watch.borrow() != current_network {
+                    continue;
+                }
                 match price {
                     Ok(Ok(p)) => send_action(&action_tx, Action::BookMidPrice(p)),
                     Ok(Err(e)) => send_action(&action_tx, Action::XrplError(format!("price: {e}"))),
@@ -817,7 +866,17 @@ async fn drive_poll_loop(
                     send_action(&action_tx, refusal);
                     continue;
                 }
-                run_command(cmd, current_network, &ctx, &rpc_cell, &action_tx).await;
+                if is_panel_read(&cmd) {
+                    let (read_tx, read_rx) = tokio::sync::mpsc::unbounded_channel();
+                    let read = async {
+                        let read_tx = read_tx;
+                        run_command(cmd, current_network, &ctx, &rpc_cell, &read_tx).await
+                    };
+                    forward_if_current(&ctx.network_watch, current_network, &action_tx, read_rx, read)
+                        .await;
+                } else {
+                    run_command(cmd, current_network, &ctx, &rpc_cell, &action_tx).await;
+                }
             }
         }
     }
@@ -1118,6 +1177,24 @@ mod tests {
             Some(Action::FxrpExecuteDirectMintSubmitErr(_))
         ));
         assert!(stale_write_refusal(&PollCommand::Account, Network::Testnet).is_none());
+    }
+
+    /// Only `actNotFound` means an unactivated account; another not-found token is an error.
+    #[test]
+    fn account_info_not_found_only_for_act_not_found() {
+        use crate::xrpl::parse::NodeError;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let node = |token: &str| {
+            Ok(Err(color_eyre::Report::new(NodeError::new(
+                token,
+                19,
+                format!("{token}."),
+            ))))
+        };
+        send_account_info(&tx, node("actNotFound"));
+        assert!(matches!(rx.try_recv(), Ok(Action::XrplAccountNotFound)));
+        send_account_info(&tx, node("lgrNotFound"));
+        assert!(matches!(rx.try_recv(), Ok(Action::XrplError(_))));
     }
 
     /// TC-173: tab gates

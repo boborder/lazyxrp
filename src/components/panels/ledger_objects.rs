@@ -19,8 +19,9 @@ use crate::{
 };
 
 /// True for ledger types shown in the upper «misc objects» panel: everything except types that
-/// have their own panel (PayChannel, Escrow, RippleState → trust lines, Offer, NFTokenPage), so
-/// new or less common types (Credential, Oracle, AMM, Delegate, …) still show up.
+/// have their own panel (PayChannel, Escrow, RippleState → trust lines, NFTokenPage) and Offer
+/// (shown only in the OfferCancel composer), so new or less common types (Credential, Oracle,
+/// AMM, Delegate, …) still show up.
 fn is_misc_ledger_type(t: &str) -> bool {
     !matches!(
         t,
@@ -95,6 +96,11 @@ impl Component for LedgerObjectsPanel {
             Action::Tick => self.tick = self.tick.wrapping_add(1),
             Action::XrplLedgerObjects(all) => {
                 self.apply_filter(all);
+            }
+            Action::NetworkChange(_) => {
+                self.rows.clear();
+                self.table_state.reset_len(0);
+                self.received = false;
             }
             _ => {
                 self.table_state

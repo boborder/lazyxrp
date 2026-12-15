@@ -46,6 +46,11 @@ impl Component for TrustLinesPanel {
                 self.table_state.reset_len(self.lines.len());
                 self.received = true;
             }
+            Action::NetworkChange(_) => {
+                self.lines.clear();
+                self.table_state.reset_len(0);
+                self.received = false;
+            }
             _ => {
                 self.table_state
                     .handle_row_select(action, self.is_focused, len);

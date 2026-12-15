@@ -48,6 +48,11 @@ impl Component for BookPanel {
                 self.table_state.reset_len(self.offers.len());
                 self.has_received_offers = true;
             }
+            Action::NetworkChange(_) => {
+                self.offers.clear();
+                self.table_state.reset_len(0);
+                self.has_received_offers = false;
+            }
             _ => {
                 self.table_state
                     .handle_row_select(action, self.is_focused, len);
@@ -114,9 +119,9 @@ impl Component for BookPanel {
             self.is_focused,
         );
 
-        // ── BarChart — quality distribution ──
+        // ── BarChart — price distribution ──
         if chart_height > 0 {
-            let quality_bars: Vec<Bar<'_>> = scaled_prices(&self.offers)
+            let price_bars: Vec<Bar<'_>> = scaled_prices(&self.offers)
                 .into_iter()
                 .enumerate()
                 .map(|(i, value)| {
@@ -127,7 +132,7 @@ impl Component for BookPanel {
                 .collect();
             let chart = BarChart::grouped([BarGroup::default()
                 .label(Line::from("Price (‰ of max)"))
-                .bars(&quality_bars)])
+                .bars(&price_bars)])
             .bar_width(3)
             .bar_gap(1)
             .bar_style(theme::accent_style())

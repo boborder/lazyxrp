@@ -122,13 +122,27 @@ impl Component for TxHistoryPanel {
                     self.has_appended = false;
                 }
                 self.has_received_history = true;
-                self.loading_more = false;
                 self.reapply_filter();
             }
+            // Page-1 and `m` errors share the `account_tx:` prefix; Append dedupes if `m` re-sends a marker.
             Action::XrplError(e) if e.starts_with("account_tx") => self.loading_more = false,
+            Action::NetworkChange(_) => {
+                self.txs.clear();
+                self.marker = None;
+                self.has_more = false;
+                self.loading_more = false;
+                self.has_appended = false;
+                self.has_received_history = false;
+                self.reapply_filter();
+            }
             Action::XrplTxHistoryAppend(txs, marker) => {
                 self.has_appended = true;
-                self.txs.extend(txs.iter().cloned());
+                let fresh: Vec<TxRow> = txs
+                    .iter()
+                    .filter(|t| !self.txs.iter().any(|r| r.hash == t.hash))
+                    .cloned()
+                    .collect();
+                self.txs.extend(fresh);
                 self.marker = marker.clone();
                 self.has_more = marker.is_some();
                 self.loading_more = false;
@@ -472,6 +486,46 @@ mod tests {
         let hashes: Vec<_> = panel.txs.iter().map(|t| t.hash.as_str()).collect();
         assert_eq!(hashes, ["new", "a", "b", "c", "d"]);
         assert!(panel.has_more);
+    }
+
+    #[test]
+    fn page_one_does_not_reenable_more_and_append_dedupes() {
+        let mut panel = TxHistoryPanel {
+            is_focused: true,
+            ..Default::default()
+        };
+        let rows = |hs: &[&str]| {
+            hs.iter()
+                .map(|h| fixture_tx_row(h, "Payment"))
+                .collect::<Vec<_>>()
+        };
+        let marker = Some(serde_json::json!({"ledger": 5}));
+        panel
+            .update(&Action::XrplTxHistory(rows(&["a", "b"]), marker.clone()))
+            .unwrap();
+        let m = KeyEvent::from(KeyCode::Char('m'));
+        assert!(panel.on_key_event(m).unwrap().is_some());
+        // Scheduled page-1 poll lands while `m` is in flight: `m` stays blocked.
+        panel
+            .update(&Action::XrplTxHistory(rows(&["a", "b"]), marker.clone()))
+            .unwrap();
+        assert!(panel.on_key_event(m).unwrap().is_none());
+        // The same older page delivered twice is appended once.
+        for _ in 0..2 {
+            panel
+                .update(&Action::XrplTxHistoryAppend(rows(&["c"]), marker.clone()))
+                .unwrap();
+        }
+        let hashes: Vec<_> = panel.txs.iter().map(|t| t.hash.as_str()).collect();
+        assert_eq!(hashes, ["a", "b", "c"]);
+
+        // A page sharing no hash (other account) replaces even after an append.
+        panel
+            .update(&Action::XrplTxHistory(rows(&["z"]), None))
+            .unwrap();
+        let hashes: Vec<_> = panel.txs.iter().map(|t| t.hash.as_str()).collect();
+        assert_eq!(hashes, ["z"]);
+        assert!(!panel.has_more);
     }
 
     /// TC-155: tx detail toggle shows the selected transaction JSON

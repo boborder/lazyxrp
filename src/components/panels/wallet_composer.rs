@@ -1663,8 +1663,8 @@ impl WalletPanel {
                             "{}#{}  {} → {}",
                             if on { "⟩ " } else { "  " },
                             r.seq,
-                            fmt::truncate_middle(&r.taker_gets, 24),
-                            fmt::truncate_middle(&r.taker_pays, 24),
+                            fmt::truncate_middle(&fmt::amount_label(&r.taker_gets), 24),
+                            fmt::truncate_middle(&fmt::amount_label(&r.taker_pays), 24),
                         ),
                         if on { highlight_style() } else { label_style() },
                     )));
