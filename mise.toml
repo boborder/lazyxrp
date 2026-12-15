@@ -8,7 +8,7 @@ hyperfine = "latest"
 # Pinned to the versions ci.yml installs; bump both together.
 "cargo:cargo-audit" = "0.23.0"
 "cargo:cargo-deny" = "0.22.3"
-# benchmark.sh --full runs cargo bloat; without it that step SKIPs.
+# benchmark.sh runs cargo bloat in every mode; without it that step SKIPs (FAILs with --ci).
 "cargo:cargo-bloat" = "latest"
 # `mise run demo` renders docs/demo.gif with vhs (it also needs ttyd and ffmpeg on PATH, plus a Nerd Font).
 vhs = "latest"
@@ -186,11 +186,17 @@ TAG="v${VERSION}"
 [ -z "$(git status --porcelain)" ] || { echo "error: worktree not clean" >&2; exit 1; }
 git fetch -q origin main
 [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || { echo "error: HEAD is not origin/main (push the release commit first)" >&2; exit 1; }
-if git rev-parse "$TAG" >/dev/null 2>&1 \
-  || git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+if git rev-parse "$TAG" >/dev/null 2>&1; then
   echo "error: tag $TAG already exists" >&2
   exit 1
 fi
+rc=0
+git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null || rc=$?
+case $rc in
+  0) echo "error: tag $TAG already exists on origin" >&2; exit 1 ;;
+  2) ;;
+  *) echo "error: git ls-remote failed (exit $rc)" >&2; exit 1 ;;
+esac
 git tag -a "$TAG" -m "Release $TAG"
 git push origin "$TAG"
 '''
