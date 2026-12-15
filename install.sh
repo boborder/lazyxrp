@@ -200,11 +200,14 @@ if [ -n "${CI:-}" ]; then
     QUIET=1
 fi
 
-# Expand leading ~ in INSTALL_DIR
-case "$INSTALL_DIR" in
-    "~")   INSTALL_DIR="$HOME" ;;
-    "~/"*) INSTALL_DIR="$HOME/${INSTALL_DIR#~/}" ;;
-esac
+expand_tilde() {
+    case "$1" in
+        "~")   printf '%s' "$HOME" ;;
+        "~/"*) printf '%s' "$HOME/${1#"~/"}" ;;
+        *)     printf '%s' "$1" ;;
+    esac
+}
+INSTALL_DIR=$(expand_tilde "$INSTALL_DIR")
 
 # ── Colours ──────────────────────────────────────────────────────────────────
 IS_TTY=0
@@ -262,7 +265,7 @@ fetch() {
     if has curl; then
         curl -fsSL "${CURL_RETRY[@]}" -H "User-Agent: ${UA}" "$url"
     else
-        wget -q --user-agent="${UA}" -O - "$url"
+        wget -q --https-only --tries=3 --timeout=15 --user-agent="${UA}" -O - "$url"
     fi
 }
 
@@ -274,7 +277,7 @@ fetch_soft() {
             -H "User-Agent: ${UA}" \
             "$url"
     else
-        wget -q --user-agent="${UA}" \
+        wget -q --https-only --tries=3 --timeout=15 --user-agent="${UA}" \
             --header="Accept: application/vnd.github+json" \
             -O - "$url"
     fi
@@ -300,7 +303,7 @@ curl_github_rest() {
                 -H "X-GitHub-Api-Version: 2022-11-28" \
                 "$url"
         else
-            wget -q --user-agent="${UA}" \
+            wget -q --https-only --tries=3 --timeout=15 --user-agent="${UA}" \
                 --config=<(printf 'header = Authorization: Bearer %s\n' "$token") \
                 --header="Accept: application/vnd.github+json" \
                 --header="X-GitHub-Api-Version: 2022-11-28" \
@@ -320,7 +323,7 @@ fetch_file() {
             curl -fsSL "${CURL_RETRY[@]}" -o "$dest" "$url"
         fi
     else
-        wget -q --user-agent="${UA}" -O "$dest" "$url"
+        wget -q --https-only --tries=3 --timeout=15 --user-agent="${UA}" -O "$dest" "$url"
     fi
 }
 
@@ -370,7 +373,7 @@ offer_install_rustup() {
     if has curl; then
         curl -sSf "${CURL_RETRY[@]}" -o "$rustup_init" https://sh.rustup.rs
     else
-        wget -q -O "$rustup_init" https://sh.rustup.rs
+        wget -q --https-only --tries=3 --timeout=15 -O "$rustup_init" https://sh.rustup.rs
     fi
     spinner_stop
 
@@ -791,12 +794,18 @@ Install from source instead:
 
     if [ -f "$EXTRACTED_RP" ]; then
         RP_DEST="${INSTALL_DIR}/rp"
-        PARTIAL_RP_DEST="${RP_DEST}.partial.$$"
-        cp "$EXTRACTED_RP" "$PARTIAL_RP_DEST"
-        chmod 755 "$PARTIAL_RP_DEST"
-        mv "$PARTIAL_RP_DEST" "$RP_DEST"
-        PARTIAL_RP_DEST=""
-        ok "Short command installed: ${BOLD}${RP_DEST}${RESET}"
+        # Mirror link_rp_alias: never clobber someone else's `rp`.
+        if [ -e "$RP_DEST" ] && [ ! -L "$RP_DEST" ] \
+            && ! "$RP_DEST" --help 2>/dev/null | grep -q 'Quick XRPL lookup'; then
+            warn "Skipping rp: ${RP_DEST} exists and is not lazyxrp's"
+        else
+            PARTIAL_RP_DEST="${RP_DEST}.partial.$$"
+            cp "$EXTRACTED_RP" "$PARTIAL_RP_DEST"
+            chmod 755 "$PARTIAL_RP_DEST"
+            mv -f "$PARTIAL_RP_DEST" "$RP_DEST"
+            PARTIAL_RP_DEST=""
+            ok "Short command installed: ${BOLD}${RP_DEST}${RESET}"
+        fi
     else
         link_rp_alias
     fi
@@ -875,7 +884,7 @@ print_success() {
     printf '\n'
     printf '  %bGet started:%b\n' "$BOLD" "$RESET"
     printf '    %b$ %s --help%b\n' "$CYAN" "$BIN_NAME" "$RESET"
-    printf '    %b$ %s watch --account <r-address>%b\n' "$CYAN" "$BIN_NAME" "$RESET"
+    printf '    %b$ %s --watch --account <r-address>%b\n' "$CYAN" "$BIN_NAME" "$RESET"
     printf '    %b$ rp -t <txid|r-address>%b\n' "$CYAN" "$RESET"
     printf '  %bTip:%b `rp` is a short lookup command (separate binary; older archives may use a symlink)\n' "$DIM" "$RESET"
     printf '\n'
@@ -1003,7 +1012,10 @@ cleanup() {
         printf '%b' "$SHOW_CURSOR"
     fi
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+# Separate from EXIT: an INT/TERM handler that returns would resume the script
+# (Ctrl-C at a prompt would take the default answer and keep installing).
+trap 'exit 130' INT TERM
 
 # ── Main ─────────────────────────────────────────────────────────────────────
 main() {
@@ -1088,7 +1100,7 @@ main() {
             printf '  %bPath:%b ' "$WHITE" "$RESET"
             read -r custom_dir </dev/tty || custom_dir=""
             if [ -n "$custom_dir" ]; then
-                INSTALL_DIR="$custom_dir"
+                INSTALL_DIR=$(expand_tilde "$custom_dir")
                 info "Install directory: ${INSTALL_DIR}"
             fi
         fi
