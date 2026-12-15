@@ -42,7 +42,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-017 | P1 | `src/xrpl/parse.rs` | book_offers — レスポンスを OfferRow の Vec にパース |
 | TC-018 | P2 | `src/xrpl/parse.rs` | server_info/fee — レスポンスをサマリー構造体にパース |
 | TC-026 | P0 | `src/config/mod.rs` | Config::new — デフォルトのキーバインドを読み込む（未変更の `<q>` → Quit を `user_keybindings_override_and_extend_defaults`、TC-195 で検証） |
-| TC-027-029,031-032 | P1 | `src/config/keybindings.rs` | parse_key_event — 修飾キーの組み合わせ、修飾キー名の大文字小文字非依存（修飾なしの大文字 1 文字 `<Q>` は Shift+q で、`<q>` を上書きしない。`<Ctrl-A>` は Ctrl+a のまま）、不正なキーはエラー |
+| TC-027-029,031-032 | P1 | `src/config/keybindings.rs` | parse_key_event — 修飾キーの組み合わせ、修飾キー名・キー名の大文字小文字非依存（例外は修飾なしの大文字 1 文字で、`<Q>` は Shift+q で、`<q>` を上書きしない。`<Ctrl-A>` は Ctrl+a のまま）、不正なキーはエラー |
 | TC-033-035, TC-092 | P1 | `src/config/mod.rs` | Config ソース優先順位 — ファイルがデフォルトを上書き、`XRPL_RPC_SERVER` 環境変数がファイルを上書き、XDG 解決、`~/.config` フォールバック |
 | TC-036 | P2 | `src/config/keybindings.rs` | Config 検証 — 不正なキーシーケンス形式 |
 | TC-037 | P0 | `src/network.rs` | Network::default — Mainnet である（enum の `#[default]`。自動テストなし） |
@@ -188,7 +188,8 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-372 | P1 | `src/xrpl/poll.rs` | `run_command` は各読み取りコマンドを自分の RPC に振り分け、ノードエラーをそのコマンドのラベルで報告する（`run_command_routes_each_read_to_its_rpc_and_label`）: `account_info`、`book_offers`、`account_nfts`、`account_lines`、`account_objects`、`account_tx`（最初のページと `TxHistoryMore`）。署名アカウント必須の読み取り（`account_offers`、`account_escrows`）は、資格情報がなければ「no signing credential」で拒否し RPC を発行しない。アカウントなしの `PaymentQuote` と鍵生成は、RPC なしで自分のアクションを返す |
 | TC-373 | P2 | `src/app.rs` | `poll_command_for` は poll タスクが担うアクションだけを、それぞれ自分のコマンドとして転送する（`poll_command_for_forwards_only_poll_task_actions`）。デバウンス付きのリフレッシュ（`RefreshAccount` など）や無関係なアクションは転送しない |
 | TC-374 | P1 | `src/flare_cmd.rs` | Flare サブコマンドは、何かがネットワークに届く前に拒否する（`run_flare_command_refuses_before_any_network_io`）: ペアにならない XRPL / Flare ネットワークの組（`fxrp-redeem`、`sa-call`、`fxrp-execute`。読み取り専用の `sa-status` は検査しない）、次に不正な XRPL トランザクションハッシュ、次に署名コマンドでの平文 http の Flare RPC。コマンド本体は live の Flare ノードが必要で、TC-337、TC-341 とそこに記録した CLI スモーク実行が担う |
-| TC-375 | P1 | `src/config/mod.rs` | config.toml のパースエラーは行・列とメッセージを示すが、seed やニーモニックを含みうる該当行は表示しない（`config_parse_error_does_not_echo_secret`） |
+| TC-375 | P1 | `src/config/mod.rs` | config.toml のパースエラーは行・列とメッセージを示すが、seed やニーモニックを含みうる該当行も、アドレス欄・enum 欄（`unknown variant`）・エスケープされた引用符を含む値も表示しない（`config_parse_error_does_not_echo_secret`） |
+| TC-376 | P1 | `src/components/panels/book.rs`, `src/components/panels/trust_lines.rs`, `src/components/panels/ledger_objects.rs`, `src/components/tabs/nft.rs` | 読み取りに失敗すると、ローディングのままにせずエラーを表示する。エラーは開いている tx detail を閉じ、表示中は detail を開かせない。行と選択は次に読み取りが成功するまで保たれる（`*_shows_read_error_instead_of_loading`、`nft_read_error_replaces_loading`、`*_read_error_closes_detail_and_keeps_selection`） |
 | TC-367 | P0 | `src/components/panels/wallet.rs` | `fxrp_mint_composer_contract`（プリフィルの部分）: FXRP Mint コンポーザは署名者自身の personal account をプリフィルし、"your Smart Account personal account" の注記付きで全桁を表示する。別の XRPL アカウントの読み取り、または 300 s より古い読み取りの場合は recipient を空のままにする（R-019 / S-019） |
 | TC-300 | P0 | `src/xrpl/txspec/identity.rs` | Identity ファミリーのフィールド検証テーブル: CredentialType 64/65 バイト、URI 128/129、DID フィールド 256/257、少なくとも 1 つ必要なルール、Oracle の id / provider / asset class / series 10/11、domain id（長さ、hex、ゼロハッシュ）、AcceptedCredentials 10/11 |
 | TC-301 | P0 | `src/xrpl/txspec/mpt.rs` | MPT ファミリーのフィールド検証テーブル: TransferFee 50000/50001、AssetScale 255/256、MaximumAmount 0 / 1 / i64::MAX / +1、metadata 1024/1025、id 47/48/49、transfer-fee / domain / lock-unlock の組み合わせ |

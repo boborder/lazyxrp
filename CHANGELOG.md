@@ -6,13 +6,13 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Fixed
 
-- CD: a `workflow_dispatch` from a branch no longer publishes to crates.io; release jobs run only for `v<x.y.z>` tags, and the crates.io publish runs after the GitHub Release.
+- CD: a `workflow_dispatch` from a branch no longer publishes to crates.io; release jobs run only for `v*` tag refs (the push trigger matches `v<x.y.z>`), and the crates.io publish runs after the GitHub Release.
 - CI auto-tag tags only when the `Cargo.toml` version is newer than the latest tag.
 - `install.sh`: Ctrl-C / TERM at a prompt aborts (exit 130; TERM exits 143) instead of continuing with the default answer.
 - `install.sh`: `~` in an interactively typed install path is expanded like `--dir` / `INSTALL_DIR`.
-- `install.sh`: an existing non-lazyxrp `rp` in the install dir is kept with a warning instead of being overwritten; the check no longer reads the piped install script from stdin.
+- `install.sh`: an existing non-lazyxrp `rp` in the install dir is kept with a warning instead of being overwritten; the check no longer waits on stdin.
 - `install.sh`: the post-install hint is `lazyxrp --watch --account <r-address>`.
-- A `config.toml` parse error shows line/column and the message only; it no longer echoes the offending line, which could hold a seed or mnemonic. Values in address fields, enum fields and escaped-quote strings are not echoed either.
+- A `config.toml` parse error shows line/column and the message only; it no longer echoes the offending line, which could hold a seed or mnemonic. Values in address fields, enum fields and escaped-quote strings are not echoed either; toml syntax tokens such as `=` stay readable.
 - `--self-uninstall` removes a symlinked config/data dir's (guarded) target and the link, and the directory `config.toml` was read from even when `paths.config_dir` points elsewhere.
 - Keybindings: `<Q>` (uppercase, no other modifier) means Shift+q and no longer overrides `<q>`; `<Ctrl-A>` still means Ctrl+a.
 - Tx History: a scheduled refresh no longer drops older pages loaded with `m` (new txs are prepended), and a failed `m` load no longer leaves "loading more" stuck.
@@ -25,6 +25,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - AMM, Book, Path Find, Trust Lines, Ledger Objects and Tx History clear their data and show loading after a network switch.
 - Server panel compares dUNL against the actual network, also with a custom RPC URL.
 - AMM LP token and OfferCancel amounts use the same amount formatting as the pool rows.
+- Book, Trust Lines, the ledger-object panels and the NFT tab show a failed read's error instead of loading forever (an open tx detail closes); the NFT tab also clears on a network switch, and with a custom RPC URL a switch reloads the panels.
+- Wallet overview reports not-found errors other than `actNotFound` (e.g. `lgrNotFound`) as errors instead of an unactivated account.
 - Tx tables: the Ledger column is 13 wide so 9-digit grouped ledger indexes fit.
 - Assets Objects panel shows every type except PayChannel / Escrow / RippleState / Offer / NFTokenPage (Credential, Oracle and others are now visible).
 - Oracle panel shows the last error when every pair fetch fails; it clears on a network switch.
@@ -37,13 +39,13 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - AccountSet TickSize / TransferRate: a paste such as `1e5` is refused whole ("paste rejected") instead of being stored as `15`.
 - Payment composer: `p` is refused while a quote is still pending, so a late quote reply can no longer overwrite Send max for a newer request.
 - XChain bridge specs accept `xrp` case-insensitively and normalise issue currencies like Amount (`usd` == `USD`); `book_offers` currency input also uppercases 3-letter codes.
-- `fxrp-execute` failure hint repeats `--network` / `--allow-insecure-rpc` / `--yes` as given (RPC URLs, which may carry API keys, are not echoed), and when the executeDirectMinting tx was already sent (receipt timeout / revert) it says to check the tx hash before rerunning.
+- `fxrp-execute` failure hint repeats `--network` / `--allow-insecure-rpc` / `--yes` as given (RPC URLs, which may carry API keys, are not echoed; the hint says to add your `--server` / `--ws-server`), and when the executeDirectMinting tx was already sent (receipt timeout / revert) it says to rerun only if the mint did not happen.
 - Benchmark workflow installs `rust` for `cargo:cargo-bloat`, always uploads artifacts, and renders the summary only when it exists; `benchmark.sh --ci` treats a missing hyperfine / cargo-bloat as `FAIL`, and the JSON cache percentage keeps 3 decimals and leading zeros.
 
 ### Changed
 
 - `install.sh` downloads with wget use `--https-only --tries=3 --timeout=15`.
-- `mise run tag-push` requires main and a clean worktree like `mise run release`, plus HEAD = origin/main.
+- `mise run tag-push` requires main and a clean worktree like `mise run release`, plus HEAD = origin/main, and refuses a tag that already exists on origin (an `ls-remote` failure aborts). CI auto-tag skips a `Cargo.toml` version it cannot parse.
 
 ## [0.12.0] - 2026-12-15
 
