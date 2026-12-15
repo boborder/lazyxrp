@@ -11,7 +11,6 @@ use serde_json::Value;
 use crate::action::Action;
 use crate::components::shared::{theme, widgets::centered_popup_rect};
 use crate::xrpl::ArcValue;
-// Out-of-range tx times saturate and render as the `----` placeholder.
 use crate::xrpl::ripple_to_unix;
 
 mod format;

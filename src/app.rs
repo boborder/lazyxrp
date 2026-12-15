@@ -109,7 +109,6 @@ pub struct App {
     action_tx: mpsc::UnboundedSender<Action>,
     action_rx: mpsc::UnboundedReceiver<Action>,
     poll_tx: mpsc::UnboundedSender<PollCommand>,
-    /// Lets unit tests read the poll commands `App::new` queues; `run` replaces the channel.
     rpc_server: String,
     ws_server: String,
     watch_account: String,

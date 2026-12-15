@@ -47,9 +47,7 @@ fn limit_now_display(l: &MintLimits) -> String {
 
 /// Share of the FXRP minting cap used by the supply (`None` when the cap is disabled).
 fn cap_used_percent(l: &MintLimits) -> Option<u128> {
-    l.cap
-        .filter(|c| c.cap_uba > 0)
-        .map(|c| l.supply_uba.saturating_mul(100) / c.cap_uba)
+    l.cap.map(|c| l.supply_uba.saturating_mul(100) / c.cap_uba)
 }
 
 impl FxrpDirectMintPanel {

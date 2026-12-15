@@ -108,7 +108,7 @@ mod tests {
     }
 
     /// TC-004-005: json_str nested path / missing path
-    /// Json_str returns the string at the nested path, or "" when missing.
+    /// `json_str` returns the string at the nested path, or "" when missing.
     #[test]
     fn json_str_path_access() {
         let present = json!({"a": {"b": "hello"}});

@@ -266,7 +266,7 @@ pub struct GeneratedWalletKeys {
     pub account_id: String,
     /// Hex-encoded public key (`ED…` for Ed25519).
     pub public_key: String,
-    /// Key algorithm: `"ed25519"` or `"secp256k1"`.
+    /// Key algorithm; always `"ed25519"` (the only one generated).
     pub key_type: String,
 }
 
@@ -569,13 +569,6 @@ impl BookPair {
         }
     }
 
-    /// XRP is what the taker gets (offer maker pays).
-    pub fn gets_currency(&self) -> &str {
-        "XRP"
-    }
-    pub fn gets_issuer(&self) -> Option<&str> {
-        None
-    }
     /// Quote currency is what the taker pays (offer maker gets).
     pub fn pays_currency(&self) -> &str {
         if self.quote.eq_ignore_ascii_case("XRP") {
@@ -601,7 +594,7 @@ impl BookPair {
         } else {
             serde_json::json!({
                 "currency": self.pays_currency(),
-                "issuer": self.pays_issuer().unwrap_or(self.issuer.as_str()),
+                "issuer": self.issuer,
                 "value": "1",
             })
         }

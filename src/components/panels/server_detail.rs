@@ -69,8 +69,6 @@ impl ValidatorDetail {
     }
 }
 
-/// Validator domain, TOML text and HTTP headers come from remote hosts: strip controls and
-/// bidi/format characters (TC-236) before they reach the terminal.
 pub(super) fn validator_detail_lines(
     row: &DunlValidatorRow,
     index: usize,

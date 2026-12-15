@@ -164,8 +164,8 @@ async fn fetch_amm_info(
     let res = tokio::time::timeout(
         RPC_TIMEOUT,
         rpc.amm_info(
-            book_pair.gets_currency(),
-            book_pair.gets_issuer(),
+            "XRP",
+            None,
             book_pair.pays_currency(),
             book_pair.pays_issuer(),
         ),
@@ -233,8 +233,8 @@ async fn poll_xrpl(inputs: &PollBatchInputs<'_>, action_tx: &UnboundedSender<Act
         maybe_timed(
             skip_market,
             rpc.book_offers(
-                book_pair.gets_currency(),
-                book_pair.gets_issuer(),
+                "XRP",
+                None,
                 book_pair.pays_currency(),
                 book_pair.pays_issuer(),
                 book_pair.limit,
@@ -834,8 +834,8 @@ async fn run_command(
         PollCommand::Book => read!(
             "book_offers",
             rpc_cell.read().await.book_offers(
-                ctx.book_pair.gets_currency(),
-                ctx.book_pair.gets_issuer(),
+                "XRP",
+                None,
                 ctx.book_pair.pays_currency(),
                 ctx.book_pair.pays_issuer(),
                 ctx.book_pair.limit,
