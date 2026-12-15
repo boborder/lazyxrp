@@ -43,7 +43,7 @@ pub fn tx_table<'a>(txs: impl IntoIterator<Item = &'a TxRow>) -> Table<'static> 
             Constraint::Length(19),
             Constraint::Length(4),
             Constraint::Length(14),
-            Constraint::Length(10),
+            Constraint::Length(13),
             Constraint::Fill(1),
         ],
     )

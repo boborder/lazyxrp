@@ -30,6 +30,7 @@ pub struct AccountPanel {
     last_price: Option<String>,
     reserve_base_drops: Option<u32>,
     reserve_inc_drops: Option<u32>,
+    not_activated: bool,
     tick: usize,
     config: Option<Arc<Config>>,
     pub is_focused: bool,
@@ -189,13 +190,24 @@ impl Component for AccountPanel {
     fn update(&mut self, action: &Action) -> color_eyre::Result<Option<Action>> {
         match action {
             Action::Tick => self.tick = self.tick.wrapping_add(1),
-            Action::XrplAccount(account) => self.account = Some((**account).clone()),
-            Action::XrplAccountTx(tx) => self.last_tx_hash = Some(tx.hash.clone()),
-            Action::XrplBookOffers(offers) => {
-                if let Some(o) = offers.first() {
-                    self.last_price = Some(o.price.clone());
-                }
+            Action::XrplAccount(account) => {
+                self.account = Some((**account).clone());
+                self.not_activated = false;
             }
+            Action::XrplAccountNotFound => {
+                self.account = None;
+                self.not_activated = true;
+            }
+            Action::NetworkChange(_) => {
+                self.account = None;
+                self.not_activated = false;
+                self.last_tx_hash = None;
+                self.last_price = None;
+                self.reserve_base_drops = None;
+                self.reserve_inc_drops = None;
+            }
+            Action::XrplAccountTx(tx) => self.last_tx_hash = Some(tx.hash.clone()),
+            Action::BookMidPrice(p) => self.last_price = Some(p.mid.clone()),
             Action::XrplLedgerClose {
                 reserve_base_drops,
                 reserve_inc_drops,
@@ -210,6 +222,18 @@ impl Component for AccountPanel {
     }
 
     fn draw(&mut self, frame: &mut Frame, area: Rect) -> color_eyre::Result<()> {
+        if self.not_activated {
+            let block = theme::panel_block("Account", self.is_focused);
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    "account not activated (unfunded: send it at least the base reserve)",
+                    theme::dim_style(),
+                ))
+                .block(block),
+                area,
+            );
+            return Ok(());
+        }
         let Some(account) = &self.account else {
             render_loading(
                 frame,
@@ -281,5 +305,12 @@ mod tests {
         assert!(out.contains("Reserve:"));
         assert!(out.contains("1.2 XRP"));
         assert!(!out.contains("loading account"));
+
+        panel
+            .update(&Action::NetworkChange(crate::network::Network::Testnet))
+            .unwrap();
+        assert!(rendered(&mut panel).contains("loading account"));
+        panel.update(&Action::XrplAccountNotFound).unwrap();
+        assert!(rendered(&mut panel).contains("not activated"));
     }
 }

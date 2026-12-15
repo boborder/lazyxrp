@@ -60,7 +60,12 @@ impl<'de> Deserialize<'de> for KeyBindings {
 
 fn parse_key_event(raw: &str) -> color_eyre::Result<KeyEvent, String> {
     let raw_lower = raw.to_ascii_lowercase();
-    let (remaining, modifiers) = extract_modifiers(&raw_lower);
+    let (remaining, mut modifiers) = extract_modifiers(&raw_lower);
+    // `<Q>` is Shift+q (what crossterm reports), not `<q>`; lowercasing alone would alias them.
+    let original = &raw[raw.len() - remaining.len()..];
+    if original.len() == 1 && original.as_bytes()[0].is_ascii_uppercase() {
+        modifiers.insert(KeyModifiers::SHIFT);
+    }
     parse_key_code_with_modifiers(remaining, modifiers)
 }
 
@@ -194,6 +199,14 @@ mod tests {
                 Some((KeyCode::Enter, KeyModifiers::CONTROL | KeyModifiers::SHIFT)),
             ),
             ("shift-a", Some((KeyCode::Char('A'), KeyModifiers::SHIFT))),
+            ("A", Some((KeyCode::Char('A'), KeyModifiers::SHIFT))),
+            (
+                "ctrl-A",
+                Some((
+                    KeyCode::Char('A'),
+                    KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+                )),
+            ),
             ("backtab", Some((KeyCode::BackTab, KeyModifiers::SHIFT))),
             ("f1", Some((KeyCode::F(1), KeyModifiers::empty()))),
             ("f12", Some((KeyCode::F(12), KeyModifiers::empty()))),

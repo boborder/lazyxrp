@@ -177,6 +177,16 @@ fn handle_frame(
         .get("type")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    // The subscribe response: a rejected subscription would otherwise idle until read timeout.
+    if value.get("status").and_then(Value::as_str) == Some("error") {
+        let error = value
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("error");
+        return Err(color_eyre::eyre::eyre!(
+            "websocket subscribe failed: {error}"
+        ));
+    }
     if event_type == "ledgerClosed" {
         let ledger_index = json_u32(&value, &["ledger_index"]);
         if !should_emit_ledger_trigger(*last_ledger_index, ledger_index) {
@@ -265,8 +275,8 @@ async fn connect_and_subscribe(
             ))??
         }
     }
-    *subscribed = true;
 
+    // `subscribed` (stable session) only once a ledgerClosed frame proves the stream works.
     let mut last_ledger_index = None;
     loop {
         tokio::select! {
@@ -291,6 +301,7 @@ async fn connect_and_subscribe(
                             sinks.action_tx,
                             sinks.poll_trigger_tx,
                         )?;
+                        *subscribed |= last_ledger_index.is_some();
                     }
                     None => {
                         return Err(color_eyre::eyre::eyre!("websocket closed"));
@@ -316,6 +327,25 @@ mod tests {
         MIN_STABLE_WS_SESSION, next_backoff_secs, reconnect_backoff_secs,
         should_emit_ledger_trigger,
     };
+
+    #[test]
+    fn subscribe_error_response_ends_the_session() {
+        let (action_tx, _a) = tokio::sync::mpsc::unbounded_channel();
+        let (trigger_tx, _t) = tokio::sync::mpsc::unbounded_channel();
+        let mut last = None;
+        let frame = r#"{"status":"error","error":"actMalformed","type":"response"}"#;
+        assert!(super::handle_frame(frame, &mut last, &action_tx, &trigger_tx).is_err());
+        assert!(
+            super::handle_frame(
+                r#"{"status":"success","type":"response"}"#,
+                &mut last,
+                &action_tx,
+                &trigger_tx
+            )
+            .is_ok()
+        );
+        assert_eq!(last, None, "a subscribe response is not a ledger close");
+    }
 
     /// TC-103: duplicate ledger-close events emit one trigger per ledger index
     #[test]

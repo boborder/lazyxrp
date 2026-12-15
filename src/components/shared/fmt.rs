@@ -60,6 +60,18 @@ pub fn fmt_xrp(xrp: f64) -> String {
     };
     group_digits(final_str)
 }
+/// A `format_amount` string for display: a bare number is XRP (gets ` XRP`); an issued
+/// amount's 40-hex currency code is decoded with `asset_display_name`.
+pub fn amount_label(s: &str) -> String {
+    match s.rsplit_once(' ') {
+        Some((value, currency)) => {
+            format!("{value} {}", crate::xrpl::asset_display_name(currency))
+        }
+        None if s.parse::<f64>().is_ok() => format!("{s} XRP"),
+        None => s.to_string(),
+    }
+}
+
 /// Truncate long text with an ellipsis in the middle.
 pub fn truncate_middle(s: &str, max_chars: usize) -> String {
     let char_count = s.chars().count();

@@ -10,6 +10,7 @@ use crate::{
     components::{
         Component,
         shared::{
+            fmt,
             selectable_table::{SelectableTableState, render_selectable_table},
             theme,
             tx_detail::{TxDetailState, render_tx_detail},
@@ -90,8 +91,8 @@ impl Component for BookPanel {
             Row::new(vec![
                 Cell::from(o.quality.as_str()),
                 Cell::from(o.price.as_str()),
-                Cell::from(o.taker_gets.as_str()),
-                Cell::from(o.taker_pays.as_str()),
+                Cell::from(fmt::amount_label(&o.taker_gets)),
+                Cell::from(fmt::amount_label(&o.taker_pays)),
             ])
         });
         let table = Table::new(
@@ -115,25 +116,17 @@ impl Component for BookPanel {
 
         // ── BarChart — quality distribution ──
         if chart_height > 0 {
-            let quality_bars: Vec<Bar<'_>> = self
-                .offers
-                .iter()
-                .take(8)
+            let quality_bars: Vec<Bar<'_>> = scaled_prices(&self.offers)
+                .into_iter()
                 .enumerate()
-                .map(|(i, o)| {
-                    let q = o.quality.parse::<f64>().unwrap_or(0.0);
-                    let value = if q.is_finite() && q > 0.0 {
-                        (q * 1_000.0).min(u64::MAX as f64) as u64
-                    } else {
-                        0
-                    };
+                .map(|(i, value)| {
                     Bar::default()
                         .value(value)
                         .label(Line::from(format!("#{}", i + 1)))
                 })
                 .collect();
             let chart = BarChart::grouped([BarGroup::default()
-                .label(Line::from("Quality×1k"))
+                .label(Line::from("Price (‰ of max)"))
                 .bars(&quality_bars)])
             .bar_width(3)
             .bar_gap(1)
@@ -145,6 +138,33 @@ impl Component for BookPanel {
         render_tx_detail(frame, area, &mut self.detail);
         Ok(())
     }
+}
+
+/// Prices of the first 8 offers as ‰ of their max. Raw quality is per drop in XRP books, so
+/// charting quality ×1k rounded every bar to 0; the display price does not.
+fn scaled_prices(offers: &[OfferRow]) -> Vec<u64> {
+    let prices: Vec<f64> = offers
+        .iter()
+        .take(8)
+        .map(|o| {
+            o.price
+                .parse::<f64>()
+                .ok()
+                .filter(|p| p.is_finite() && *p > 0.0)
+                .unwrap_or(0.0)
+        })
+        .collect();
+    let max = prices.iter().copied().fold(0.0, f64::max);
+    prices
+        .iter()
+        .map(|p| {
+            if max > 0.0 {
+                (p / max * 1_000.0) as u64
+            } else {
+                0
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -181,11 +201,12 @@ mod tests {
     }
 
     #[test]
-    fn book_panel_quality_chart_uses_single_series_and_clamps_invalid_values() {
+    fn book_panel_price_chart_scales_xrp_book_prices_and_clamps_invalid_values() {
         let mut panel = BookPanel::default();
-        let offer = |quality: &str| OfferRow {
-            quality: quality.into(),
-            price: "1.000000".into(),
+        // XRP-gets book: raw quality is IOU per drop (~1e-6), which ×1k charted as all zeros.
+        let offer = |price: &str| OfferRow {
+            quality: "0.0000005".into(),
+            price: price.into(),
             taker_gets: "1.000000".into(),
             taker_pays: "1 USD".into(),
             raw_json: ArcValue::default(),
@@ -193,14 +214,15 @@ mod tests {
         panel
             .update(&Action::XrplBookOffers(vec![
                 offer("0.5"),
+                offer("0.25"),
                 offer("-1.0"),
                 offer("NaN"),
                 offer("inf"),
             ]))
             .unwrap();
+        assert_eq!(scaled_prices(&panel.offers), [1000, 500, 0, 0, 0]);
         let out = rendered(&mut panel);
-        assert!(out.contains("Quality×1k"), "{out}");
-        assert!(!out.contains("Gets×1k"), "{out}");
-        assert!(!out.contains("Pays×0.8k"), "{out}");
+        assert!(out.contains("Price (‰ of max)"), "{out}");
+        assert!(out.contains("1.000000 XRP"), "{out}");
     }
 }

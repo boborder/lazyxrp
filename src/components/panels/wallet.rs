@@ -350,6 +350,9 @@ pub struct WalletPanel {
     pending_submit: Option<String>,
     /// Form the last `PaymentQuote` was for (`payment_quote_key`).
     quoted_payment: Option<String>,
+    /// A `PaymentQuote` is awaiting its reply; `p` is refused until then so every
+    /// `PaymentQuoteOk`/`Err` belongs to the latest request (replies carry no request id).
+    quote_in_flight: bool,
     /// Domain the AccountSet form opened with; an unchanged one is not re-sent.
     domain_prefill: String,
     /// The open composer queued `pending_submit`: its Ok result may close it. Cleared when the
@@ -388,6 +391,7 @@ impl Default for WalletPanel {
             submit_flash: None,
             pending_submit: None,
             quoted_payment: None,
+            quote_in_flight: false,
             domain_prefill: String::new(),
             submit_in_composer: false,
             fxrp_direct_mint_at: None,
@@ -488,7 +492,7 @@ impl Component for WalletPanel {
                 self.account = acc.clone();
                 self.has_received_wallet_data = true;
             }
-            Action::PaymentQuoteOk(spec) => {
+            Action::PaymentQuoteOk(spec) if std::mem::take(&mut self.quote_in_flight) => {
                 let fresh = self.quoted_payment.is_some()
                     && self.quoted_payment == composer::payment_quote_key(self.composer.as_ref());
                 if fresh && let Some(ComposerPhase::Payment { send_max, .. }) = &mut self.composer {
@@ -498,7 +502,7 @@ impl Component for WalletPanel {
                     )));
                 }
             }
-            Action::PaymentQuoteErr(msg) => {
+            Action::PaymentQuoteErr(msg) if std::mem::take(&mut self.quote_in_flight) => {
                 self.set_submit_flash(SubmitFlash::Error(format!("Quote · {msg}")));
             }
             Action::XrplAccountOffers(rows) => {
@@ -865,8 +869,12 @@ impl WalletPanel {
                 self.tick_size.clone(),
                 self.transfer_rate.clone(),
             );
+            // Typing a non-digit into TickSize/TransferRate still returns true (the key is
+            // consumed so it cannot fire a hotkey); detect rejection by "nothing grew".
+            let len = |p: &Self| p.domain.len() + p.tick_size.len() + p.transfer_rate.len();
             for c in chars.filter(|c| !c.is_whitespace()) {
-                rejected |= !self.account_set_edit_keys(&key(c));
+                let before = len(self);
+                rejected |= !self.account_set_edit_keys(&key(c)) || len(self) == before;
             }
             if rejected {
                 (self.domain, self.tick_size, self.transfer_rate) = saved;
@@ -1719,9 +1727,20 @@ mod tests {
             &panel.composer,
             Some(ComposerPhase::Payment { send_max, .. }) if send_max == "XRP:1010000"
         ));
+        // A second `p` while the first quote is pending is refused.
+        panel.on_key_event(key('p')).expect("p");
+        assert!(panel.on_key_event(key('p')).expect("p").is_none());
         panel
             .update(&Action::PaymentQuoteErr("no path".into()))
             .expect("err");
+        assert!(matches!(
+            &panel.submit_flash,
+            Some(SubmitFlash::Error(m)) if m.contains("no path")
+        ));
+        // A late duplicate reply (no request in flight) is ignored.
+        panel
+            .update(&Action::PaymentQuoteErr("late".into()))
+            .expect("late");
         assert!(matches!(
             &panel.submit_flash,
             Some(SubmitFlash::Error(m)) if m.contains("no path")
@@ -3106,6 +3125,24 @@ mod tests {
             &panel.composer,
             Some(ComposerPhase::Payment { amount, .. }) if amount == "125"
         ));
+
+        // AccountSet numeric rows: `1e5` is refused whole, not stored as `15`.
+        panel.open_account_set_composer();
+        panel.is_form_editing = true;
+        panel.submit_flash = None;
+        for row in [3, 4] {
+            panel.field_row = row;
+            panel.paste("1e5");
+            assert!(panel.tick_size.is_empty() && panel.transfer_rate.is_empty());
+            assert!(matches!(
+                &panel.submit_flash,
+                Some(SubmitFlash::Error(m)) if m.contains("paste rejected")
+            ));
+            panel.submit_flash = None;
+        }
+        panel.field_row = 3;
+        panel.paste("5");
+        assert_eq!(panel.tick_size, "5");
 
         panel.open_trust_set_composer();
         panel.is_form_editing = true;

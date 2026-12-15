@@ -36,6 +36,8 @@ use crate::{
     },
 };
 
+/// How long quit waits for the poll task (an in-flight submit) after cancelling it.
+const POLL_SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 /// Tab labels (index mirrors `panels` Vec order)
 pub(crate) const TAB_TITLES: &[&str] = &["󰖟 Overview", "󰀉 Account", "󰠿 Market", "󰒍 Assets"];
 
@@ -263,7 +265,7 @@ impl App {
             ),
             fps: FpsCounter::default(),
             active_tab: 0,
-            splash: Box::new(SplashScreen::default()),
+            splash: Box::new(SplashScreen::new(rpc_server.clone())),
             help: HelpOverlay,
             startup_done: false,
             show_help: false,
@@ -336,7 +338,7 @@ impl App {
         let seed_address = signing_credential.as_ref().and_then(|c| c.address().ok());
         let flare_rpc_url = resolve_flare_rpc_url(&self.config.flare);
         let flare_feeds = resolve_flare_feeds();
-        start_poll_task(
+        let poll_task = start_poll_task(
             PollContext {
                 rpc_url: self.rpc_server.clone(),
                 custom_rpc: self.custom_rpc,
@@ -412,6 +414,9 @@ impl App {
             }
         }
         tui.exit()?;
+        // The poll loop checks `cancel` only between commands: let an in-flight submit finish
+        // (bounded, so a hung RPC cannot block quitting).
+        let _ = tokio::time::timeout(POLL_SHUTDOWN_GRACE, poll_task).await;
         Ok(())
     }
 

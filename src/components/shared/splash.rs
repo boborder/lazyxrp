@@ -4,8 +4,6 @@
 //! 3. the status line ends in breathing dots (`. .. ...`);
 //! 4. the quit hint cycles its brackets `[ ]` / `< >` / `( )`.
 
-use std::sync::Arc;
-
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Layout, Rect},
@@ -18,7 +16,6 @@ use crate::components::Component;
 use crate::{
     action::Action,
     components::shared::{theme, widgets::spinner},
-    config::Config,
 };
 
 const ASCII_ART: &str = r#"
@@ -108,25 +105,18 @@ fn quit_hint_line(tick: usize) -> Line<'static> {
 }
 
 pub struct SplashScreen {
-    config: Arc<Config>,
+    /// The resolved RPC endpoint (CLI flag / env / config / network preset).
+    server: String,
     tick: usize,
 }
 
-impl Default for SplashScreen {
-    fn default() -> Self {
-        Self {
-            config: Arc::new(Config::default()),
-            tick: 0,
-        }
+impl SplashScreen {
+    pub fn new(server: String) -> Self {
+        Self { server, tick: 0 }
     }
 }
 
 impl Component for SplashScreen {
-    fn register_config_handler(&mut self, config: Arc<Config>) -> color_eyre::Result<()> {
-        self.config = config;
-        Ok(())
-    }
-
     fn update(&mut self, action: &Action) -> color_eyre::Result<Option<Action>> {
         if let Action::Tick = action {
             self.tick = self.tick.wrapping_add(1);
@@ -169,13 +159,12 @@ impl Component for SplashScreen {
         frame.render_widget(art, art_col);
 
         let spin = spinner(self.tick);
-        let server = &self.config.xrpl.rpc_server;
         let dim = theme::dim_style();
         let status_line = Line::from(vec![
             Span::styled(spin, theme::accent_style()),
             Span::styled(" Connecting to ", dim),
             Span::styled(
-                server.as_deref().unwrap_or("xrplcluster.com"),
+                self.server.as_str(),
                 Style::new().fg(theme::ACCENT).italic(),
             ),
             Span::styled(trailing_dots(self.tick), dim),

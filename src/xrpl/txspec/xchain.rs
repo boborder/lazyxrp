@@ -74,7 +74,7 @@ impl From<&Issue> for Currency<'static> {
 }
 
 fn parse_issue(s: &str) -> Result<Issue, String> {
-    if s == "XRP" {
+    if s.eq_ignore_ascii_case("XRP") {
         return Ok(Issue::Xrp);
     }
     let (currency, issuer) = s
@@ -87,7 +87,7 @@ fn parse_issue(s: &str) -> Result<Issue, String> {
     parse_offer_amount(&format!("{currency}:{issuer}:1"))
         .map_err(|e| format!("issue {s:?}: {e}"))?;
     Ok(Issue::Iou {
-        currency: crate::xrpl::util::currency_code_for(currency),
+        currency: crate::xrpl::util::iou_currency_from_input(currency),
         issuer: issuer.into(),
     })
 }
@@ -205,9 +205,9 @@ fn amount_matches_bridge(f: &Fields, _account: Option<&str>) -> Result<(), Strin
     let bridge = parse_bridge(b).map_err(|e| format!("XChainBridge: {e}"))?;
     let mut parts = a.splitn(3, ':');
     let issue = match (parts.next(), parts.next()) {
-        (Some("XRP"), _) => Issue::Xrp,
+        (Some(c), _) if c.eq_ignore_ascii_case("XRP") => Issue::Xrp,
         (Some(currency), Some(issuer)) => Issue::Iou {
-            currency: crate::xrpl::util::currency_code_for(currency),
+            currency: crate::xrpl::util::iou_currency_from_input(currency),
             issuer: issuer.into(),
         },
         _ => return Ok(()),
@@ -664,10 +664,7 @@ mod tests {
             (format!("{DOOR_A},XRP,{DOOR_A},XRP"), Some("must differ")),
             (format!("rBad,XRP,{DOOR_B},XRP"), Some("lockDoor")),
             (format!("{DOOR_A},XRP,rBad,XRP"), Some("issueDoor")),
-            (
-                format!("{DOOR_A},xrp,{DOOR_B},XRP"),
-                Some("expected XRP or CUR:issuer"),
-            ),
+            (format!("{DOOR_A},xrp,{DOOR_B},XRP"), None),
             (
                 format!("{DOOR_A},USD,{DOOR_B},USD:{ISSUER}"),
                 Some("CUR:issuer"),
@@ -695,6 +692,12 @@ mod tests {
                 Some("cross-currency"),
             ),
         ];
+        // Issue currencies normalise like the Amount side: `usd` is the `USD` issue.
+        let lower = parse_bridge(&format!("{DOOR_A},usd:{ISSUER},{DOOR_B},usd:{DOOR_B}")).unwrap();
+        assert!(lower.has_issue(&Issue::Iou {
+            currency: "USD".into(),
+            issuer: ISSUER.into()
+        }));
         for (input, want) in cases {
             let got = check_bridge(&input);
             match want {

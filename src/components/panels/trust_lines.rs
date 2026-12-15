@@ -94,7 +94,7 @@ impl Component for TrustLinesPanel {
                 theme::success_style()
             };
             Row::new(vec![
-                Cell::from(l.currency.as_str()),
+                Cell::from(crate::xrpl::asset_display_name(&l.currency)),
                 Cell::from(l.account.chars().take(12).collect::<String>()),
                 Cell::from(l.balance.as_str()),
                 Cell::from(l.limit.as_str()),

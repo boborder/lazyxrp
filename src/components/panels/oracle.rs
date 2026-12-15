@@ -25,6 +25,8 @@ pub struct OraclePanel {
     pub is_focused: bool,
     /// Assumed until `XrplOracleNotConfigured` arrives, so startup shows "loading".
     configured: bool,
+    /// Last per-pair `get_aggregate_price` error, shown while no pair has a price.
+    last_error: Option<String>,
 }
 
 impl Default for OraclePanel {
@@ -35,6 +37,7 @@ impl Default for OraclePanel {
             tick: 0,
             is_focused: false,
             configured: true,
+            last_error: None,
         }
     }
 }
@@ -49,6 +52,15 @@ impl OraclePanel {
             return;
         }
         if !has_xrpl {
+            if let Some(e) = &self.last_error {
+                frame.render_widget(
+                    Paragraph::new(e.as_str())
+                        .style(theme::error_style())
+                        .wrap(ratatui::widgets::Wrap { trim: true }),
+                    area,
+                );
+                return;
+            }
             render_loading_inline(frame, area, self.tick, "loading prices...");
             return;
         }
@@ -103,6 +115,15 @@ impl Component for OraclePanel {
                 });
                 self.table_state.reset_len(self.prices.len());
                 self.configured = true;
+                self.last_error = None;
+            }
+            Action::XrplError(e) if e.starts_with("get_aggregate_price") => {
+                self.last_error = Some(e.clone());
+            }
+            Action::NetworkChange(_) => {
+                self.prices.clear();
+                self.table_state.reset_len(0);
+                self.last_error = None;
             }
             Action::XrplOracleNotConfigured => {
                 self.configured = false;
@@ -143,6 +164,21 @@ mod tests {
             panel.draw(frame, frame.area()).unwrap()
         });
         assert!(out.contains("No XRPL oracles"));
+
+        let mut failing = OraclePanel::default();
+        failing
+            .update(&Action::XrplError(
+                "get_aggregate_price(XRP/USD): timeout".into(),
+            ))
+            .unwrap();
+        let out = crate::test_support::render_to_string(90, 8, |frame| {
+            failing.draw(frame, frame.area()).unwrap()
+        });
+        assert!(out.contains("timeout"));
+        failing
+            .update(&Action::NetworkChange(crate::network::Network::Testnet))
+            .unwrap();
+        assert!(failing.last_error.is_none());
 
         panel
             .update(&Action::XrplOraclePrices(vec![AggregatePrice {

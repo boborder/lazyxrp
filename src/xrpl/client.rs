@@ -25,7 +25,7 @@ use super::util::{json_str, json_u32};
 pub(crate) const RPC_TIMEOUT: Duration = Duration::from_secs(20);
 /// `account_objects` / `account_offers` page size (rippled's own ceiling is 400).
 const ACCOUNT_OBJECTS_PAGE_LIMIT: u32 = 200;
-/// ponytail: 50 pages × 200 caps a node that keeps returning markers.
+/// ponytail: 50 pages × 200 rows caps a node that keeps returning markers.
 const MAX_PAGES: usize = 50;
 /// Response-body chars kept in error messages.
 const BODY_PREVIEW_CHARS: usize = 120;
@@ -179,9 +179,19 @@ impl RpcClient {
         params: Value,
         parse: fn(&Value) -> Vec<T>,
     ) -> color_eyre::Result<Vec<T>> {
+        self.rpc_pages(method, params, parse, MAX_PAGES).await
+    }
+
+    async fn rpc_pages<T>(
+        &self,
+        method: &str,
+        params: Value,
+        parse: fn(&Value) -> Vec<T>,
+        max_pages: usize,
+    ) -> color_eyre::Result<Vec<T>> {
         let mut rows = Vec::new();
         let mut marker: Option<Value> = None;
-        for _ in 0..MAX_PAGES {
+        for _ in 0..max_pages {
             let mut req = params.clone();
             if let Some(m) = marker.take() {
                 req["marker"] = m;
@@ -194,6 +204,12 @@ impl RpcClient {
             if marker.is_none() {
                 break;
             }
+        }
+        if marker.is_some() && max_pages == MAX_PAGES {
+            tracing::warn!(
+                method,
+                "stopped after {MAX_PAGES} pages; later rows omitted"
+            );
         }
         Ok(rows)
     }
@@ -300,6 +316,32 @@ impl RpcClient {
             "account_nfts",
             json!({ "account": account, "limit": 100 }),
             parse_account_nfts_value,
+        )
+        .await
+    }
+
+    /// First `account_nfts` page only: the TUI poll bounds the whole call by one
+    /// `RPC_TIMEOUT`, and a slow page 2+ must not lose page 1.
+    pub async fn account_nfts_first_page(&self, account: &str) -> color_eyre::Result<Vec<NftRow>> {
+        self.rpc_pages(
+            "account_nfts",
+            json!({ "account": account, "limit": 100 }),
+            parse_account_nfts_value,
+            1,
+        )
+        .await
+    }
+
+    /// First `account_lines` page only (see [`Self::account_nfts_first_page`]).
+    pub async fn account_lines_first_page(
+        &self,
+        account: &str,
+    ) -> color_eyre::Result<Vec<TrustLineRow>> {
+        self.rpc_pages(
+            "account_lines",
+            json!({ "account": account }),
+            parse_account_lines_value,
+            1,
         )
         .await
     }
@@ -1042,6 +1084,32 @@ mod tests {
             .map(|o| o.seq)
             .collect();
         assert_eq!(seqs, [1, 2, 3]);
+        server.await.unwrap().unwrap();
+    }
+
+    /// The TUI poll bounds `account_lines` by one `RPC_TIMEOUT`: a page 2 that never answers
+    /// (here: the mock stops after one request) must not cost the page-1 rows.
+    #[tokio::test]
+    async fn account_lines_first_page_keeps_page_one_when_page_two_never_answers() {
+        use crate::test_support::rpc_mock;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(rpc_mock::serve_raw(listener, 1, |_| {
+            json!({"result": {"lines": [{"currency": "USD", "account": "rIssuer1",
+                "balance": "1", "limit": "2"}], "marker": "M1"}})
+        }));
+        let rpc = RpcClient::connect(&url).unwrap();
+        let rows = tokio::time::timeout(
+            Duration::from_secs(3),
+            rpc.account_lines_first_page("rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"),
+        )
+        .await
+        .expect("must not wait for page 2")
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].currency, "USD");
         server.await.unwrap().unwrap();
     }
 

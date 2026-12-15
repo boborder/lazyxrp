@@ -18,23 +18,19 @@ use crate::{
     xrpl::{ArcValue, LedgerObjectRow},
 };
 
-/// True for ledger types shown in the upper «misc objects» panel (excludes PayChannel / Escrow).
+/// True for ledger types shown in the upper «misc objects» panel: everything except types that
+/// have their own panel (PayChannel, Escrow, RippleState → trust lines, Offer, NFTokenPage), so
+/// new or less common types (Credential, Oracle, AMM, Delegate, …) still show up.
 fn is_misc_ledger_type(t: &str) -> bool {
-    matches!(
+    !matches!(
         t,
-        "Check"
-            | "Ticket"
-            | "MPToken"
-            | "MPTokenIssuance"
-            | "DepositPreauth"
-            | "SignerList"
-            | "DID"
+        "PayChannel" | "Escrow" | "RippleState" | "Offer" | "NFTokenPage"
     )
 }
 
 #[derive(Clone, Copy, Default)]
 pub enum LedgerObjectFilter {
-    /// Check, Ticket, MPT, DepositPreauth, SignerList, DID (credential / XLS-40), …
+    /// Check, Ticket, MPT, DepositPreauth, SignerList, DID (XLS-40), Credential (XLS-70), …
     #[default]
     MiscObjects,
     PayChannelOnly,
@@ -190,6 +186,8 @@ mod tests {
         assert!(misc.keep(&row("Ticket")));
         assert!(!misc.keep(&row("PayChannel")));
         assert!(!misc.keep(&row("Escrow")));
+        assert!(misc.keep(&row("Credential")));
+        assert!(!misc.keep(&row("RippleState")));
 
         assert!(pay.keep(&row("PayChannel")));
         assert!(!pay.keep(&row("Escrow")));

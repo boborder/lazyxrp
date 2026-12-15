@@ -487,6 +487,27 @@ pub(crate) fn env_nonempty(key: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
+/// The toml error's Display quotes the offending source line, which may hold a seed or
+/// mnemonic; keep only position + message (and drop the error, which owns the input).
+fn redacted_toml_error(e: &toml::de::Error, text: &str) -> color_eyre::Report {
+    // serde type errors quote the value (`invalid type: string "sEd…"`); drop quoted spans.
+    let msg: String = e
+        .message()
+        .split('"')
+        .enumerate()
+        .map(|(i, part)| if i % 2 == 0 { part } else { "\"…\"" })
+        .collect();
+    match e.span() {
+        Some(span) => {
+            let before = &text[..span.start.min(text.len())];
+            let line = before.matches('\n').count() + 1;
+            let col = before.len() - before.rfind('\n').map_or(0, |i| i + 1) + 1;
+            color_eyre::eyre::eyre!("line {line}, column {col}: {msg}")
+        }
+        None => color_eyre::eyre::eyre!("{msg}"),
+    }
+}
+
 impl Config {
     /// Effective data directory: the config file's `data_dir`, else [`data_dir`] (env / platform default).
     pub fn resolved_data_dir(&self) -> PathBuf {
@@ -545,7 +566,9 @@ impl Config {
                 use serde::Deserialize as _;
                 let text = secrecy::zeroize::Zeroizing::new(text);
                 let ctx = || format!("parsing {}", config_file.display());
-                let mut value: toml::Value = toml::from_str(&text).wrap_err_with(ctx)?;
+                let mut value: toml::Value = toml::from_str(&text)
+                    .map_err(|e| redacted_toml_error(&e, &text))
+                    .wrap_err_with(ctx)?;
                 // Value-based deserialize drops spans; re-parse the text only on error to keep line numbers.
                 let parsed =
                     Self::deserialize(value.clone()).or_else(|_| toml::from_str::<Self>(&text));
@@ -553,7 +576,9 @@ impl Config {
                     eprintln!("lazyxrp: warning: {warning}");
                 }
                 zeroize_value(&mut value);
-                parsed.wrap_err_with(ctx)?
+                parsed
+                    .map_err(|e| redacted_toml_error(&e, &text))
+                    .wrap_err_with(ctx)?
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 // Before `logging::init`, tracing may have no subscriber — surface this on stderr.
@@ -1112,6 +1137,7 @@ network = "mainnet"
 [keybindings.Splash]
 "<x>" = "Help"
 "<r>" = "RefreshBook"
+"<Q>" = "Help"
 "#;
         let (root, _guard) = write_config_dir("tc195", toml)?;
         _test_env.remove("XDG_CONFIG_HOME");
@@ -1125,8 +1151,29 @@ network = "mainnet"
         };
         assert_eq!(get("<x>"), Some(Action::Help));
         assert_eq!(get("<r>"), Some(Action::RefreshBook));
-        assert_eq!(get("<q>"), Some(Action::Quit));
+        assert_eq!(get("<q>"), Some(Action::Quit), "<Q> must not replace <q>");
+        assert_eq!(get("<shift-q>"), Some(Action::Help));
         Ok(())
+    }
+
+    /// TC-375: config.toml parse errors report line/column but never echo the source line,
+    /// which may hold a seed or mnemonic.
+    #[test]
+    fn config_parse_error_does_not_echo_secret() {
+        let _env_lock = env_lock();
+        let _test_env = TestEnvGuard::new(&["LAZYXRP_CONFIG", "XDG_CONFIG_HOME"]);
+        _test_env.remove("XDG_CONFIG_HOME");
+        let secret = "sEdTM1uX8pu2do5XvTnutH6HsouMaM2";
+        for (name, toml) in [
+            ("tc375a", format!("[xrpl.signing]\nseed = {secret}\n")),
+            ("tc375b", format!("[xrpl]\noffer_limit = \"{secret}\"\n")),
+        ] {
+            let (root, _guard) = write_config_dir(name, &toml).unwrap();
+            _test_env.set("LAZYXRP_CONFIG", root.to_str().unwrap());
+            let err = format!("{:?}", Config::new().expect_err(name));
+            assert!(err.contains("line 2"), "{name}: {err}");
+            assert!(!err.contains(secret), "{name}: {err}");
+        }
     }
 
     /// `[xrpl]` network and server merge from the file and the environment.

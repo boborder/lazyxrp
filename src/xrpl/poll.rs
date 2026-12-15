@@ -53,6 +53,12 @@ pub(crate) fn should_poll_asset_panels(active_tab: usize) -> bool {
     active_tab == TAB_ASSETS
 }
 
+/// The Trust Lines panel lives on the Market tab.
+#[must_use]
+pub(crate) fn should_poll_trust_lines(active_tab: usize) -> bool {
+    active_tab == TAB_MARKET
+}
+
 #[must_use]
 pub(crate) fn should_poll_account_panels(active_tab: usize) -> bool {
     active_tab == TAB_ACCOUNT
@@ -194,9 +200,12 @@ async fn poll_batch(
     action_tx: &UnboundedSender<Action>,
     flare_backoff: &mut Backoff,
 ) -> bool {
-    let xrpl_succeeded = poll_xrpl(&inputs, action_tx).await;
-    let oracle_succeeded = poll_oracle_prices(&inputs, action_tx).await;
-    poll_flare(&inputs, action_tx, flare_backoff).await;
+    // Concurrent groups: a batch occupies the loop for at most one RPC_TIMEOUT.
+    let (xrpl_succeeded, oracle_succeeded, ()) = tokio::join!(
+        poll_xrpl(&inputs, action_tx),
+        poll_oracle_prices(&inputs, action_tx),
+        poll_flare(&inputs, action_tx, flare_backoff),
+    );
     xrpl_succeeded || oracle_succeeded
 }
 
@@ -213,6 +222,7 @@ async fn poll_xrpl(inputs: &PollBatchInputs<'_>, action_tx: &UnboundedSender<Act
     let skip_market = !should_poll_market_book(active_tab);
     let skip_account_tx = skip_account_tx || !should_poll_account_panels(active_tab);
     let skip_assets = !should_poll_asset_panels(active_tab);
+    let skip_lines = !should_poll_trust_lines(active_tab);
     let dest_amount = (!skip_market).then(|| book_pair.path_find_destination_amount_preview());
     let (
         server_info_result,
@@ -258,8 +268,8 @@ async fn poll_xrpl(inputs: &PollBatchInputs<'_>, action_tx: &UnboundedSender<Act
                 Some(fetch_amm_info(rpc, book_pair).await)
             }
         },
-        maybe_timed(skip_assets, rpc.account_nfts(watch_address)),
-        maybe_timed(skip_assets, rpc.account_lines(watch_address)),
+        maybe_timed(skip_assets, rpc.account_nfts_first_page(watch_address)),
+        maybe_timed(skip_lines, rpc.account_lines_first_page(watch_address)),
         maybe_timed(skip_account_tx, rpc.account_tx(watch_address, 20, None)),
     );
     let mut any_rpc_succeeded = false;
@@ -277,11 +287,7 @@ async fn poll_xrpl(inputs: &PollBatchInputs<'_>, action_tx: &UnboundedSender<Act
     // XRPL RPC backoff below — excluded from `any_rpc_succeeded`.
     send_timed(action_tx, "dUNL", dunl_result, Action::XrplDunl);
     send_rpc_outcome!(fee_result, Action::XrplFee, "fee");
-    send_rpc_outcome!(
-        account_info_result,
-        |v| Action::XrplAccount(Box::new(v)),
-        "account_info"
-    );
+    any_rpc_succeeded |= send_account_info(action_tx, account_info_result);
     if let Some(book_offers_result) = book_offers_result {
         send_rpc_outcome!(book_offers_result, Action::XrplBookOffers, "book_offers");
     }
@@ -547,6 +553,26 @@ fn xrpl_error(label: &str, detail: impl std::fmt::Display) -> Action {
     }
 }
 
+/// `account_info` outcome; an unfunded account (`actNotFound`) is `XrplAccountNotFound`,
+/// not an error, so the panel can say so instead of loading forever.
+fn send_account_info(
+    action_tx: &UnboundedSender<Action>,
+    result: Result<
+        color_eyre::Result<crate::xrpl::types::AccountSummary>,
+        tokio::time::error::Elapsed,
+    >,
+) -> bool {
+    if let Ok(Err(e)) = &result
+        && super::parse::is_not_found(e)
+    {
+        send_action(action_tx, Action::XrplAccountNotFound);
+        return true;
+    }
+    send_timed(action_tx, "account_info", result, |v| {
+        Action::XrplAccount(Box::new(v))
+    })
+}
+
 /// Sends the outcome of a timed RPC as an action; returns whether it succeeded.
 fn send_timed<T, F>(
     action_tx: &UnboundedSender<Action>,
@@ -685,22 +711,31 @@ async fn drive_poll_loop(
     // the same guard).
     let mut watching_network = true;
     // Shared by the interval and trigger arms: one scheduled poll against the live client.
+    // Its actions are buffered and dropped if the network switched while it ran, so a slow
+    // batch from the old network never overwrites the new network's panels.
     macro_rules! scheduled_poll {
         () => {{
             let rpc = &*rpc_cell.read().await;
             let active_tab = *ctx.tab_watch.borrow();
+            let (batch_tx, mut batch_rx) = tokio::sync::mpsc::unbounded_channel();
             last_poll = Some(
                 execute_scheduled_poll(
                     rpc,
                     batch_inputs(&ctx, rpc, active_tab),
                     ctx.seed_address.as_deref(),
                     active_tab,
-                    &action_tx,
+                    &batch_tx,
                     &mut backoff,
                     &mut flare_backoff,
                 )
                 .await,
             );
+            drop(batch_tx);
+            if *ctx.network_watch.borrow() == current_network {
+                while let Ok(action) = batch_rx.try_recv() {
+                    send_action(&action_tx, action);
+                }
+            }
         }};
     }
     loop {
@@ -715,15 +750,17 @@ async fn drive_poll_loop(
                 if new_network == current_network {
                     continue;
                 }
-                current_network = new_network;
                 if ctx.custom_rpc {
+                    current_network = new_network;
                     continue;
                 }
                 match RpcClient::connect(new_network.rpc_url()) {
                     Ok(new_rpc) => {
                         *rpc_cell.write().await = new_rpc;
+                        current_network = new_network;
                         backoff = Backoff::default();
                         last_poll = None;
+                        price_tick.reset_immediately();
                         warn!(network = ?new_network, "rpc client rebound");
                         send_action(&action_tx, Action::RefreshAccount);
                         send_action(&action_tx, Action::RefreshBook);
@@ -734,6 +771,13 @@ async fn drive_poll_loop(
                     }
                     Err(err) => {
                         warn!(?err, "rpc reconnect after network switch failed");
+                        send_action(
+                            &action_tx,
+                            Action::XrplRpcInitError(format!(
+                                "rpc reconnect to {} failed: {err}",
+                                new_network.display_name()
+                            )),
+                        );
                         continue;
                     }
                 }
@@ -767,12 +811,13 @@ async fn drive_poll_loop(
                 };
             }
             Some(cmd) = refresh_rx.recv() => {
-                let network = *ctx.network_watch.borrow();
-                if let Some(refusal) = stale_write_refusal(&cmd, network) {
+                // The network the client is bound to, not the watch value: a switch whose
+                // arm has not run yet (or whose rebind failed) must still refuse the write.
+                if let Some(refusal) = stale_write_refusal(&cmd, current_network) {
                     send_action(&action_tx, refusal);
                     continue;
                 }
-                run_command(cmd, network, &ctx, &rpc_cell, &action_tx).await;
+                run_command(cmd, current_network, &ctx, &rpc_cell, &action_tx).await;
             }
         }
     }
@@ -826,11 +871,14 @@ async fn run_command(
         }};
     }
     match cmd {
-        PollCommand::Account => read!(
-            "account_info",
-            rpc_cell.read().await.account_info(watch_address),
-            |account| Action::XrplAccount(Box::new(account))
-        ),
+        PollCommand::Account => {
+            let result = tokio::time::timeout(
+                RPC_TIMEOUT,
+                rpc_cell.read().await.account_info(watch_address),
+            )
+            .await;
+            send_account_info(action_tx, result);
+        }
         PollCommand::Book => read!(
             "book_offers",
             rpc_cell.read().await.book_offers(
@@ -844,12 +892,15 @@ async fn run_command(
         ),
         PollCommand::Nfts => read!(
             "account_nfts",
-            rpc_cell.read().await.account_nfts(watch_address),
+            rpc_cell.read().await.account_nfts_first_page(watch_address),
             Action::XrplAccountNfts
         ),
         PollCommand::Lines => read!(
             "account_lines",
-            rpc_cell.read().await.account_lines(watch_address),
+            rpc_cell
+                .read()
+                .await
+                .account_lines_first_page(watch_address),
             Action::XrplTrustLines
         ),
         PollCommand::LedgerObjects => read!(
@@ -1088,6 +1139,11 @@ mod tests {
                 "asset panels poll only on the assets tab",
                 should_poll_asset_panels as _,
                 TAB_ASSETS,
+            ),
+            (
+                "trust lines poll on the market tab, where their panel is",
+                should_poll_trust_lines as _,
+                TAB_MARKET,
             ),
         ];
         for (name, poll, on_tab) in cases {

@@ -197,7 +197,7 @@ impl Component for StatusBar {
                 self.server_connectivity_error = false;
                 self.cached_error_display = None;
             }
-            Action::XrplAccount(_) => {
+            Action::XrplAccount(_) | Action::XrplAccountNotFound => {
                 self.last_account_update = Some(Instant::now());
                 self.last_any_update_wall = Some(SystemTime::now());
                 self.refreshing_account = false;
@@ -222,6 +222,9 @@ impl Component for StatusBar {
                 ];
             }
             Action::XrplError(msg) => {
+                if msg.starts_with("account_info") {
+                    self.refreshing_account = false;
+                }
                 self.cached_error_display = Some(format!("err:{msg}"));
             }
             Action::XrplServerInfoError(msg) | Action::XrplRpcInitError(msg) => {
@@ -231,6 +234,14 @@ impl Component for StatusBar {
             Action::NetworkChange(net) => {
                 self.network = *net;
                 self.network_badge = format!(" {} ", (*net).display_name());
+                self.cached_price_spans.clear();
+                self.last_server_update = None;
+                self.last_account_update = None;
+                self.last_book_update = None;
+                self.last_any_update_wall = None;
+                self.cached_error_display = None;
+                self.server_connectivity_error = false;
+                self.dunl_data_wall = None;
             }
             Action::XrplDunl(summary) => {
                 self.dunl_data_wall = Some(summary.fetched_at);

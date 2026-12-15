@@ -10,7 +10,7 @@ use crate::{
     components::{
         Component,
         shared::{
-            theme,
+            fmt, theme,
             widgets::{render_empty, render_error, render_loading},
         },
     },
@@ -76,19 +76,19 @@ impl Component for AmmPanel {
         let lines = vec![
             Line::from(vec![
                 Span::styled("Asset1:      ", label_style),
-                Span::styled(amm.asset1.clone(), value_style),
+                Span::styled(crate::xrpl::asset_display_name(&amm.asset1), value_style),
             ]),
             Line::from(vec![
                 Span::styled("Asset2:      ", label_style),
-                Span::styled(amm.asset2.clone(), value_style),
+                Span::styled(crate::xrpl::asset_display_name(&amm.asset2), value_style),
             ]),
             Line::from(vec![
                 Span::styled("Pool1:       ", label_style),
-                Span::raw(amm.pool1.clone()),
+                Span::raw(fmt::amount_label(&amm.pool1)),
             ]),
             Line::from(vec![
                 Span::styled("Pool2:       ", label_style),
-                Span::raw(amm.pool2.clone()),
+                Span::raw(fmt::amount_label(&amm.pool2)),
             ]),
             Line::from(vec![
                 Span::styled("LP Token:    ", label_style),

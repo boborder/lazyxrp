@@ -13,8 +13,17 @@ use crate::{
         Component,
         shared::{fmt, selectable_table::SelectableTableState, theme, widgets::render_loading},
     },
+    network::Network,
     xrpl::{DunlSummary, ServerInfoSummary},
 };
+
+/// The preset whose RPC URL is `url`; `None` for a custom endpoint.
+fn preset_network(url: &str) -> Option<Network> {
+    std::iter::successors(Some(Network::Mainnet), |n| {
+        Some(n.next_network()).filter(|n| *n != Network::Mainnet)
+    })
+    .find(|n| n.rpc_url() == url)
+}
 
 const FEE_HISTORY_LEN: usize = 40;
 /// URL / rippled version / ledger+host / fee+reserve / quorum+dUNL
@@ -53,6 +62,8 @@ fn unl_count_match_tag(dunl_count: Option<usize>, node_unl_count: u32) -> Option
 #[derive(Default)]
 pub struct ServerPanel {
     server_url: String,
+    /// The fetched dUNL is mainnet's (vl.ripple.com); comparing it with another network's UNL is meaningless.
+    network: Network,
     server_info: Option<ServerInfoSummary>,
     dunl: Option<DunlSummary>,
     dunl_table: SelectableTableState,
@@ -69,6 +80,7 @@ pub struct ServerPanel {
 impl ServerPanel {
     pub fn new(server_url: String) -> Self {
         Self {
+            network: preset_network(&server_url).unwrap_or_default(),
             server_url,
             is_focused: false,
             ..Self::default()
@@ -155,7 +167,14 @@ impl ServerPanel {
             Line::from(vec![
                 Span::styled("Quorum:  ", label_style),
                 Span::raw(quorum),
-                Span::styled("  dUNL: ", label_style),
+                Span::styled(
+                    if self.network == Network::Mainnet {
+                        "  dUNL: "
+                    } else {
+                        "  mainnet dUNL: "
+                    },
+                    label_style,
+                ),
                 Span::styled(
                     format!("{dunl_count} · seq {dunl_seq}"),
                     theme::accent_style(),
@@ -175,8 +194,13 @@ impl ServerPanel {
         ];
 
         if let Some(vl) = server_info.and_then(|s| s.validator_list.as_ref()) {
-            let match_note =
-                unl_count_match_tag(self.dunl.as_ref().map(|d| d.validators.len()), vl.count);
+            let match_note = unl_count_match_tag(
+                self.dunl
+                    .as_ref()
+                    .filter(|_| self.network == Network::Mainnet)
+                    .map(|d| d.validators.len()),
+                vl.count,
+            );
             let mut spans = vec![
                 Span::styled("Node UNL:", label_style),
                 Span::raw(" "),
@@ -275,6 +299,17 @@ impl Component for ServerPanel {
         }
         match action {
             Action::Tick => self.tick = self.tick.wrapping_add(1),
+            Action::NetworkChange(net) => {
+                if preset_network(&self.server_url).is_some() {
+                    self.server_url = net.rpc_url().to_string();
+                }
+                self.network = *net;
+                self.server_info = None;
+                self.fee_history.clear();
+                self.open_ledger_fee_drops = None;
+                self.reference_fee_drops = None;
+                self.reserve_base_drops = None;
+            }
             Action::XrplServerInfo(info) => self.server_info = Some((**info).clone()),
             Action::XrplDunl(dunl) => {
                 self.dunl_table.reset_len(dunl.validators.len());
@@ -548,5 +583,13 @@ mod tests {
             .update(&Action::NetworkChange(crate::network::Network::Testnet))
             .unwrap();
         assert!(!panel.detail.visible);
+        assert!(panel.server_info.is_none() && panel.fee_history.is_empty());
+        assert_eq!(panel.server_url, "http://local-rpc");
+
+        let mut preset = ServerPanel::new(Network::Mainnet.rpc_url().into());
+        preset
+            .update(&Action::NetworkChange(Network::Testnet))
+            .unwrap();
+        assert_eq!(preset.server_url, Network::Testnet.rpc_url());
     }
 }

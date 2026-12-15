@@ -918,6 +918,12 @@ impl WalletPanel {
         else {
             return None;
         };
+        if self.quote_in_flight {
+            self.set_submit_flash(SubmitFlash::Error(
+                "Quote · previous quote still pending".into(),
+            ));
+            return None;
+        }
         if let Err(m) =
             Self::payment_validate(destination, amount, *is_iou, iou_currency, iou_issuer, None)
         {
@@ -925,6 +931,7 @@ impl WalletPanel {
             return None;
         }
         self.quoted_payment = payment_quote_key(self.composer.as_ref());
+        self.quote_in_flight = true;
         Some(Action::PaymentQuote(PaymentQuoteParams {
             destination: destination.trim().to_string(),
             amount: amount.trim().to_string(),

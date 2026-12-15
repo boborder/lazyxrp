@@ -856,16 +856,20 @@ async fn flare_fxrp_execute(
     ));
     let (round, proof) = fdc::prove_xrp_payment(url, key, gate, &cfg, &tx_hash, round, say).await?;
     // Reuses the paid attestation: `--round` skips paying again.
-    let rerun = format!(
-        "lazyxrp -x fxrp-execute {tx_hash} --round {round}{}",
-        data.as_ref()
-            .map(|d| format!(" --data 0x{}", hex::encode(d)))
-            .unwrap_or_default()
-    );
+    let rerun = fxrp_execute_rerun(run.args, &tx_hash, round, data.as_ref().map(|d| &d[..]));
     say("proof ready; submitting executeDirectMinting…");
     let (hash, outcome) = flare::execute_direct_minting_with(url, key, gate, &proof, data, say)
         .await
-        .map_err(|e| color_eyre::eyre::eyre!("{e} (retry without paying again: {rerun})"))?;
+        .map_err(|e| {
+            let msg = e.to_string();
+            if direct_mint_was_sent(&msg) {
+                color_eyre::eyre::eyre!(
+                    "{msg} (the transaction was sent: check its hash before rerunning `{rerun}`)"
+                )
+            } else {
+                color_eyre::eyre::eyre!("{msg} (retry without paying again: {rerun})")
+            }
+        })?;
     match outcome {
         flare::DirectMintOutcome::PaymentTooSmall { .. } => {
             color_eyre::eyre::bail!("{hash} · {outcome}")
@@ -874,6 +878,42 @@ async fn flare_fxrp_execute(
         _ => println!("{hash} · {outcome}"),
     }
     Ok(())
+}
+
+/// `fxrp-execute` rerun line with the global flags that select the same network and pass the
+/// mainnet prompt (`[flare] network` / `FLARE_RPC_URL` come from config/env, not flags).
+fn fxrp_execute_rerun(args: &Cli, tx_hash: &str, round: u64, data: Option<&[u8]>) -> String {
+    use clap::ValueEnum;
+    let mut s = String::from("lazyxrp");
+    if let Some(v) = args.network.as_ref().and_then(ValueEnum::to_possible_value) {
+        s += &format!(" --network {}", v.get_name());
+    }
+    if let Some(u) = &args.server {
+        s += &format!(" --server {u}");
+    }
+    if let Some(u) = &args.ws_server {
+        s += &format!(" --ws-server {u}");
+    }
+    if args.yes {
+        s += " --yes";
+    }
+    s += &format!(" -x fxrp-execute {tx_hash} --round {round}");
+    if let Some(d) = data {
+        s += &format!(" --data 0x{}", hex::encode(d));
+    }
+    s
+}
+
+/// Errors `execute_direct_minting_with` raises only after the tx left (`confirm_receipt`,
+/// event decode): rerunning then could double-submit, so the user must check the hash first.
+fn direct_mint_was_sent(msg: &str) -> bool {
+    [
+        "executeDirectMinting receipt",
+        "executeDirectMinting reverted",
+        "Direct Mint event",
+    ]
+    .iter()
+    .any(|m| msg.contains(m))
 }
 
 /// `-x fxrp-tag-set`: point a tag at a recipient and/or executor.
@@ -1447,6 +1487,31 @@ mod flare_command_tests {
 
     use super::*;
     use crate::test_support::{TestEnvGuard, env_lock_async};
+
+    /// The fxrp-execute rerun hint keeps the flags that chose the network and passed the mainnet
+    /// prompt; once the tx was sent the error says to check the hash instead of "retry".
+    #[test]
+    fn fxrp_execute_rerun_keeps_network_flags() {
+        let args = Cli::try_parse_from([
+            "lazyxrp",
+            "--network",
+            "mainnet",
+            "--server",
+            "https://s",
+            "--yes",
+            "-x",
+            "info",
+        ])
+        .expect("argv");
+        assert_eq!(
+            fxrp_execute_rerun(&args, "AB", 7, Some(&[1, 2])),
+            "lazyxrp --network mainnet --server https://s --yes -x fxrp-execute AB --round 7 --data 0x0102"
+        );
+        assert!(direct_mint_was_sent(
+            "executeDirectMinting receipt was not confirmed within 60 seconds (0x1)"
+        ));
+        assert!(!direct_mint_was_sent("executeDirectMinting send failed: x"));
+    }
 
     /// TC-374: a Flare subcommand refuses, in order, an XRPL / Flare network that do not pair, a
     /// malformed XRPL transaction hash and a plain-http Flare RPC for a signing command, all

@@ -598,8 +598,9 @@ pub(crate) fn is_not_found(e: &color_eyre::Report) -> bool {
 }
 
 /// Best XRP-quoted price (IOU per 1 XRP) from the first `book_offers` entry. `quality` is
-/// TakerPays/TakerGets: the bid book (gets XRP drops, pays IOU) is IOU/drop → ×1e6; the ask book
-/// (gets IOU, pays XRP drops) is drops/IOU, so `invert` gives IOU per XRP = 1e6/quality.
+/// TakerPays/TakerGets: the ask book (taker gets XRP drops, pays IOU) is IOU/drop → ×1e6; the
+/// bid book (taker gets IOU, pays XRP drops) is drops/IOU, so `invert` gives IOU per XRP =
+/// 1e6/quality.
 pub(crate) fn book_offer_best_price(value: &Value, invert: bool) -> Option<f64> {
     let offers = value
         .get("result")
@@ -639,7 +640,13 @@ pub(crate) fn book_currency(currency: &str, issuer: Option<&str>) -> Value {
         json!({ "currency": "XRP" })
     } else {
         json!({
-            "currency": super::util::currency_code_for(currency),
+            // Same normalisation as Amount specs (`usd` → `USD`); a padded code stays raw so
+            // the node refuses it instead of it silently becoming a different currency.
+            "currency": if currency.trim() == currency {
+                super::util::iou_currency_from_input(currency)
+            } else {
+                currency.to_string()
+            },
             "issuer": issuer.unwrap_or("")
         })
     }
@@ -1056,7 +1063,7 @@ mod tests {
     }
 
     /// TC-137: book_offer_best_price — string quality is not inverted,
-    /// invert=true (ask book: drops per IOU) returns IOU per XRP = 1e6/quality, non-numeric quality falls back to None,
+    /// invert=true (bid book: drops per IOU) returns IOU per XRP = 1e6/quality, non-numeric quality falls back to None,
     /// and missing/empty offers yield None.
     #[test]
     fn book_offer_best_price_branches() {
@@ -1164,6 +1171,7 @@ mod tests {
         assert_eq!(book_currency(rlusd, Some("rI"))["currency"], rlusd);
         assert_eq!(book_currency("USD", Some("rI"))["currency"], "USD");
         assert_eq!(book_currency("xrp", None), json!({ "currency": "XRP" }));
+        assert_eq!(book_currency("usd", Some("rI"))["currency"], "USD");
         for raw in ["USD ", "US D", "RL-USD", "USD\u{a0}"] {
             assert_eq!(book_currency(raw, Some("rI"))["currency"], raw, "{raw:?}");
         }

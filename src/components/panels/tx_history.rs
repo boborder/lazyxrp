@@ -33,6 +33,8 @@ pub struct TxHistoryPanel {
     marker: Option<serde_json::Value>,
     has_more: bool,
     loading_more: bool,
+    /// Set once `m` appended an older page; scheduled page-1 polls then merge instead of replace.
+    has_appended: bool,
     is_filter_mode: bool,
     filter_input: String,
 }
@@ -101,14 +103,31 @@ impl Component for TxHistoryPanel {
         match action {
             Action::Tick => self.tick = self.tick.wrapping_add(1),
             Action::XrplTxHistory(txs, marker) => {
-                self.txs = txs.to_vec();
+                // A page with no hash in common is another account/network: replace.
+                let overlaps = txs
+                    .iter()
+                    .any(|t| self.txs.iter().any(|r| r.hash == t.hash));
+                if self.has_appended && overlaps {
+                    let mut merged: Vec<TxRow> = txs
+                        .iter()
+                        .filter(|t| !self.txs.iter().any(|r| r.hash == t.hash))
+                        .cloned()
+                        .collect();
+                    merged.append(&mut self.txs);
+                    self.txs = merged;
+                } else {
+                    self.txs = txs.to_vec();
+                    self.marker = marker.clone();
+                    self.has_more = marker.is_some();
+                    self.has_appended = false;
+                }
                 self.has_received_history = true;
-                self.marker = marker.clone();
-                self.has_more = marker.is_some();
                 self.loading_more = false;
                 self.reapply_filter();
             }
+            Action::XrplError(e) if e.starts_with("account_tx") => self.loading_more = false,
             Action::XrplTxHistoryAppend(txs, marker) => {
+                self.has_appended = true;
                 self.txs.extend(txs.iter().cloned());
                 self.marker = marker.clone();
                 self.has_more = marker.is_some();
@@ -422,6 +441,37 @@ mod tests {
         assert!(rendered.contains("replacement"));
         assert!(!rendered.contains("first"));
         assert!(!rendered.contains("second"));
+    }
+
+    #[test]
+    fn scheduled_page_one_keeps_loaded_older_pages() {
+        let mut panel = TxHistoryPanel::default();
+        let marker = Some(serde_json::json!({"ledger": 5}));
+        let rows = |hs: &[&str]| {
+            hs.iter()
+                .map(|h| fixture_tx_row(h, "Payment"))
+                .collect::<Vec<_>>()
+        };
+        panel
+            .update(&Action::XrplTxHistory(rows(&["a", "b"]), marker.clone()))
+            .unwrap();
+        panel.loading_more = true;
+        panel
+            .update(&Action::XrplError("account_tx: timeout".into()))
+            .unwrap();
+        assert!(!panel.loading_more);
+        panel
+            .update(&Action::XrplTxHistoryAppend(
+                rows(&["c", "d"]),
+                marker.clone(),
+            ))
+            .unwrap();
+        panel
+            .update(&Action::XrplTxHistory(rows(&["new", "a"]), marker))
+            .unwrap();
+        let hashes: Vec<_> = panel.txs.iter().map(|t| t.hash.as_str()).collect();
+        assert_eq!(hashes, ["new", "a", "b", "c", "d"]);
+        assert!(panel.has_more);
     }
 
     /// TC-155: tx detail toggle shows the selected transaction JSON

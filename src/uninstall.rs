@@ -73,9 +73,16 @@ fn perform_self_uninstall_binary(
     let resolved_data = config.resolved_data_dir();
 
     let mut dirs: BTreeSet<PathBuf> = BTreeSet::new();
-    for candidate in [resolved_cfg, resolved_data] {
+    let mut links: BTreeSet<PathBuf> = BTreeSet::new();
+    // `config_dir()` is where config.toml was actually read from; a `paths.config_dir`
+    // override in that file must not leave it (and any secrets in it) behind.
+    for candidate in [resolved_cfg, crate::config::config_dir(), resolved_data] {
         if is_safe_uninstall_dir(&candidate) {
-            dirs.insert(candidate);
+            // The guard judged the canonical target; delete that, not just the link to it.
+            if fs::symlink_metadata(&candidate).is_ok_and(|m| m.file_type().is_symlink()) {
+                links.insert(candidate.clone());
+            }
+            dirs.insert(candidate.canonicalize().unwrap_or(candidate));
         } else {
             eprintln!(
                 "lazyxrp: refusing to delete unsafe path '{}' (must end with a lazyxrp* directory)",
@@ -106,6 +113,9 @@ fn perform_self_uninstall_binary(
     for d in &dirs {
         eprintln!("  directory: {}", d.display());
     }
+    for l in &links {
+        eprintln!("  link:      {}", l.display());
+    }
     eprintln!();
     eprintln!(
         "`cargo uninstall` metadata is untouched; rerun it yourself if your install layout needs it."
@@ -130,6 +140,11 @@ fn perform_self_uninstall_binary(
         }
         if let Err(e) = fs::remove_dir_all(&d) {
             errors.push(format!("remove_dir_all {} — {e}", d.display()));
+        }
+    }
+    for l in links {
+        if let Err(e) = fs::remove_file(&l) {
+            errors.push(format!("remove_file {} — {e}", l.display()));
         }
     }
 
@@ -343,6 +358,53 @@ mod tests {
                 !config_dir.exists() && !data_dir.exists() && !exe.exists() && !backup.exists()
             );
         }
+        Ok(())
+    }
+
+    /// TC-150: a symlinked config dir deletes its guarded canonical target and the link;
+    /// a `paths.config_dir` override does not leave the dir config.toml was read from.
+    #[cfg(unix)]
+    #[test]
+    fn perform_self_uninstall_follows_symlink_and_real_config_dir() -> color_eyre::Result<()> {
+        let _env_lock = env_lock();
+        let _test_env = isolated_config_env();
+        let root = std::env::temp_dir().join(format!("lazyxrp-tc150d-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let _root_guard = TempRootGuard::new(root.clone());
+        let real_cfg = root.join("lazyxrp-real-config");
+        let cfg_link = root.join("lazyxrp-config");
+        let other_cfg = root.join("lazyxrp-other-config");
+        let data_dir = root.join("lazyxrp-data");
+        std::fs::create_dir_all(&real_cfg)?;
+        std::fs::create_dir_all(&other_cfg)?;
+        std::fs::create_dir_all(&data_dir)?;
+        std::os::unix::fs::symlink(&real_cfg, &cfg_link)?;
+        std::fs::write(
+            real_cfg.join("config.toml"),
+            format!("config_dir = {:?}\n", other_cfg.to_string_lossy()),
+        )?;
+        _test_env.set("LAZYXRP_CONFIG", cfg_link.to_string_lossy().as_ref());
+        _test_env.set("LAZYXRP_DATA", data_dir.to_string_lossy().as_ref());
+        let exe = root.join("lazyxrp");
+        std::fs::write(&exe, b"binary")?;
+
+        perform_self_uninstall_binary(
+            &crate::config::Config::new()?,
+            true,
+            &exe,
+            &mut io::empty(),
+        )?;
+
+        assert!(
+            !real_cfg.exists(),
+            "canonical target of symlinked config dir"
+        );
+        assert!(
+            std::fs::symlink_metadata(&cfg_link).is_err(),
+            "dangling link"
+        );
+        assert!(!other_cfg.exists(), "paths.config_dir override");
+        assert!(!data_dir.exists());
         Ok(())
     }
 }

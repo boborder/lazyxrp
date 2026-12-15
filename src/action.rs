@@ -32,6 +32,8 @@ pub enum Action {
     XrplDunl(DunlSummary),
     XrplFee(FeeSummary),
     XrplAccount(Box<AccountSummary>),
+    /// `account_info` returned `actNotFound`: the watch account is not activated (unfunded).
+    XrplAccountNotFound,
     XrplBookOffers(Vec<OfferRow>),
     /// `ripple_path_find` swap-route preview (self-payment, configured quote amount).
     XrplPathFind(PathFindSnapshot),
