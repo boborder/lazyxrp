@@ -138,7 +138,7 @@ where
         None => Ok(None),
         Some(raw) if raw.trim().is_empty() => Ok(None),
         Some(raw) => normalize_evm_address(&raw)
-            .ok_or_else(|| D::Error::custom(format!("invalid EVM address: {raw}")))
+            .ok_or_else(|| D::Error::custom("invalid EVM address"))
             .map(Some),
     }
 }
@@ -153,9 +153,7 @@ where
         Some(raw) if xrpl::core::addresscodec::is_valid_classic_address(raw.trim()) => {
             Ok(Some(raw.trim().to_string()))
         }
-        Some(raw) => Err(D::Error::custom(format!(
-            "invalid XRPL classic address: {raw}"
-        ))),
+        Some(_) => Err(D::Error::custom("invalid XRPL classic address")),
     }
 }
 
@@ -488,24 +486,63 @@ pub(crate) fn env_nonempty(key: &str) -> Option<String> {
 }
 
 /// The toml error's Display quotes the offending source line, which may hold a seed or
-/// mnemonic; keep only position + message (and drop the error, which owns the input).
+/// mnemonic; report only position + a masked message, never the error itself.
 fn redacted_toml_error(e: &toml::de::Error, text: &str) -> color_eyre::Report {
-    // serde type errors quote the value (`invalid type: string "sEd…"`); drop quoted spans.
-    let msg: String = e
-        .message()
-        .split('"')
-        .enumerate()
-        .map(|(i, part)| if i % 2 == 0 { part } else { "\"…\"" })
-        .collect();
+    let msg = mask_quoted(e.message());
     match e.span() {
         Some(span) => {
             let before = &text[..span.start.min(text.len())];
             let line = before.matches('\n').count() + 1;
-            let col = before.len() - before.rfind('\n').map_or(0, |i| i + 1) + 1;
+            let col = before[before.rfind('\n').map_or(0, |i| i + 1)..]
+                .chars()
+                .count()
+                + 1;
             color_eyre::eyre::eyre!("line {line}, column {col}: {msg}")
         }
         None => color_eyre::eyre::eyre!("{msg}"),
     }
+}
+
+/// serde quotes values two ways: Debug-escaped `"…"` (invalid type / value) and raw `` `…` ``
+/// (unknown variant / field), where the raw value may itself contain backticks. A backtick span
+/// therefore runs to serde's own `, expected` / `, there are` suffix, else to the last backtick.
+fn mask_quoted(msg: &str) -> String {
+    let mut out = String::with_capacity(msg.len());
+    let mut rest = msg;
+    while let Some(open) = rest.find(['"', '`']) {
+        let quote = &rest[open..=open];
+        out.push_str(&rest[..open]);
+        out.push_str(quote);
+        out.push('…');
+        let body = &rest[open + 1..];
+        if quote == "\"" {
+            let mut escaped = false;
+            let close = body.char_indices().find_map(|(i, c)| {
+                let hit = !escaped && c == '"';
+                escaped = !escaped && c == '\\';
+                hit.then_some(i)
+            });
+            let Some(close) = close else { return out };
+            out.push('"');
+            rest = &body[close + 1..];
+        } else {
+            let suffix = body
+                .rfind("`, expected ")
+                .or_else(|| body.rfind("`, there are"));
+            let Some(close) = suffix.or_else(|| body.rfind('`')) else {
+                return out;
+            };
+            out.push('`');
+            if suffix.is_some() {
+                // The rest is serde's static list of expected names.
+                out.push_str(&body[close + 1..]);
+                return out;
+            }
+            rest = &body[close + 1..];
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 impl Config {
@@ -1164,15 +1201,46 @@ network = "mainnet"
         let _test_env = TestEnvGuard::new(&["LAZYXRP_CONFIG", "XDG_CONFIG_HOME"]);
         _test_env.remove("XDG_CONFIG_HOME");
         let secret = "sEdTM1uX8pu2do5XvTnutH6HsouMaM2";
-        for (name, toml) in [
-            ("tc375a", format!("[xrpl.signing]\nseed = {secret}\n")),
-            ("tc375b", format!("[xrpl]\noffer_limit = \"{secret}\"\n")),
+        let key = "4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318";
+        for (name, toml, needle) in [
+            (
+                "tc375a",
+                format!("[xrpl.signing]\nseed = {secret}\n"),
+                secret,
+            ),
+            (
+                "tc375b",
+                format!("[xrpl]\noffer_limit = \"{secret}\"\n"),
+                secret,
+            ),
+            (
+                "tc375c",
+                format!("[flare.wallet]\naddress = \"{key}\"\n"),
+                key,
+            ),
+            (
+                "tc375d",
+                format!("[flare.smart_accounts]\nexpected_operator = \"{secret}\"\n"),
+                secret,
+            ),
+            // serde enum errors quote the value in backticks: unknown variant `…`.
+            (
+                "tc375e",
+                format!("[flare]\nnetwork = \"x`{secret}\"\n"),
+                secret,
+            ),
+            // An escaped quote must not end the masked span early.
+            (
+                "tc375f",
+                format!("[xrpl]\noffer_limit = \"x\\\"{secret}\"\n"),
+                secret,
+            ),
         ] {
             let (root, _guard) = write_config_dir(name, &toml).unwrap();
             _test_env.set("LAZYXRP_CONFIG", root.to_str().unwrap());
             let err = format!("{:?}", Config::new().expect_err(name));
             assert!(err.contains("line 2"), "{name}: {err}");
-            assert!(!err.contains(secret), "{name}: {err}");
+            assert!(!err.contains(needle), "{name}: {err}");
         }
     }
 

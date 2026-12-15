@@ -880,19 +880,18 @@ async fn flare_fxrp_execute(
     Ok(())
 }
 
-/// `fxrp-execute` rerun line with the global flags that select the same network and pass the
-/// mainnet prompt (`[flare] network` / `FLARE_RPC_URL` come from config/env, not flags).
+/// `fxrp-execute` rerun line with the global flags that select the same network, accept the
+/// same Flare RPC and pass the mainnet prompt (`[flare] network` / `FLARE_RPC_URL` come from
+/// config/env). `--server` / `--ws-server` are left out: fxrp-execute never uses the XRPL
+/// endpoints, and their URLs may carry API keys.
 fn fxrp_execute_rerun(args: &Cli, tx_hash: &str, round: u64, data: Option<&[u8]>) -> String {
     use clap::ValueEnum;
     let mut s = String::from("lazyxrp");
     if let Some(v) = args.network.as_ref().and_then(ValueEnum::to_possible_value) {
         s += &format!(" --network {}", v.get_name());
     }
-    if let Some(u) = &args.server {
-        s += &format!(" --server {u}");
-    }
-    if let Some(u) = &args.ws_server {
-        s += &format!(" --ws-server {u}");
+    if args.allow_insecure_rpc {
+        s += " --allow-insecure-rpc";
     }
     if args.yes {
         s += " --yes";
@@ -1488,8 +1487,9 @@ mod flare_command_tests {
     use super::*;
     use crate::test_support::{TestEnvGuard, env_lock_async};
 
-    /// The fxrp-execute rerun hint keeps the flags that chose the network and passed the mainnet
-    /// prompt; once the tx was sent the error says to check the hash instead of "retry".
+    /// The fxrp-execute rerun hint keeps the flags that chose the network, accepted the Flare
+    /// RPC and passed the mainnet prompt, but not the XRPL endpoints (they may carry API keys);
+    /// once the tx was sent the error says to check the hash instead of "retry".
     #[test]
     fn fxrp_execute_rerun_keeps_network_flags() {
         let args = Cli::try_parse_from([
@@ -1497,7 +1497,10 @@ mod flare_command_tests {
             "--network",
             "mainnet",
             "--server",
-            "https://s",
+            "https://s/?key=k",
+            "--ws-server",
+            "wss://w/?key=k",
+            "--allow-insecure-rpc",
             "--yes",
             "-x",
             "info",
@@ -1505,11 +1508,38 @@ mod flare_command_tests {
         .expect("argv");
         assert_eq!(
             fxrp_execute_rerun(&args, "AB", 7, Some(&[1, 2])),
-            "lazyxrp --network mainnet --server https://s --yes -x fxrp-execute AB --round 7 --data 0x0102"
+            "lazyxrp --network mainnet --allow-insecure-rpc --yes -x fxrp-execute AB --round 7 --data 0x0102"
         );
-        assert!(direct_mint_was_sent(
-            "executeDirectMinting receipt was not confirmed within 60 seconds (0x1)"
-        ));
+
+        // The after-send errors as `flare::confirm_receipt` / the event decoder format them.
+        let timeout = format!(
+            "executeDirectMinting receipt was not confirmed within {} seconds (0x1)",
+            flare::RECEIPT_WAIT_TIMEOUT.as_secs()
+        );
+        let am = alloy::primitives::Address::ZERO;
+        let out_of_range = alloy::rpc::types::Log {
+            inner: alloy::primitives::Log {
+                address: am,
+                data: alloy::sol_types::SolEvent::encode_log_data(
+                    &flare::IAssetManager::DirectMintingDelayed {
+                        transactionId: alloy::primitives::B256::ZERO,
+                        amount: alloy::primitives::U256::from(5),
+                        executionAllowedAt: alloy::primitives::U256::MAX,
+                    },
+                ),
+            },
+            ..Default::default()
+        };
+        let decode = flare::decode_direct_minting_outcome(&[out_of_range], am)
+            .expect_err("out-of-range event")
+            .to_string();
+        for msg in [
+            timeout.as_str(),
+            "executeDirectMinting reverted: 0x1",
+            &decode,
+        ] {
+            assert!(direct_mint_was_sent(msg), "{msg}");
+        }
         assert!(!direct_mint_was_sent("executeDirectMinting send failed: x"));
     }
 

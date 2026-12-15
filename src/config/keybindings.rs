@@ -62,8 +62,9 @@ fn parse_key_event(raw: &str) -> color_eyre::Result<KeyEvent, String> {
     let raw_lower = raw.to_ascii_lowercase();
     let (remaining, mut modifiers) = extract_modifiers(&raw_lower);
     // `<Q>` is Shift+q (what crossterm reports), not `<q>`; lowercasing alone would alias them.
+    // With other modifiers the case is just spelling: `<Ctrl-A>` is Ctrl+a, not Ctrl+Shift+a.
     let original = &raw[raw.len() - remaining.len()..];
-    if original.len() == 1 && original.as_bytes()[0].is_ascii_uppercase() {
+    if modifiers.is_empty() && original.len() == 1 && original.as_bytes()[0].is_ascii_uppercase() {
         modifiers.insert(KeyModifiers::SHIFT);
     }
     parse_key_code_with_modifiers(remaining, modifiers)
@@ -175,7 +176,8 @@ pub fn parse_key_sequence(raw: &str) -> color_eyre::Result<Vec<KeyEvent>, String
 mod tests {
     use super::*;
 
-    /// TC-027-029/TC-031/TC-032: parse_key_event — modifier composition, case-insensitivity, unknown keys error
+    /// TC-027-029/TC-031/TC-032: parse_key_event — modifier composition, modifier names are
+    /// case-insensitive, a lone uppercase letter implies Shift, unknown keys error
     #[test]
     fn parse_key_event_contract() {
         let cases = [
@@ -200,13 +202,7 @@ mod tests {
             ),
             ("shift-a", Some((KeyCode::Char('A'), KeyModifiers::SHIFT))),
             ("A", Some((KeyCode::Char('A'), KeyModifiers::SHIFT))),
-            (
-                "ctrl-A",
-                Some((
-                    KeyCode::Char('A'),
-                    KeyModifiers::CONTROL | KeyModifiers::SHIFT,
-                )),
-            ),
+            ("ctrl-A", Some((KeyCode::Char('a'), KeyModifiers::CONTROL))),
             ("backtab", Some((KeyCode::BackTab, KeyModifiers::SHIFT))),
             ("f1", Some((KeyCode::F(1), KeyModifiers::empty()))),
             ("f12", Some((KeyCode::F(12), KeyModifiers::empty()))),

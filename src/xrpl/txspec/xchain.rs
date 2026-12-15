@@ -946,6 +946,24 @@ mod tests {
                 f(&[
                     ("XChainBridge", &ib),
                     ("XChainClaimID", "1"),
+                    ("Amount", &format!("usd:{ISSUER}:1")),
+                ]),
+                None,
+            ),
+            (
+                "XChainCommit",
+                f(&[
+                    ("XChainBridge", &xb),
+                    ("XChainClaimID", "1"),
+                    ("Amount", "xrp:1"),
+                ]),
+                None,
+            ),
+            (
+                "XChainCommit",
+                f(&[
+                    ("XChainBridge", &ib),
+                    ("XChainClaimID", "1"),
                     ("Amount", &format!("USD:{DOOR_A}:5")),
                 ]),
                 Some("locking or issuing"),
