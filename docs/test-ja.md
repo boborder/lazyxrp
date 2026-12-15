@@ -42,7 +42,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-017 | P1 | `src/xrpl/parse.rs` | book_offers — レスポンスを OfferRow の Vec にパース |
 | TC-018 | P2 | `src/xrpl/parse.rs` | server_info/fee — レスポンスをサマリー構造体にパース |
 | TC-026 | P0 | `src/config/mod.rs` | Config::new — デフォルトのキーバインドを読み込む（未変更の `<q>` → Quit を `user_keybindings_override_and_extend_defaults`、TC-195 で検証） |
-| TC-027-029,031-032 | P1 | `src/config/keybindings.rs` | parse_key_event — 修飾キーの組み合わせ、キー名の大文字小文字非依存（大文字 1 文字の `<Q>` は Shift+q で、`<q>` を上書きしない）、不正なキーはエラー |
+| TC-027-029,031-032 | P1 | `src/config/keybindings.rs` | parse_key_event — 修飾キーの組み合わせ、修飾キー名の大文字小文字非依存（修飾なしの大文字 1 文字 `<Q>` は Shift+q で、`<q>` を上書きしない。`<Ctrl-A>` は Ctrl+a のまま）、不正なキーはエラー |
 | TC-033-035, TC-092 | P1 | `src/config/mod.rs` | Config ソース優先順位 — ファイルがデフォルトを上書き、`XRPL_RPC_SERVER` 環境変数がファイルを上書き、XDG 解決、`~/.config` フォールバック |
 | TC-036 | P2 | `src/config/keybindings.rs` | Config 検証 — 不正なキーシーケンス形式 |
 | TC-037 | P0 | `src/network.rs` | Network::default — Mainnet である（enum の `#[default]`。自動テストなし） |

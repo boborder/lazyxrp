@@ -8,19 +8,23 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 - CD: a `workflow_dispatch` from a branch no longer publishes to crates.io; release jobs run only for `v<x.y.z>` tags, and the crates.io publish runs after the GitHub Release.
 - CI auto-tag tags only when the `Cargo.toml` version is newer than the latest tag.
-- `install.sh`: Ctrl-C / TERM at a prompt aborts (exit 130) instead of continuing with the default answer.
+- `install.sh`: Ctrl-C / TERM at a prompt aborts (exit 130; TERM exits 143) instead of continuing with the default answer.
 - `install.sh`: `~` in an interactively typed install path is expanded like `--dir` / `INSTALL_DIR`.
-- `install.sh`: an existing non-lazyxrp `rp` in the install dir is kept with a warning instead of being overwritten.
+- `install.sh`: an existing non-lazyxrp `rp` in the install dir is kept with a warning instead of being overwritten; the check no longer reads the piped install script from stdin.
 - `install.sh`: the post-install hint is `lazyxrp --watch --account <r-address>`.
-- A `config.toml` parse error shows line/column and the message only; it no longer echoes the offending line, which could hold a seed or mnemonic.
+- A `config.toml` parse error shows line/column and the message only; it no longer echoes the offending line, which could hold a seed or mnemonic. Values in address fields, enum fields and escaped-quote strings are not echoed either.
 - `--self-uninstall` removes a symlinked config/data dir's (guarded) target and the link, and the directory `config.toml` was read from even when `paths.config_dir` points elsewhere.
-- Keybindings: `<Q>` (uppercase) means Shift+q and no longer overrides `<q>`.
+- Keybindings: `<Q>` (uppercase, no other modifier) means Shift+q and no longer overrides `<q>`; `<Ctrl-A>` still means Ctrl+a.
 - Tx History: a scheduled refresh no longer drops older pages loaded with `m` (new txs are prepended), and a failed `m` load no longer leaves "loading more" stuck.
-- Account panel: an unfunded account shows "account not activated" instead of loading forever, and a network switch clears the old account and balance.
-- Account panel Top Price / Est. Value use the polled book mid price, so they work on every tab.
+- Account panel: an unfunded account shows "account not activated" (only for `actNotFound`) instead of loading forever, and a network switch clears the old account and balance.
+- Account panel Mid Price (was "Top Price") / Est. Value use the polled book mid price, so they work on every tab.
 - Status bar: a network switch resets price, freshness, error and OFFLINE state; the account refresh indicator clears on an `account_info` error.
 - Server panel: a network switch updates the URL (preset endpoints) and clears server info / fee history; dUNL is labelled "mainnet dUNL" and the "matches dUNL" check is hidden off mainnet.
 - Book panel: the chart shows price relative to the best offer (was all zeros for XRP books), XRP amounts show " XRP", and 40-hex currency codes are decoded (also in Trust Lines and AMM).
+- Tx History: pressing `m` again while a load is pending can no longer append the same older page twice.
+- AMM, Book, Path Find, Trust Lines, Ledger Objects and Tx History clear their data and show loading after a network switch.
+- Server panel compares dUNL against the actual network, also with a custom RPC URL.
+- AMM LP token and OfferCancel amounts use the same amount formatting as the pool rows.
 - Tx tables: the Ledger column is 13 wide so 9-digit grouped ledger indexes fit.
 - Assets Objects panel shows every type except PayChannel / Escrow / RippleState / Offer / NFTokenPage (Credential, Oracle and others are now visible).
 - Oracle panel shows the last error when every pair fetch fails; it clears on a network switch.
@@ -28,18 +32,18 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - The TUI polls only the first page of trust lines / NFTs again, so large accounts no longer time out and lose all rows (the CLI still pages fully).
 - The Trust Lines panel on the Market tab refreshes; it was only polled on the Assets tab.
 - Network switch: a failed reconnect is shown in the status bar, queued writes are checked against the network the client is actually bound to, poll results from the old network are discarded, and the status-bar price refreshes immediately.
-- Poll groups (XRPL, oracle, Flare) run concurrently; a WebSocket subscribe error ends the session, and a session counts as stable only after the first ledger close.
-- Quitting waits up to 3 s for an in-flight submit to finish.
+- Poll groups (XRPL, oracle, Flare) run concurrently and each result is shown as soon as it arrives (a slow Flare RPC no longer delays XRPL panels or the splash); panel reads and the price from the old network are dropped after a switch; a WebSocket subscribe error ends the session, and a session counts as stable only after the first ledger close.
+- Quitting waits up to 3 s for an in-flight command to finish; a running background poll is cancelled and queued commands are not started.
 - AccountSet TickSize / TransferRate: a paste such as `1e5` is refused whole ("paste rejected") instead of being stored as `15`.
 - Payment composer: `p` is refused while a quote is still pending, so a late quote reply can no longer overwrite Send max for a newer request.
 - XChain bridge specs accept `xrp` case-insensitively and normalise issue currencies like Amount (`usd` == `USD`); `book_offers` currency input also uppercases 3-letter codes.
-- `fxrp-execute` failure hint repeats `--network` / `--server` / `--ws-server` / `--yes` as given, and when the executeDirectMinting tx was already sent (receipt timeout / revert) it says to check the tx hash before rerunning.
+- `fxrp-execute` failure hint repeats `--network` / `--allow-insecure-rpc` / `--yes` as given (RPC URLs, which may carry API keys, are not echoed), and when the executeDirectMinting tx was already sent (receipt timeout / revert) it says to check the tx hash before rerunning.
 - Benchmark workflow installs `rust` for `cargo:cargo-bloat`, always uploads artifacts, and renders the summary only when it exists; `benchmark.sh --ci` treats a missing hyperfine / cargo-bloat as `FAIL`, and the JSON cache percentage keeps 3 decimals and leading zeros.
 
 ### Changed
 
 - `install.sh` downloads with wget use `--https-only --tries=3 --timeout=15`.
-- `mise run tag-push` requires main, a clean worktree and HEAD = origin/main, like `mise run release`.
+- `mise run tag-push` requires main and a clean worktree like `mise run release`, plus HEAD = origin/main.
 
 ## [0.12.0] - 2026-12-15
 

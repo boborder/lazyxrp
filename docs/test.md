@@ -42,7 +42,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-017 | P1 | `src/xrpl/parse.rs` | book_offers — parse response into OfferRow vec |
 | TC-018 | P2 | `src/xrpl/parse.rs` | server_info/fee — parse response into summary structs |
 | TC-026 | P0 | `src/config/mod.rs` | Config::new — loads default keybindings (untouched `<q>` → Quit asserted in `user_keybindings_override_and_extend_defaults`, TC-195) |
-| TC-027-029,031-032 | P1 | `src/config/keybindings.rs` | parse_key_event — modifier composition, case-insensitive key names (an uppercase letter `<Q>` is Shift+q and does not override `<q>`), invalid keys error |
+| TC-027-029,031-032 | P1 | `src/config/keybindings.rs` | parse_key_event — modifier composition, case-insensitive modifier names (a lone uppercase letter `<Q>` is Shift+q and does not override `<q>`; `<Ctrl-A>` stays Ctrl+a), invalid keys error |
 | TC-033-035, TC-092 | P1 | `src/config/mod.rs` | Config source precedence — file overrides default, `XRPL_RPC_SERVER` env overrides file, XDG resolution, `~/.config` fallback |
 | TC-036 | P2 | `src/config/keybindings.rs` | Config validation — invalid key sequence format |
 | TC-037 | P0 | `src/network.rs` | Network::default — is Mainnet (`#[default]` on the enum; no automated test) |
