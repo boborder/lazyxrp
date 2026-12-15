@@ -231,7 +231,7 @@ jobs:
           set -euo pipefail
 
           if [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
-            echo "Initial or force push — skipping auto-tag"
+            echo "Branch creation push — skipping auto-tag"
             exit 0
           fi
 
@@ -249,8 +249,8 @@ jobs:
             exit 0
           fi
 
-          if [ -n "$LATEST_VERSION" ] && [ "$LATEST_VERSION" = "$NEW_VERSION" ]; then
-            echo "Cargo.toml version already released ($NEW_VERSION) — skipping"
+          if [ -n "$LATEST_VERSION" ] && [ "$(printf '%s\n%s\n' "$LATEST_VERSION" "$NEW_VERSION" | sort -V | tail -n1)" = "$LATEST_VERSION" ]; then
+            echo "Cargo.toml version $NEW_VERSION is not newer than $LATEST_VERSION — skipping"
             exit 0
           fi
 

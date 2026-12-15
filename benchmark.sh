@@ -160,6 +160,14 @@ run_hyperfine() {
   log "▶ $desc …"
 
   if ! command -v hyperfine >/dev/null 2>&1; then
+    if $CI_MODE; then
+      RESULTS[$name]="FAIL"
+      FAILED=$((FAILED + 1))
+      VALUES[$name]="0"
+      MESSAGES[$name]="hyperfine not installed"
+      log "  ✗ FAIL (hyperfine not installed, required in CI mode)"
+      return
+    fi
     RESULTS[$name]="SKIP"
     VALUES[$name]="0"
     MESSAGES[$name]="hyperfine not installed"
@@ -239,6 +247,14 @@ run_size() {
 run_cargo_bloat() {
   log "▶ cargo bloat --release -n 20 …"
   if ! command -v cargo-bloat >/dev/null 2>&1; then
+    if $CI_MODE; then
+      RESULTS["cargo_bloat"]="FAIL"
+      FAILED=$((FAILED + 1))
+      VALUES["cargo_bloat"]="0"
+      MESSAGES["cargo_bloat"]="cargo-bloat not installed"
+      log "  ✗ FAIL (cargo-bloat not installed, required in CI mode)"
+      return
+    fi
     RESULTS["cargo_bloat"]="SKIP"
     VALUES["cargo_bloat"]="0"
     MESSAGES["cargo_bloat"]="cargo-bloat not installed"
@@ -496,7 +512,10 @@ main() {
     cold="${VALUES[clean_release_build]}"
     warm="${VALUES[warm_release_build]}"
     saved=$(echo "scale=3; $cold - $warm" | bc)
-    pct=$(echo "scale=1; ($saved / $cold) * 100" | bc)
+    pct=$(echo "scale=3; $saved * 100 / $cold" | bc)
+    # bc prints ".5" / "-.5"; JSON needs a leading zero.
+    saved=$(sed -E 's/^(-?)\./\10./' <<<"$saved")
+    pct=$(sed -E 's/^(-?)\./\10./' <<<"$pct")
     log ""
     log "📦 Cache Comparison"
     log ""
