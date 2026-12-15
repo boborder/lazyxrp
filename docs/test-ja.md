@@ -42,7 +42,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-017 | P1 | `src/xrpl/parse.rs` | book_offers — レスポンスを OfferRow の Vec にパース |
 | TC-018 | P2 | `src/xrpl/parse.rs` | server_info/fee — レスポンスをサマリー構造体にパース |
 | TC-026 | P0 | `src/config/mod.rs` | Config::new — デフォルトのキーバインドを読み込む（未変更の `<q>` → Quit を `user_keybindings_override_and_extend_defaults`、TC-195 で検証） |
-| TC-027-029,031-032 | P1 | `src/config/keybindings.rs` | parse_key_event — 修飾キーの組み合わせ、大文字小文字非依存、不正なキーはエラー |
+| TC-027-029,031-032 | P1 | `src/config/keybindings.rs` | parse_key_event — 修飾キーの組み合わせ、キー名の大文字小文字非依存（大文字 1 文字の `<Q>` は Shift+q で、`<q>` を上書きしない）、不正なキーはエラー |
 | TC-033-035, TC-092 | P1 | `src/config/mod.rs` | Config ソース優先順位 — ファイルがデフォルトを上書き、`XRPL_RPC_SERVER` 環境変数がファイルを上書き、XDG 解決、`~/.config` フォールバック |
 | TC-036 | P2 | `src/config/keybindings.rs` | Config 検証 — 不正なキーシーケンス形式 |
 | TC-037 | P0 | `src/network.rs` | Network::default — Mainnet である（enum の `#[default]`。自動テストなし） |
@@ -188,6 +188,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-372 | P1 | `src/xrpl/poll.rs` | `run_command` は各読み取りコマンドを自分の RPC に振り分け、ノードエラーをそのコマンドのラベルで報告する（`run_command_routes_each_read_to_its_rpc_and_label`）: `account_info`、`book_offers`、`account_nfts`、`account_lines`、`account_objects`、`account_tx`（最初のページと `TxHistoryMore`）。署名アカウント必須の読み取り（`account_offers`、`account_escrows`）は、資格情報がなければ「no signing credential」で拒否し RPC を発行しない。アカウントなしの `PaymentQuote` と鍵生成は、RPC なしで自分のアクションを返す |
 | TC-373 | P2 | `src/app.rs` | `poll_command_for` は poll タスクが担うアクションだけを、それぞれ自分のコマンドとして転送する（`poll_command_for_forwards_only_poll_task_actions`）。デバウンス付きのリフレッシュ（`RefreshAccount` など）や無関係なアクションは転送しない |
 | TC-374 | P1 | `src/flare_cmd.rs` | Flare サブコマンドは、何かがネットワークに届く前に拒否する（`run_flare_command_refuses_before_any_network_io`）: ペアにならない XRPL / Flare ネットワークの組（`fxrp-redeem`、`sa-call`、`fxrp-execute`。読み取り専用の `sa-status` は検査しない）、次に不正な XRPL トランザクションハッシュ、次に署名コマンドでの平文 http の Flare RPC。コマンド本体は live の Flare ノードが必要で、TC-337、TC-341 とそこに記録した CLI スモーク実行が担う |
+| TC-375 | P1 | `src/config/mod.rs` | config.toml のパースエラーは行・列とメッセージを示すが、seed やニーモニックを含みうる該当行は表示しない（`config_parse_error_does_not_echo_secret`） |
 | TC-367 | P0 | `src/components/panels/wallet.rs` | `fxrp_mint_composer_contract`（プリフィルの部分）: FXRP Mint コンポーザは署名者自身の personal account をプリフィルし、"your Smart Account personal account" の注記付きで全桁を表示する。別の XRPL アカウントの読み取り、または 300 s より古い読み取りの場合は recipient を空のままにする（R-019 / S-019） |
 | TC-300 | P0 | `src/xrpl/txspec/identity.rs` | Identity ファミリーのフィールド検証テーブル: CredentialType 64/65 バイト、URI 128/129、DID フィールド 256/257、少なくとも 1 つ必要なルール、Oracle の id / provider / asset class / series 10/11、domain id（長さ、hex、ゼロハッシュ）、AcceptedCredentials 10/11 |
 | TC-301 | P0 | `src/xrpl/txspec/mpt.rs` | MPT ファミリーのフィールド検証テーブル: TransferFee 50000/50001、AssetScale 255/256、MaximumAmount 0 / 1 / i64::MAX / +1、metadata 1024/1025、id 47/48/49、transfer-fee / domain / lock-unlock の組み合わせ |
@@ -242,7 +243,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-147 | P1 | `src/xrpl/safe_http.rs` | `fetch_via` は 4 MiB 超をヘッダとストリーム受信バイトの両方で拒否する |
 | TC-148 | P2 | `src/xrpl/dunl.rs` | dUNL パースのエラー経路 — blob/base64/JSON/sequence/expiration の欠落 |
 | TC-149 | P2 | `src/xrpl/dunl.rs` | dUNL expiration の固定 — ripple epoch の UTC 文字列が正確に一致する |
-| TC-150 | P1 | `src/uninstall.rs` | `is_safe_uninstall_dir` の HOME ガード分岐と、`perform_self_uninstall` が安全なディレクトリを削除すること |
+| TC-150 | P1 | `src/uninstall.rs` | `is_safe_uninstall_dir` の HOME ガード分岐と、`perform_self_uninstall` が安全なディレクトリを削除すること（シンボリックリンクの config/data ディレクトリはリンク先も、config.toml を読んだディレクトリも含む） |
 | TC-151 | P2 | `src/components/panels/ledger_objects.rs` | `LedgerObjectFilter::keep` が PayChannel/Escrow/Misc 行を分類する |
 | TC-152 | P2 | `src/components/shared/tx_detail/format.rs` | `format_value` は長いオブジェクトを文字境界で切り詰める(マルチバイト安全) |
 | TC-153 | P2 | `src/components/panels/tx_history.rs` | TxHistoryPanel — フィルタ入力は一致する行のみを描画する |
@@ -288,7 +289,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-192 | P1 | `src/xrpl/format.rs` | Quote のソース通貨 — Send max の prefix が優先、IOU の Amount は XRP が既定、XRP の Amount は非 XRP の prefix が必要、IOU の prefix には issuer が必要 |
 | TC-193 | P1 | `src/xrpl/format.rs` | Quote → Send max 指定 — 最安の代替、スリッページは切り上げ（drops / 有効数字 6 桁）、パスなし → Err |
 | TC-194 | P1 | `src/components/panels/wallet.rs` | Payment `p` — 不正なフォームは flash。有効なフォームは `PaymentQuote` をキューに積む（既定 100 bps）。QuoteOk で Send max を埋める。QuoteErr は flash |
-| TC-195 | P2 | `src/config/mod.rs` | ユーザーの `[keybindings.Splash]` はキーを追加し既定を上書き。未変更の既定は保持 |
+| TC-195 | P2 | `src/config/mod.rs` | ユーザーの `[keybindings.Splash]` はキーを追加し既定を上書き。未変更の既定は保持。`<Q>` と `<q>` は区別される |
 | TC-196 | P0 | `src/xrpl/cli_exec.rs` | CLI `send` — submit が拒否（`tefPAST_SEQ`）されたら Err を返す → 終了コード非 0 |
 | TC-197 | P1 | `src/signing.rs` | `validate_payment_input` — 宛先のチェックサム / X-address、正の金額、IOU の通貨+issuer、SendMax 指定（XRP→XRP は拒否、空 = なし） |
 | TC-198 | P1 | `src/components/panels/wallet.rs` | Payment プレビューと `s` の検証共有 — チェックサム不正 / Send max 不正はオレンジのままで、submit は flash 付きで拒否 |

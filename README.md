@@ -61,7 +61,7 @@ lazyxrp --self-uninstall          # prompts for confirmation
 lazyxrp --self-uninstall --yes    # skip confirmation
 ```
 
-That removes the current binary, `{name}.bak`, and the resolved config/data directories (same path rules as `Config::new`, including `LAZYXRP_*` overrides); a directory is deleted only when its path ends in a `lazyxrp*` directory, otherwise it is refused. A sibling `rp` is removed only when it is a symlink; a separately installed, non-symlink `rp` binary is left in place and must be removed manually.
+That removes the current binary, `{name}.bak`, and the resolved config/data directories (same path rules as `Config::new`, including `LAZYXRP_*` overrides); a directory is deleted only when its path ends in a `lazyxrp*` directory, otherwise it is refused. A symlinked config/data directory is removed together with its (equally guarded) target, and the directory `config.toml` was read from is removed even when `paths.config_dir` points elsewhere. A sibling `rp` is removed only when it is a symlink; a separately installed, non-symlink `rp` binary is left in place and must be removed manually.
 
 Manual alternatives:
 
@@ -154,7 +154,7 @@ rp <txid|r-address>
 rp --network testnet -t <txid|r-address>
 ```
 
-`install.sh` falls back to a `rp` → `lazyxrp` symlink if an older archive has no `rp` binary. When `INSTALL_DIR` is missing from `PATH`, the installer can append it to your shell profile (interactive prompt; auto under `CI=1` / `-q`).
+`install.sh` falls back to a `rp` → `lazyxrp` symlink if an older archive has no `rp` binary; an existing `rp` in the install dir that is not lazyxrp's is kept (with a warning). When `INSTALL_DIR` is missing from `PATH`, the installer can append it to your shell profile (interactive prompt; auto under `CI=1` / `-q`).
 
 ## Key Bindings
 

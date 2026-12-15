@@ -16,21 +16,21 @@ Publishing is a tag-driven automated release. `version` in `Cargo.toml` is the S
 - Workflows keep top-level `permissions` minimal (`contents: read`; cd.yml also `actions: read`), and only the jobs that need to write (auto-tag / publish-github-release / trigger-benchmark) escalate individually. Checkouts that do not push use `persist-credentials: false`.
 - `msrv`: `cargo +1.99 check --locked --all-targets`. When raising `rust-version` in `Cargo.toml`, update this job at the same time.
 
-**CD (publishing, [cd.yml](../.github/workflows/cd.yml) — triggered by tag push / workflow_dispatch):**
+**CD (publishing, [cd.yml](../.github/workflows/cd.yml) — triggered by a `v<x.y.z>` tag push / workflow_dispatch; every job is skipped unless the ref is a `v` tag):**
 
 | Job | What it does |
 |---|---|
 | `ci-gate` | Watches the CI run of the tagged commit until it completes; aborts the release if it is not green |
 | `build-binaries` | Builds 6 targets (macOS x86_64/arm64, Linux x86_64/aarch64/i686, Windows x86_64 MSVC) with `--locked --release`. `lazyxrp-<tag>-<os>-<arch>.tar.gz` + `.sha256` (bundles `rp`) |
 | `publish-github-release` | Attaches the full set of tarballs to the GitHub Release. Body = commit subjects since the previous tag (`git log`) + GitHub-generated notes (PR label categories in `.github/release.yml`) |
-| `publish-cargo` | `cargo package --locked` (verification without the token) → `cargo publish --locked --no-verify` (crates.io, `CARGO_REGISTRY_TOKEN`). The archive contents are determined by `include` in `Cargo.toml` (the crates.io allowlist) |
+| `publish-cargo` | Runs after `publish-github-release` (reversible step first). `cargo package --locked` (verification without the token) → `cargo publish --locked --no-verify` (crates.io, `CARGO_REGISTRY_TOKEN`). The archive contents are determined by `include` in `Cargo.toml` (the crates.io allowlist) |
 | `trigger-benchmark` | After a successful release, dispatches the Benchmark workflow with `gh workflow run Benchmark -R "$GITHUB_REPOSITORY" --ref v<version>` (`-R` is explicit because this job has no checkout). It does not wait on `workflow_run`: it failed to fire 5 times in a row (v0.2.3–v0.2.7) for a GITHUB_TOKEN-originated CD |
 
-**Manual fallback:** only when the automated path is broken, `mise run tag-push` (the 4 gates lint / test / doc / audit → create and push the `v<version>` tag; the tag push itself starts `cd.yml`).
+**Manual fallback:** only when the automated path is broken, `mise run tag-push` (requires main, a clean worktree and HEAD = origin/main; the 4 gates lint / test / doc / audit → create and push the `v<version>` tag; the tag push itself starts `cd.yml`).
 
 **Before a release (required if you changed the write path):** `mise run e2e-testnet` (`tests/testnet_e2e.rs`; confirms send / offer-create / offer-cancel / NFT mint → burn through to validated using the public faucet + testnet; the 2 tests run serially with `--test-threads=1`, about 40 s). If the testnet open-ledger fee spikes, simulate fails with `exceeds the requested tx limit`. Check with the `fee` RPC (fetch via `ctx_execute`) and substitute `LAZYXRP_E2E_NETWORK=devnet mise run e2e-testnet` (run note in docs/test.md). Not run in CI. In 0.3.0, every write was broken by a difference between mock and real-node `simulate` responses (TC-200).
 
-**Benchmark:** `benchmark.sh` (`--json` / `--ci` / `--fast`; `mise run bench` / `bench-fast` / `bench-ci`) runs build, check, test, clippy, doc, startup time (hyperfine), binary size (cargo-bloat) and `cargo --timings` independently, each with its own timeout (one failure stops the others only with `--ci`). `.github/workflows/benchmark.yml` is `workflow_dispatch` only (not run on main push / PR). `strict=true` on a manual dispatch passes `--ci`. Artifact `benchmark-results` (`benchmark-summary.json`, `benchmark.log`, `target/bloat-report.txt`, `target/timings-report.html`). `--json` is `{benchmarks:[{name,result,value,unit,message}], summary:{pass,fail,skip,timestamp}, cache_comparison}`, with `result` one of `PASS` / `FAIL` / `TIMEOUT` / `SKIP`.
+**Benchmark:** `benchmark.sh` (`--json` / `--ci` / `--fast`; `mise run bench` / `bench-fast` / `bench-ci`) runs build, check, test, clippy, doc, startup time (hyperfine), binary size (cargo-bloat) and `cargo --timings` independently, each with its own timeout (one failure stops the others only with `--ci`; with `--ci` a missing hyperfine / cargo-bloat is `FAIL`, not `SKIP`). `.github/workflows/benchmark.yml` is `workflow_dispatch` only (not run on main push / PR). `strict=true` on a manual dispatch passes `--ci`. Artifact `benchmark-results` (`benchmark-summary.json`, `benchmark.log`, `target/bloat-report.txt`, `target/timings-report.html`). `--json` is `{benchmarks:[{name,result,value,unit,message}], summary:{pass,fail,skip,timestamp}, cache_comparison}`, with `result` one of `PASS` / `FAIL` / `TIMEOUT` / `SKIP`.
 
 **Changelog:** for user-visible changes, add an entry under `## [Unreleased]` in `CHANGELOG.md` in the same commit as the change.
 

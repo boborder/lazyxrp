@@ -42,7 +42,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-017 | P1 | `src/xrpl/parse.rs` | book_offers — parse response into OfferRow vec |
 | TC-018 | P2 | `src/xrpl/parse.rs` | server_info/fee — parse response into summary structs |
 | TC-026 | P0 | `src/config/mod.rs` | Config::new — loads default keybindings (untouched `<q>` → Quit asserted in `user_keybindings_override_and_extend_defaults`, TC-195) |
-| TC-027-029,031-032 | P1 | `src/config/keybindings.rs` | parse_key_event — modifier composition, case insensitivity, invalid keys error |
+| TC-027-029,031-032 | P1 | `src/config/keybindings.rs` | parse_key_event — modifier composition, case-insensitive key names (an uppercase letter `<Q>` is Shift+q and does not override `<q>`), invalid keys error |
 | TC-033-035, TC-092 | P1 | `src/config/mod.rs` | Config source precedence — file overrides default, `XRPL_RPC_SERVER` env overrides file, XDG resolution, `~/.config` fallback |
 | TC-036 | P2 | `src/config/keybindings.rs` | Config validation — invalid key sequence format |
 | TC-037 | P0 | `src/network.rs` | Network::default — is Mainnet (`#[default]` on the enum; no automated test) |
@@ -188,6 +188,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-372 | P1 | `src/xrpl/poll.rs` | `run_command` routes each read command to its own RPC and reports a node error under that command's label (`run_command_routes_each_read_to_its_rpc_and_label`): `account_info`, `book_offers`, `account_nfts`, `account_lines`, `account_objects`, `account_tx` (first page and `TxHistoryMore`); the signing-account reads (`account_offers`, `account_escrows`) refuse with "no signing credential" and make no RPC without one; `PaymentQuote` without an account and key generation answer with their own action without any RPC |
 | TC-373 | P2 | `src/app.rs` | `poll_command_for` forwards only the actions the poll task serves, each as its own command (`poll_command_for_forwards_only_poll_task_actions`); the debounced refreshes (`RefreshAccount`, …) and unrelated actions are not forwarded |
 | TC-374 | P1 | `src/flare_cmd.rs` | A Flare subcommand refuses before anything reaches the network (`run_flare_command_refuses_before_any_network_io`): an XRPL / Flare network pair that does not pair (`fxrp-redeem`, `sa-call`, `fxrp-execute`; read-only `sa-status` is not checked), then a malformed XRPL transaction hash, then a plain-http Flare RPC for a signing command. The command bodies themselves need a live Flare node and are covered by TC-337, TC-341 and the CLI smoke runs recorded there |
+| TC-375 | P1 | `src/config/mod.rs` | A config.toml parse error reports line/column and message but never echoes the offending line, which may hold a seed or mnemonic (`config_parse_error_does_not_echo_secret`) |
 | TC-367 | P0 | `src/components/panels/wallet.rs` | `fxrp_mint_composer_contract` (prefill part): the FXRP Mint composer prefills the signer's own personal account and renders it in full with the "your Smart Account personal account" note; a read for another XRPL account or one older than 300 s leaves the recipient empty (R-019 / S-019) |
 | TC-300 | P0 | `src/xrpl/txspec/identity.rs` | Identity family field validation tables: CredentialType 64/65 bytes, URI 128/129, DID fields 256/257, at-least-one rules, Oracle id / provider / asset class / series 10/11, domain id (length, hex, zero hash), AcceptedCredentials 10/11 |
 | TC-301 | P0 | `src/xrpl/txspec/mpt.rs` | MPT family field validation tables: TransferFee 50000/50001, AssetScale 255/256, MaximumAmount 0 / 1 / i64::MAX / +1, metadata 1024/1025, id 47/48/49, transfer-fee / domain / lock-unlock combinations |
@@ -242,7 +243,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-147 | P1 | `src/xrpl/safe_http.rs` | `fetch_via` rejects >4 MiB by header and by streamed bytes |
 | TC-148 | P2 | `src/xrpl/dunl.rs` | dUNL parse error paths — missing blob/base64/JSON/sequence/expiration |
 | TC-149 | P2 | `src/xrpl/dunl.rs` | dUNL expiration pin — exact ripple-epoch UTC string |
-| TC-150 | P1 | `src/uninstall.rs` | `is_safe_uninstall_dir` HOME guard branches + `perform_self_uninstall` removes safe dirs |
+| TC-150 | P1 | `src/uninstall.rs` | `is_safe_uninstall_dir` HOME guard branches + `perform_self_uninstall` removes safe dirs, including the target of a symlinked config/data dir and the dir config.toml was read from |
 | TC-151 | P2 | `src/components/panels/ledger_objects.rs` | `LedgerObjectFilter::keep` classifies PayChannel/Escrow/Misc rows |
 | TC-152 | P2 | `src/components/shared/tx_detail/format.rs` | `format_value` truncates long objects on char boundaries (multibyte safe) |
 | TC-153 | P2 | `src/components/panels/tx_history.rs` | TxHistoryPanel — filter input renders matching rows only |
@@ -288,7 +289,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-192 | P1 | `src/xrpl/format.rs` | Quote source currency — Send max prefix wins, IOU Amount defaults to XRP, XRP Amount needs non-XRP prefix, IOU prefix needs issuer |
 | TC-193 | P1 | `src/xrpl/format.rs` | Quote → Send max spec — cheapest alternative, slippage rounded up (drops / 6 sig. digits), no path → Err |
 | TC-194 | P1 | `src/components/panels/wallet.rs` | Payment `p` — invalid form flashes; valid form queues `PaymentQuote` (default 100 bps); QuoteOk fills Send max; QuoteErr flashes |
-| TC-195 | P2 | `src/config/mod.rs` | User `[keybindings.Splash]` adds keys and overrides defaults; untouched defaults kept |
+| TC-195 | P2 | `src/config/mod.rs` | User `[keybindings.Splash]` adds keys and overrides defaults; untouched defaults kept; `<Q>` and `<q>` stay distinct |
 | TC-196 | P0 | `src/xrpl/cli_exec.rs` | CLI `send` — rejected submit (`tefPAST_SEQ`) returns Err → non-zero exit |
 | TC-197 | P1 | `src/signing.rs` | `validate_payment_input` — destination checksum / X-address, positive amount, IOU currency+issuer, SendMax spec (XRP→XRP rejected, blank = none) |
 | TC-198 | P1 | `src/components/panels/wallet.rs` | Payment preview + `s` share validation — bad checksum / bad Send max stay orange and submit refuses with flash |
