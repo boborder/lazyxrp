@@ -211,4 +211,4 @@ New global binding: `config.default.toml` + `Action` + `app.rs` dispatch; docume
 
 ## 8. Agent prompt (when drawing TUI)
 
-Royal-blue ratatui dashboard. Rounded panels. Focus = dodger-blue border + cornflower title; idle = slate. Selected row = white on royal. Hashes turquoise. Bid/in green, ask/out crimson. Status: reversed ONLINE/OFFLINE/CONNECTING chip left; reversed network name right (crimson on mainnet/xahau, orange otherwise). Tabs: `1 󰖟 Overview` … `4 󰒍 Assets`. Spinner `⠋` in accent. Valid composer line green `▸`; incomplete orange. Never black text on blue fills — use slate `#0F172A`.
+Royal-blue ratatui dashboard. Rounded panels. Focus = dodger-blue border + cornflower title; idle = slate. Selected row = white on royal. Hashes turquoise. Bid/in green, ask/out crimson. Status: reversed ONLINE/OFFLINE/CONNECTING/STALE chip left; reversed network name right (crimson on mainnet/xahau, orange otherwise). Tabs: `1 󰖟 Overview` … `4 󰒍 Assets`. Spinner `⠋` in accent. Valid composer line green `▸`; incomplete orange. Never black text on blue fills — use slate `#0F172A`.

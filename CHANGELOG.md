@@ -8,6 +8,21 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 - The status-bar price label shows the ticker (`XRP/RLUSD`) again; 0.11.0 showed the 40-char hex currency code for currencies longer than 3 characters.
 - The price poll now respects the RPC backoff like the other polls.
+- In a type-to-confirm prompt, one `Esc` returns to the form (it took two).
+- A Payment quote that arrives after the destination, amount or IOU changed is ignored instead of filling the stale form.
+- Clearing DisableMaster no longer asks to type `DISABLE` (setting it still does); an unedited prefilled AccountSet Domain is not re-sent.
+- Wallet flash messages are also shown while the account is loading or unfunded.
+- `-x sa-vault` / `sa-memo` / `sa-call` print the XRPL hash and wait for validation (unless `--no-wait`), as documented.
+- Each Flare JSON-RPC call now times out after 30 s instead of hanging.
+- The status bar's bid and ask were swapped; offers selling XRP are now the ask and offers buying XRP the bid (bid ≤ ask).
+- The order-book Price column is quote currency per XRP on both sides (it flipped unit by side).
+- TX detail shows known fields a typed section skipped (Payment Flags / SendMax / DeliverMin / Memos / SourceTag / InvoiceID / LastLedgerSequence, NFT offer Flags…) without showing any field twice; MPT amounts are no longer shown as XRP, AccountSet Domain and hex text fields are decoded, CredentialCreate Expiration is a date.
+- MPToken / MPTokenIssuance object rows show their amounts and issuance ID.
+- NFT, trust line, account object and offer lists fetch every page (`marker`, up to the page cap) instead of only the first.
+- XChain bridge issues written as a ticker (`RLUSD:…`) and as the 40-hex code are treated as the same currency.
+- `--wait`: a `tx` lookup failure other than `txnNotFound` past LastLedgerSequence is reported as "outcome unknown … check hash" instead of "expired"; the wait limit is 500 s (was 300 s).
+- `-x send` to the signing account itself is refused ("destination matches source account"), as in the TUI.
+- Offer / AMM amount specs accept lowercase currency codes (`usd` → `USD`, `xrp` = XRP); a token amount with a huge whole part fails with "amount overflow".
 
 ### Changed
 
@@ -18,6 +33,12 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - Dependencies: `serde` 1.0.229 → 1.0.230 (1.0.229 was yanked), `alloy` 2.7 → 2.8, GitHub Actions group bump; mise tools `rust` 1.100.1, `cargo-deny` 0.22.3, `vhs` 2.0.0, and `mise.lock` now also locks `hyperfine` / `vhs` for linux-x64.
 - `package.homepage` is removed from `Cargo.toml` (it duplicated `repository`).
 - Payment quote and submit share one IOU spec, so a half-set currency/issuer can no longer be quoted as XRP.
+- While a TUI write awaits its result, every new write is refused ("already submitted · waiting for its result"), not only an identical one.
+- Declining the mainnet `[y/N]` prompt (or stdin EOF) now exits non-zero with "cancelled: transaction not signed" (was exit 0).
+- `sa-vault` / `sa-memo` / `sa-call` print the bare transaction hash (no `· fee N drops`).
+- The missing-credential error now names `XRPL_SEED`, `XRPL_MNEMONIC` or config `[xrpl.signing]` only.
+- `-x fxrp-execute` prints a runnable `lazyxrp -x fxrp-execute <tx> --round <N> [--data 0x…]` when the mint is delayed or the send fails.
+- Pasting into a Payment / AccountSet row drops whitespace and refuses the whole paste if any other character is invalid for the field ("paste rejected"); before, invalid characters were silently dropped (`1e5` became `15`).
 
 ## [0.11.0] - 2026-12-08
 

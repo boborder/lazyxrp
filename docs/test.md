@@ -49,7 +49,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-038-040 | P0 | `src/network.rs` | Network::from_str — roundtrip mainnet/testnet/devnet, case-insensitive, unknown errors |
 | TC-041 | P1 | `src/network.rs` | Network::is_production — correct boolean |
 | TC-042 | P0 | `src/config/mod.rs` | `XRPL_NETWORK` overrides the file's network in `Config::new` (trimmed, e.g. `" testnet"`); unparsable non-empty values fail closed with an error |
-| TC-043/TC-044 | P0 | `src/lib.rs` | resolve_rpc_url/resolve_ws_url — precedence CLI > env > config file > network default (CLI `--ws-server` beats env) |
+| TC-043/TC-044 | P0 | `src/lib.rs`, `src/config/mod.rs` | resolve_rpc_url/resolve_ws_url — precedence CLI > merged config > network default (`lib.rs`); env layered over the config file by `Config::new` (`xrpl_env_and_file_merge`, `config/mod.rs`), so CLI `--ws-server` beats env |
 | TC-045-046 | P1 | `src/signing.rs` | credential_from_secrets — none / seed / mnemonic / both-rejected outcome matrix |
 | TC-047 | P1 | `src/signing.rs` | prompt_production_confirmation — testnet/devnet skips |
 | TC-048 | P2 | `src/signing.rs` | prompt_production_confirmation — --yes skips on mainnet |
@@ -93,7 +93,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-102 | P1 | `src/xrpl/client.rs` | Rate-limited RPC errors retryable; permanent XRPL errors not; transient node errors are retried by their `error` token as a real node words them (`tooBusy`, `noNetwork`, `noCurrent`, `noClosed`, `failedToForward`, `amendmentBlocked`), not by the message text |
 | TC-103 | P2 | `src/xrpl/ws.rs`, `src/components/shared/fps.rs` | Duplicate ledger-close emits one trigger; FPS counts draws not ticks |
 | TC-227 | P1 | `src/xrpl/ws.rs` | Local WebSocket fixture (real rippled frame shapes): subscribe has account + `ledger` stream; ledger close → `XrplLedgerClose` + one poll trigger (duplicate dropped); account tx → `XrplAccountTx`; server close → reconnect + resubscribe; cancel stops the task |
-| TC-228 | P1 | `src/components/panels/wallet.rs` | Double-submit guard: identical write params refused (flash) until that write's Ok/Err arrives; different params or a retry after the result go through |
+| TC-228 | P1 | `src/components/panels/wallet.rs` | Double-submit guard: any new write (same or different params) is refused (flash) while a write awaits its Ok/Err; a retry after the result goes through |
 | TC-229 | P2 | `src/xrpl/client.rs` | `account_offers` follows `marker` across pages (local JSON-RPC) until none is returned |
 | TC-230 | P1 | `src/xrpl/client.rs` | `simulate` request carries no JSON nulls (Direct Mint memo built by xrpl-rust has `MemoFormat: null`; rippled rejects it) |
 | TC-231 | P1 | `src/flare.rs` | C3 `executeDirectMinting` selector = deployed `0x78d0299e` (`IXRPPayment.Proof`); a real Coston2 DA `{response, proof}` answer decodes (and its `{data, merkleProof}` alias encodes identically); malformed / old hex-`response` shape rejected |
@@ -141,7 +141,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-323 | P0 | `src/xrpl/txspec/xchain.rs` | Signed blob per XChain type decodes with distinct Sequence 41 / Fee 13 / LastLedgerSequence 987654 and the bridge object |
 | TC-324 | P1 | `src/xrpl/txspec/xchain.rs` | Builder applies the crate model rules: CreateBridge / ModifyBridge signer must be a door account |
 | TC-325 | P0 | `src/xrpl/txspec/xchain.rs` | Typed confirm phrases: `BRIDGE` (CreateBridge), `COMMIT` (XChainCommit / AccountCreateCommit), `CLAIM` (XChainClaim); none on Modify / CreateClaimID |
-| TC-329 | P1 | `src/coverage.rs` | Covered by TC-248 (every Spec type, incl. the 6 XChain types, has a tx_detail parser); the separate test was removed as a duplicate |
+| TC-329 | P1 | `src/components/shared/tx_detail/parsers.rs` | `xchain_detail_shows_flat_bridge`: XChain types show the bridge in the flat `lockDoor,lockIssue,issueDoor,issueIssue` form; parser registration for every Spec type is TC-248 |
 | TC-326 | P2 | `src/xrpl/txspec/xchain.rs` | `-x tx` `Field=value` parsing resolves `XChainBridge` / `XChainClaimID` case-insensitively |
 | TC-327 | P0 | `src/xrpl/txspec/xchain.rs` | Generic submit of XChainCommit vs local RPC mock: invalid bridge never reaches RPC; `server_info` → `account_info` → `simulate` → `submit`, bridge + normalised claim id in simulate request and signed blob |
 | TC-328 | P1 | `src/xrpl/txspec/xchain.rs` | IOU bridge (issued-currency issues) signs and decodes |
@@ -297,7 +297,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-201 | P1 | `src/xrpl/cli_exec.rs` | `faucet` — testnet/devnet URLs only (mainnet/xahau refused); POSTs `destination`, reports amount + hash; response naming another address → Err |
 | TC-202 | P1 | `src/xrpl/cli_exec.rs` | CLI write wait — polls `tx` until validated (`tes` → Ok, `tec` → Err with code); not found after validated ledger > LLS → Err (expired); node that never advances / omits `validated_ledger` → Err (timed out, 5 min cap) |
 | TC-203 | P0 | `src/network.rs`, `src/xrpl/cli_exec.rs`, `src/xrpl/submit.rs` | Endpoint `network_id` must match the selected network before signing (mainnet omits = 0); mainnet node under `--network testnet` refused after `server_info` only (CLI); devnet session on a testnet node refused (TUI) |
-| TC-204 | P0 | `src/xrpl/parse.rs`, `src/xrpl/submit.rs` | simulate `Sequence` ≠ request or `LastLedgerSequence` ≤ / > `ledger_index + 100` → refused before signing (all write paths) |
+| TC-204 | P0 | `src/xrpl/parse.rs`, `src/xrpl/submit.rs` | simulate `Sequence` ≠ request or `LastLedgerSequence` ≤ `ledger_index` or > `ledger_index + 100` → refused before signing (all write paths) |
 | TC-205 | P0 | `src/flare.rs` | FXRP C2 Core Vault: signed only on exact match with `expected_core_vault`; mismatch / unset → refused |
 | TC-206 | P1 | `src/xrpl/format.rs` | Quote picks only alternatives in requested Send max currency/issuer; mismatch → Err; XRP slippage overflow → Err (TC-193 extended) |
 | TC-207 | P1 | `src/signing.rs`, `src/xrpl/submit.rs` | Submitted tx hash = SHA-512Half(`TXN\0` ‖ blob), independent vector; node-reported hash ignored |
@@ -367,7 +367,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 
 **Run note (2026-10-16):** on testnet, 12 attempts stopped at the first write's simulate with `[XRPL-11] Fee of … exceeds the requested tx limit of 100`. Cause measured, not in lazyxrp: the `fee` RPC reported `open_ledger_fee` 6509–27343 drops (base 10, `load_factor` ≈ 501, ledger 5651 txs vs expected 4953), and a bare `simulate` of an AccountSet sent outside lazyxrp fails identically; `simulate` ignores `fee_mult_max`, so only an explicit `Fee` passes. Re-run on **devnet** (quiet, open-ledger fee 1 drop) via `LAZYXRP_E2E_NETWORK=devnet mise run e2e-testnet`. Run in parallel, the mint got `telCAN_NOT_QUEUE` once, so the task now passes `--test-threads=1`; the full task then passed (2 passed, 40 s): send / offer-create / offer-cancel and NFT mint → `nfts` → burn → `nfts` empty, every write `Validated: tesSUCCESS`. Earlier single-test run: mint `75786BFA29DC04B4834F15546D3EB7112CE5D6B09882E7B85078E7769C1FEB62`, burn `B3DC83C16DFFC498704D90204251590B3D9D6A02C2187E717C06F754338C41D9`. Only NFT Mint/Burn are live-verified; the other spec families are offline-tested only. Known gap: under heavy fee escalation the app cannot simulate (no `Fee` is supplied to `simulate`).
 
-**AMM (manual, 2026-10-11):** pool XRP/TST created on testnet by a throwaway xrpl.js script (lazyxrp has no AMMCreate). CLI `-x amm-deposit XRP:1000000 TST:<iss>:10` and `-x amm-withdraw XRP TST:<iss> --lp 1000`, then TUI composer `d` (deposit, Amount2 limited the XRP side to 0.5 XRP) and `w` with empty LP (withdraw all; the sole LP's withdrawal deleted the pool): all `tesSUCCESS`.
+**AMM (manual, 2026-10-11):** pool XRP/TST created on testnet by a throwaway xrpl.js script (lazyxrp had no AMMCreate at the time; it has one now). CLI `-x amm-deposit XRP:1000000 TST:<iss>:10` and `-x amm-withdraw XRP TST:<iss> --lp 1000`, then TUI composer `d` (deposit, Amount2 limited the XRP side to 0.5 XRP) and `w` with empty LP (withdraw all; the sole LP's withdrawal deleted the pool): all `tesSUCCESS`.
 
 **FXRP C2 + C3 (manual, 2026-10-11, XRPL testnet + Coston2):** config `[flare] network = "coston2"`, `[flare.fassets] execute = true`, `expected_core_vault = "rDhpmiPq4BVBDWMVdSrmkgt8thKyRzGV1p"`, `FLARE_EVM_KEY` = executor `0xeD50…2C98`.
 

@@ -49,7 +49,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-038-040 | P0 | `src/network.rs` | Network::from_str — mainnet/testnet/devnet のラウンドトリップ、大文字小文字非依存、不明はエラー |
 | TC-041 | P1 | `src/network.rs` | Network::is_production — 正しい真偽値 |
 | TC-042 | P0 | `src/config/mod.rs` | `Config::new` で `XRPL_NETWORK`（空白トリム後、例: `" testnet"`）がファイルの network を上書きする。非空のパース不能値はエラーで fail closed する |
-| TC-043/TC-044 | P0 | `src/lib.rs` | resolve_rpc_url/resolve_ws_url — 優先順位 CLI > 環境変数 > 設定ファイル > ネットワークのデフォルト（CLI の `--ws-server` は環境変数に勝つ） |
+| TC-043/TC-044 | P0 | `src/lib.rs`, `src/config/mod.rs` | resolve_rpc_url/resolve_ws_url — 優先順位 CLI > マージ済み設定 > ネットワークのデフォルト（`lib.rs`）。環境変数は `Config::new` が設定ファイルの上に重ねる（`xrpl_env_and_file_merge`、`config/mod.rs`）ので、CLI の `--ws-server` は環境変数に勝つ |
 | TC-045-046 | P1 | `src/signing.rs` | credential_from_secrets — none / seed / mnemonic / 両方指定は拒否、の結果マトリクス |
 | TC-047 | P1 | `src/signing.rs` | prompt_production_confirmation — testnet/devnet ではスキップ |
 | TC-048 | P2 | `src/signing.rs` | prompt_production_confirmation — --yes で mainnet でもスキップ |
@@ -93,7 +93,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-102 | P1 | `src/xrpl/client.rs` | レート制限された RPC エラーは再試行可能。恒久的な XRPL エラーは再試行しない。一時的なノードエラーは、実際のノードの言い回しのまま `error` トークンで再試行する（`tooBusy`、`noNetwork`、`noCurrent`、`noClosed`、`failedToForward`、`amendmentBlocked`）。メッセージ文面では判定しない |
 | TC-103 | P2 | `src/xrpl/ws.rs`, `src/components/shared/fps.rs` | 重複した ledger-close は 1 回だけトリガーを出す。FPS は tick ではなく描画を数える |
 | TC-227 | P1 | `src/xrpl/ws.rs` | ローカル WebSocket フィクスチャ（実際の rippled フレーム形状）: subscribe は account + `ledger` ストリームを含む。ledger close → `XrplLedgerClose` + poll トリガー 1 回（重複は破棄）。account tx → `XrplAccountTx`。サーバーによる close → 再接続 + 再 subscribe。cancel でタスクが止まる |
-| TC-228 | P1 | `src/components/panels/wallet.rs` | 二重 submit ガード: 同一の書き込みパラメータは、その書き込みの Ok/Err が届くまで拒否される（flash）。パラメータが異なる場合、または結果後の再試行は通る |
+| TC-228 | P1 | `src/components/panels/wallet.rs` | 二重 submit ガード: 書き込みが Ok/Err を待っている間は、パラメータが同じでも異なっても新しい書き込みは拒否される（flash）。結果後の再試行は通る |
 | TC-229 | P2 | `src/xrpl/client.rs` | `account_offers` は `marker` が返らなくなるまでページをまたいで追跡する（ローカル JSON-RPC） |
 | TC-230 | P1 | `src/xrpl/client.rs` | `simulate` リクエストに JSON null を含めない（xrpl-rust が作る Direct Mint の memo は `MemoFormat: null` を持ち、rippled に拒否される） |
 | TC-231 | P1 | `src/flare.rs` | C3 `executeDirectMinting` のセレクタ = デプロイ済みの `0x78d0299e`（`IXRPPayment.Proof`）。実際の Coston2 DA の `{response, proof}` 応答がデコードできる（`{data, merkleProof}` エイリアスも同一にエンコードされる）。不正な形／旧 hex-`response` の形は拒否される |
@@ -141,7 +141,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-323 | P0 | `src/xrpl/txspec/xchain.rs` | XChain type ごとの署名済み blob が、互いに異なる Sequence 41 / Fee 13 / LastLedgerSequence 987654 と bridge オブジェクトでデコードされる |
 | TC-324 | P1 | `src/xrpl/txspec/xchain.rs` | ビルダーは crate のモデルルールを適用する: CreateBridge / ModifyBridge の署名者は door アカウントでなければならない |
 | TC-325 | P0 | `src/xrpl/txspec/xchain.rs` | typed 確認フレーズ: `BRIDGE`（CreateBridge）、`COMMIT`（XChainCommit / AccountCreateCommit）、`CLAIM`（XChainClaim）。Modify / CreateClaimID にはなし |
-| TC-329 | P1 | `src/coverage.rs` | TC-248 でカバー（6 つの XChain type を含むすべての Spec type に tx_detail パーサーがある）。重複のため個別テストは削除 |
+| TC-329 | P1 | `src/components/shared/tx_detail/parsers.rs` | `xchain_detail_shows_flat_bridge`: XChain type は bridge を `lockDoor,lockIssue,issueDoor,issueIssue` の平坦な形で表示する。すべての Spec type のパーサー登録は TC-248 |
 | TC-326 | P2 | `src/xrpl/txspec/xchain.rs` | `-x tx` の `Field=value` パースは `XChainBridge` / `XChainClaimID` を大文字小文字を区別せず解決する |
 | TC-327 | P0 | `src/xrpl/txspec/xchain.rs` | ローカル RPC モックに対する XChainCommit の汎用 submit: 不正な bridge は RPC に到達しない。`server_info` → `account_info` → `simulate` → `submit`、bridge と正規化済み claim id が simulate リクエストと署名済み blob に入る |
 | TC-328 | P1 | `src/xrpl/txspec/xchain.rs` | IOU bridge（issued currency の issue）が署名・デコードできる |
@@ -297,7 +297,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-201 | P1 | `src/xrpl/cli_exec.rs` | `faucet` — testnet/devnet の URL のみ（mainnet/xahau は拒否）。`destination` を POST し、金額 + ハッシュを報告。別アドレスを示すレスポンス → Err |
 | TC-202 | P1 | `src/xrpl/cli_exec.rs` | CLI 書き込み待機 — validated になるまで `tx` をポーリング（`tes` → Ok、`tec` → コード付き Err）。validated ledger が LLS を超えても見つからない → Err（期限切れ）。進まない / `validated_ledger` を返さないノード → Err（タイムアウト、上限 5 分） |
 | TC-203 | P0 | `src/network.rs`, `src/xrpl/cli_exec.rs`, `src/xrpl/submit.rs` | エンドポイントの `network_id` は署名前に選択ネットワークと一致必須（メインネットは省略 = 0）。`--network testnet` 下のメインネットノードは `server_info` のみで拒否（CLI）。testnet ノード上の devnet セッションは拒否（TUI） |
-| TC-204 | P0 | `src/xrpl/parse.rs`, `src/xrpl/submit.rs` | simulate の `Sequence` がリクエストと不一致、または `LastLedgerSequence` が `ledger_index + 100` 以下 / 超過 → 署名前に拒否（全書き込み経路） |
+| TC-204 | P0 | `src/xrpl/parse.rs`, `src/xrpl/submit.rs` | simulate の `Sequence` がリクエストと不一致、または `LastLedgerSequence` が `ledger_index` 以下または `ledger_index + 100` 超 → 署名前に拒否（全書き込み経路） |
 | TC-205 | P0 | `src/flare.rs` | FXRP C2 Core Vault: `expected_core_vault` と完全一致の場合のみ署名。不一致 / 未設定 → 拒否 |
 | TC-206 | P1 | `src/xrpl/format.rs` | Quote は要求された Send max の通貨/issuer の代替のみ採用。不一致 → Err。XRP スリッページのオーバーフロー → Err（TC-193 の拡張） |
 | TC-207 | P1 | `src/signing.rs`, `src/xrpl/submit.rs` | 送信 tx ハッシュ = SHA-512Half(`TXN\0` ‖ blob)、独立したベクタで検証。ノード報告のハッシュは無視 |
@@ -367,7 +367,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 
 **実行メモ（2026-10-16）:** testnet で、12 回の試行がすべて最初の書き込みの simulate で `[XRPL-11] Fee of … exceeds the requested tx limit of 100` により停止した。原因は計測済みで lazyxrp には起因しない: `fee` RPC は `open_ledger_fee` 6509–27343 drops（base 10、`load_factor` ≈ 501、ledger は 5651 tx に対し想定 4953）を報告し、lazyxrp の外から送った AccountSet の素の `simulate` も同じ失敗をする。`simulate` は `fee_mult_max` を無視するため、明示的な `Fee` を指定したときだけ通る。**devnet**（空いている、open-ledger fee 1 drop）で `LAZYXRP_E2E_NETWORK=devnet mise run e2e-testnet` により再実行した。並列実行すると mint が `telCAN_NOT_QUEUE` を 1 回受けたため、タスクは `--test-threads=1` を渡すようにした。その後タスク全体が成功した（2 passed、40 秒）: send / offer-create / offer-cancel と NFT mint → `nfts` → burn → `nfts` が空、すべての書き込みが `Validated: tesSUCCESS`。それ以前の単独テスト実行: mint `75786BFA29DC04B4834F15546D3EB7112CE5D6B09882E7B85078E7769C1FEB62`、burn `B3DC83C16DFFC498704D90204251590B3D9D6A02C2187E717C06F754338C41D9`。ライブ検証済みなのは NFT の Mint/Burn のみで、他の spec ファミリーはオフラインテストのみ。既知のギャップ: 手数料が大きくエスカレートしている状況では、アプリは simulate できない（`simulate` に `Fee` を渡していない）。
 
-**AMM（手動、2026-10-11）:** XRP/TST プールは使い捨ての xrpl.js スクリプトで testnet 上に作成した（lazyxrp には AMMCreate がない）。CLI `-x amm-deposit XRP:1000000 TST:<iss>:10` と `-x amm-withdraw XRP TST:<iss> --lp 1000`、続いて TUI コンポーザーの `d`（deposit。Amount2 により XRP 側は 0.5 XRP に制限された）と、LP を空にした `w`（全額 withdraw。唯一の LP の withdraw でプールが削除された）: すべて `tesSUCCESS`。
+**AMM（手動、2026-10-11）:** XRP/TST プールは使い捨ての xrpl.js スクリプトで testnet 上に作成した（当時の lazyxrp には AMMCreate がなかった。現在はある）。CLI `-x amm-deposit XRP:1000000 TST:<iss>:10` と `-x amm-withdraw XRP TST:<iss> --lp 1000`、続いて TUI コンポーザーの `d`（deposit。Amount2 により XRP 側は 0.5 XRP に制限された）と、LP を空にした `w`（全額 withdraw。唯一の LP の withdraw でプールが削除された）: すべて `tesSUCCESS`。
 
 **FXRP C2 + C3（手動、2026-10-11、XRPL testnet + Coston2）:** config は `[flare] network = "coston2"`、`[flare.fassets] execute = true`、`expected_core_vault = "rDhpmiPq4BVBDWMVdSrmkgt8thKyRzGV1p"`、`FLARE_EVM_KEY` = executor `0xeD50…2C98`。
 

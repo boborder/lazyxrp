@@ -61,7 +61,7 @@ lazyxrp --self-uninstall          # prompts for confirmation
 lazyxrp --self-uninstall --yes    # skip confirmation
 ```
 
-That removes the current binary, `{name}.bak`, and the resolved config/data directories (same path rules as `Config::new`, including `LAZYXRP_*` overrides). A sibling `rp` is removed only when it is a symlink; a separately installed, non-symlink `rp` binary is left in place and must be removed manually.
+That removes the current binary, `{name}.bak`, and the resolved config/data directories (same path rules as `Config::new`, including `LAZYXRP_*` overrides); a directory is deleted only when its path ends in a `lazyxrp*` directory, otherwise it is refused. A sibling `rp` is removed only when it is a symlink; a separately installed, non-symlink `rp` binary is left in place and must be removed manually.
 
 Manual alternatives:
 
@@ -217,15 +217,15 @@ Unknown keys are ignored with a warning on stderr. Non-`Splash` keybinding secti
 | `FLARE_FEEDS` | Flare feeds for Overview / Market (e.g. `FXRP/USD,FLR/USD`) |
 | `FLARE_FEED` | Legacy single-feed override |
 | `FLARE_EVM_KEY` | Flare EVM key (`[flare.fassets] execute=true` only): finalizes mints (`fxrp-execute`, composer `7`), `fxrp-redeem`, `fxrp-tag-*`. Not needed for reads, Smart Account instructions or sending the XRP |
-| `LAZYXRP_CONFIG` | Override config directory (`..` rejected) |
-| `LAZYXRP_DATA` | Override data directory |
+| `LAZYXRP_CONFIG` | Override config directory (a path containing `..` is ignored, as for `LAZYXRP_DATA` and `XDG_CONFIG_HOME`) |
+| `LAZYXRP_DATA` | Override data directory (`..` ignored) |
 | `LAZYXRP_LOG_LEVEL` | Default file log filter (`tracing` `EnvFilter`) |
 
 > **Security:** `--seed` / `--mnemonic` appear in process listings (`ps`) and shell history. Prefer `XRPL_SEED` / `XRPL_MNEMONIC`. lazyxrp **does not load `.env` files**: values from `.env.example` (or a copied local `.env`) must be exported by your shell or an external shell tool. **Never commit** `.env` (gitignored).
 
 ## Development
 
-From the repo root, use [`mise`](https://mise.jdx.dev/) (`mise run install` runs `./install.sh -q`) or plain Cargo:
+From the repo root, use [`mise`](https://mise.jdx.dev/) (`mise run install` sources `. ./install.sh -q` in the task shell) or plain Cargo:
 
 ```bash
 cargo fmt
