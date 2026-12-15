@@ -405,15 +405,15 @@ pub(crate) fn parse_book_offers_value(value: &Value) -> Vec<OfferRow> {
                 .unwrap_or("-")
                 .to_string();
             let is_drops = |side: &str| offer.get(side).is_some_and(Value::is_string);
-            // quality = TakerPays/TakerGets in raw units; XRP amounts are drops.
-            let scale = match (is_drops("TakerGets"), is_drops("TakerPays")) {
-                (true, false) => 1_000_000.0,
-                (false, true) => 1.0 / 1_000_000.0,
-                _ => 1.0,
-            };
+            // quality = TakerPays/TakerGets in raw units (XRP in drops); an XRP book's price
+            // is IOU per XRP whichever side the offer sells (as `book_offer_best_price`).
             let price = match quality.parse::<f64>() {
                 Ok(q) if q.is_finite() && q > 0.0 => {
-                    let scaled = q * scale;
+                    let scaled = match (is_drops("TakerGets"), is_drops("TakerPays")) {
+                        (true, false) => q * 1_000_000.0,
+                        (false, true) => 1_000_000.0 / q,
+                        _ => q,
+                    };
                     if scaled.is_finite() {
                         format!("{scaled:.6}")
                     } else {
@@ -621,6 +621,19 @@ pub(crate) fn book_offer_best_price(value: &Value, invert: bool) -> Option<f64> 
     price.is_finite().then_some(price)
 }
 
+/// `mpt_issuance_id` when the node supplies it, else Sequence (u32 BE) ‖ Issuer AccountID.
+fn mpt_issuance_id(issuance: &Value) -> Option<String> {
+    if let Some(id) = issuance.get("mpt_issuance_id").and_then(Value::as_str) {
+        return Some(id.to_string());
+    }
+    let seq = u32::try_from(issuance.get("Sequence")?.as_u64()?).ok()?;
+    let account =
+        xrpl::core::addresscodec::decode_classic_address(issuance.get("Issuer")?.as_str()?).ok()?;
+    let mut id = seq.to_be_bytes().to_vec();
+    id.extend(account);
+    Some(hex::encode_upper(id))
+}
+
 pub(crate) fn book_currency(currency: &str, issuer: Option<&str>) -> Value {
     if currency.eq_ignore_ascii_case("XRP") {
         json!({ "currency": "XRP" })
@@ -682,14 +695,16 @@ fn summarize_ledger_object(ledger_object_json: &Value) -> String {
             }
         }
         "Ticket" => format!("seq {}", json_u32(ledger_object_json, &["TicketSequence"])),
-        "MPToken" | "MPTokenIssuance" => {
-            let mid = json_str(ledger_object_json, &["MPTokenIssuanceID"]);
-            let raw_amt = ledger_object_json
-                .get("Amount")
-                .map(|v| v.to_string())
-                .unwrap_or_default();
-            format!("MPT · {mid} · {raw_amt}")
-        }
+        "MPToken" => format!(
+            "MPT · {} · {}",
+            json_str(ledger_object_json, &["MPTokenIssuanceID"]),
+            json_str(ledger_object_json, &["MPTAmount"]).max("0") // absent = 0
+        ),
+        "MPTokenIssuance" => format!(
+            "MPT · {} · {}",
+            mpt_issuance_id(ledger_object_json).unwrap_or_default(),
+            json_str(ledger_object_json, &["OutstandingAmount"]).max("0") // absent = 0
+        ),
         "PayChannel" => {
             let amt = format_amount(ledger_object_json.get("Amount"));
             if destination.is_empty() {
@@ -970,8 +985,8 @@ mod tests {
         assert_eq!(rows[0].taker_gets, "1.000000");
         assert_eq!(rows[0].taker_pays, "2 USD");
         assert_eq!(rows[1].price, "500000.000000");
-        // Ask side (gets IOU, pays drops): drops/IOU → XRP per IOU.
-        assert_eq!(rows[2].price, "2.000000");
+        // Gets IOU, pays drops: drops/IOU, inverted to IOU per XRP like the other side.
+        assert_eq!(rows[2].price, "0.500000");
         // IOU/IOU: no drops scaling.
         assert_eq!(rows[3].price, "0.500000");
         assert_eq!(rows[4].quality, "oops");
@@ -1381,7 +1396,14 @@ mod tests {
                         "LedgerEntryType": "MPToken",
                         "index": "MPT1",
                         "MPTokenIssuanceID": "001122",
-                        "Amount": "99"
+                        "MPTAmount": "99"
+                    },
+                    {
+                        "LedgerEntryType": "MPTokenIssuance",
+                        "index": "MPI1",
+                        "Issuer": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+                        "Sequence": 5,
+                        "OutstandingAmount": "1000"
                     },
                     {
                         "LedgerEntryType": "PayChannel",
@@ -1399,7 +1421,7 @@ mod tests {
             }
         });
         let rows = parse_account_objects_value(&v);
-        assert_eq!(rows.len(), 5);
+        assert_eq!(rows.len(), 6);
         assert_eq!(rows[0].ledger_type, "Check");
         assert_eq!(rows[0].index, "CHK1");
         assert_eq!(rows[0].detail, "→ rDest1 · 2.000000");
@@ -1410,15 +1432,21 @@ mod tests {
 
         assert_eq!(rows[2].ledger_type, "MPToken");
         assert_eq!(rows[2].index, "MPT1");
-        assert_eq!(rows[2].detail, "MPT · 001122 · \"99\"");
+        assert_eq!(rows[2].detail, "MPT · 001122 · 99");
 
-        assert_eq!(rows[3].ledger_type, "PayChannel");
-        assert_eq!(rows[3].index, "PC1");
-        assert_eq!(rows[3].detail, "→ rDestPC · 5.000000");
+        // Issuance ID = Sequence 5 (BE) ‖ genesis AccountID.
+        assert_eq!(
+            rows[3].detail,
+            "MPT · 00000005B5F762798A53D543A014CAF8B297CFF8F2F937E8 · 1000"
+        );
 
-        assert_eq!(rows[4].ledger_type, "Escrow");
-        assert_eq!(rows[4].index, "ES1");
-        assert_eq!(rows[4].detail, "→ rDestE · 1.000000");
+        assert_eq!(rows[4].ledger_type, "PayChannel");
+        assert_eq!(rows[4].index, "PC1");
+        assert_eq!(rows[4].detail, "→ rDestPC · 5.000000");
+
+        assert_eq!(rows[5].ledger_type, "Escrow");
+        assert_eq!(rows[5].index, "ES1");
+        assert_eq!(rows[5].detail, "→ rDestE · 1.000000");
     }
 
     /// TC-080, TC-081, TC-082: `parse_ripple_path_find` — alternatives with

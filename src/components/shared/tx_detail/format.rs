@@ -48,10 +48,23 @@ pub(crate) fn format_xrpl_amount_from_value(value: &Value) -> String {
 }
 
 fn is_amount_field(key: &str) -> bool {
+    // MPT counts are plain integers in token units, not drops.
+    const MPT_UNITS: [&str; 4] = [
+        "MaximumAmount",
+        "OutstandingAmount",
+        "MPTAmount",
+        "LockedAmount",
+    ];
     matches!(
         key,
-        "Fee" | "SendMax" | "DeliverMin" | "Balance" | "TakerGets" | "TakerPays"
-    ) || key.ends_with("Amount")
+        "Fee"
+            | "SendMax"
+            | "DeliverMin"
+            | "Balance"
+            | "TakerGets"
+            | "TakerPays"
+            | "delivered_amount"
+    ) || (key.ends_with("Amount") && !MPT_UNITS.contains(&key))
 }
 
 pub(crate) fn format_value(key: &str, value: &Value) -> String {
@@ -143,6 +156,10 @@ mod tests {
                 json!({"currency":"EUR","value":"50","issuer":"rsA2LpG"}),
                 "50 EUR (issuer: rsA2LpG)",
             ),
+            ("delivered_amount", json!("2500000"), "2.500000 XRP"),
+            ("MaximumAmount", json!("1000"), "1000"),
+            ("OutstandingAmount", json!("1000"), "1000"),
+            ("MPTAmount", json!("7"), "7"),
             ("Domain", json!("6578616d706c652e636f6d"), "example.com"),
             ("Domain", json!("zzzz"), "zzzz"),
             ("Memo", json!("hello"), "hello"),

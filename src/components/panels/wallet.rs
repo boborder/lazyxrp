@@ -346,8 +346,12 @@ pub struct WalletPanel {
     tick_size: String,
     transfer_rate: String,
     submit_flash: Option<SubmitFlash>,
-    /// Debug form of the last queued write; an identical one is refused until a result arrives.
+    /// Debug form of the last queued write; any new write is refused until a result arrives.
     pending_submit: Option<String>,
+    /// Form the last `PaymentQuote` was for (`payment_quote_key`).
+    quoted_payment: Option<String>,
+    /// Domain the AccountSet form opened with; an unchanged one is not re-sent.
+    domain_prefill: String,
     /// The open composer queued `pending_submit`: its Ok result may close it. Cleared when the
     /// user backs out, so a later composer is never closed by an earlier submit's result.
     submit_in_composer: bool,
@@ -383,6 +387,8 @@ impl Default for WalletPanel {
             transfer_rate: String::new(),
             submit_flash: None,
             pending_submit: None,
+            quoted_payment: None,
+            domain_prefill: String::new(),
             submit_in_composer: false,
             fxrp_direct_mint_at: None,
             smart_account_at: None,
@@ -483,7 +489,9 @@ impl Component for WalletPanel {
                 self.has_received_wallet_data = true;
             }
             Action::PaymentQuoteOk(spec) => {
-                if let Some(ComposerPhase::Payment { send_max, .. }) = &mut self.composer {
+                let fresh = self.quoted_payment.is_some()
+                    && self.quoted_payment == composer::payment_quote_key(self.composer.as_ref());
+                if fresh && let Some(ComposerPhase::Payment { send_max, .. }) = &mut self.composer {
                     *send_max = spec.clone();
                     self.set_submit_flash(SubmitFlash::Success(format!(
                         "Quote · Send max {spec} (incl. slippage) — review, then s"
@@ -543,6 +551,8 @@ impl Component for WalletPanel {
                 self.network = *net;
                 self.keygen_result = None;
                 self.has_received_wallet_data = false;
+                self.account = None;
+                self.submit_flash = None;
                 // Flare reads belong to the previous network's session; never submit from them.
                 self.fxrp_direct_mint = None;
                 self.fxrp_direct_mint_at = None;
@@ -599,6 +609,7 @@ impl Component for WalletPanel {
                 "loading...",
                 self.is_focused,
             );
+            self.render_flash_line(frame, area);
             self.render_composer(frame, area);
             self.render_keygen_popup(frame, area);
             return Ok(());
@@ -607,6 +618,7 @@ impl Component for WalletPanel {
         let Some(account) = self.account.as_ref() else {
             let msg = "account not found on this network (unfunded or deleted) — g new keys";
             render_empty(frame, area, "Wallet", msg, self.is_focused);
+            self.render_flash_line(frame, area);
             self.render_composer(frame, area);
             self.render_keygen_popup(frame, area);
             return Ok(());
@@ -692,17 +704,7 @@ impl Component for WalletPanel {
         )));
         frame.render_widget(Paragraph::new(summary), summary_area);
 
-        let note_line = self
-            .submit_flash
-            .as_ref()
-            .map(|f| match f {
-                SubmitFlash::Success(s) => {
-                    Line::from(Span::styled(s.clone(), theme::success_style()))
-                }
-                SubmitFlash::Error(s) => Line::from(Span::styled(s.clone(), theme::error_style())),
-            })
-            .unwrap_or_default();
-        frame.render_widget(Paragraph::new(note_line), hint);
+        frame.render_widget(Paragraph::new(self.flash_line()), hint);
 
         self.render_composer(frame, area);
         self.render_keygen_popup(frame, area);
@@ -711,6 +713,32 @@ impl Component for WalletPanel {
 }
 
 impl WalletPanel {
+    fn flash_line(&self) -> Line<'static> {
+        self.submit_flash
+            .as_ref()
+            .map(|f| match f {
+                SubmitFlash::Success(s) => {
+                    Line::from(Span::styled(s.clone(), theme::success_style()))
+                }
+                SubmitFlash::Error(s) => Line::from(Span::styled(s.clone(), theme::error_style())),
+            })
+            .unwrap_or_default()
+    }
+
+    /// Flash on the panel's last inner row, for bodies without their own hint row.
+    fn render_flash_line(&self, frame: &mut Frame, area: Rect) {
+        if self.submit_flash.is_none() || area.height < 3 {
+            return;
+        }
+        let row = Rect {
+            x: area.x + 1,
+            y: area.y + area.height - 2,
+            width: area.width.saturating_sub(2),
+            height: 1,
+        };
+        frame.render_widget(Paragraph::new(self.flash_line()), row);
+    }
+
     /// Flash a submit success; when `closes_composer`, also dismiss it and release keymap suppression.
     /// Only a composer that queued the in-flight submit closes: a composer the user re-opened
     /// after backing out of the submitted one stays put.
@@ -821,26 +849,46 @@ impl WalletPanel {
 
     /// Bracketed paste: inserted into the field being edited only. Characters go straight to
     /// the field (same per-row filters as typing), never through the key handlers, so pasted
-    /// text cannot trigger hotkeys; newlines and other control characters are dropped.
+    /// text cannot trigger hotkeys; newlines and other control characters are dropped. In the
+    /// filtered Payment/AccountSet rows, whitespace is dropped and any other rejected character
+    /// refuses the whole paste: keeping the rest would silently change the value (`1e5` → `15`).
     pub fn paste(&mut self, text: &str) {
         if !self.is_focused || !self.is_form_editing {
             return;
         }
         let chars = text.chars().filter(|c| !c.is_control());
+        let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        let mut rejected = false;
         if matches!(self.composer, Some(ComposerPhase::AccountSet)) {
-            for c in chars {
-                self.account_set_edit_keys(&KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+            let saved = (
+                self.domain.clone(),
+                self.tick_size.clone(),
+                self.transfer_rate.clone(),
+            );
+            for c in chars.filter(|c| !c.is_whitespace()) {
+                rejected |= !self.account_set_edit_keys(&key(c));
+            }
+            if rejected {
+                (self.domain, self.tick_size, self.transfer_rate) = saved;
+            }
+        } else if let Some(phase @ ComposerPhase::Payment { .. }) = &mut self.composer {
+            let saved = phase.clone();
+            for c in chars.filter(|c| !c.is_whitespace()) {
+                rejected |= !phase.payment_edit_key(&key(c));
+            }
+            if rejected {
+                *phase = saved;
+            }
+        } else {
+            if let Some(target) = self.edit_target() {
+                target.extend(chars);
             }
             return;
         }
-        if let Some(phase @ ComposerPhase::Payment { .. }) = &mut self.composer {
-            for c in chars {
-                phase.payment_edit_key(&KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
-            }
-            return;
-        }
-        if let Some(target) = self.edit_target() {
-            target.extend(chars);
+        if rejected {
+            self.set_submit_flash(SubmitFlash::Error(
+                "paste rejected · invalid character for this field".into(),
+            ));
         }
     }
 
@@ -870,9 +918,13 @@ impl WalletPanel {
 
     /// Esc: leave text editing, then the keygen result, then step the composer back one level.
     fn composer_esc(&mut self) -> Option<Action> {
+        // DangerConfirm is always "typing"; its prompt promises one Esc cancels.
+        let in_danger = matches!(self.composer, Some(ComposerPhase::DangerConfirm { .. }));
         if self.is_form_editing {
             self.is_form_editing = false;
-            return None;
+            if !in_danger {
+                return None;
+            }
         }
         if self.keygen_result.is_some() {
             self.keygen_result = None;
@@ -1249,7 +1301,8 @@ impl WalletPanel {
         None
     }
 
-    /// Refuse a write identical to one still awaiting its Ok/Err (double `s`, repeated confirm).
+    /// Refuse any write while one is still awaiting its Ok/Err: results carry no id, so with two
+    /// in flight the first result would release the guard for the second.
     /// Local validation failures (`*SubmitErr` built by the composer) only flash: they are not
     /// results of an in-flight write, so they must not release its guard.
     fn guard_double_submit(&mut self, out: Option<Action>) -> Option<Action> {
@@ -1262,7 +1315,7 @@ impl WalletPanel {
             return Some(action);
         }
         let key = format!("{action:?}");
-        if self.pending_submit.as_deref() == Some(key.as_str()) {
+        if self.pending_submit.is_some() {
             self.set_submit_flash(SubmitFlash::Error(
                 "already submitted · waiting for its result".into(),
             ));
@@ -1468,6 +1521,7 @@ mod tests {
                 other => panic!("expected PaymentSubmit, got {other:?}"),
             }
 
+            panel.pending_submit = None; // each write below stands for a settled one
             panel.composer = Some(ComposerPhase::PickKind { selected: 0 });
             panel.on_key_event(key('x')).expect("open delete");
             if let Some(ComposerPhase::AccountDelete { destination }) = &mut panel.composer {
@@ -1484,6 +1538,7 @@ mod tests {
                 other => panic!("expected AccountDeleteSubmit, got {other:?}"),
             }
 
+            panel.pending_submit = None;
             panel.composer = Some(ComposerPhase::PickKind { selected: 0 });
             panel.on_key_event(key('d')).expect("open deposit");
             if let Some(ComposerPhase::AmmDeposit { amount2, .. }) = &mut panel.composer {
@@ -1652,6 +1707,18 @@ mod tests {
             &panel.composer,
             Some(ComposerPhase::Payment { send_max, .. }) if send_max == "XRP:1010000"
         ));
+        // A quote that lands after the amount changed is stale: keep the user's send max.
+        panel.on_key_event(key('p')).expect("p");
+        if let Some(ComposerPhase::Payment { amount, .. }) = &mut panel.composer {
+            *amount = "20".into();
+        }
+        panel
+            .update(&Action::PaymentQuoteOk("XRP:9".into()))
+            .expect("stale");
+        assert!(matches!(
+            &panel.composer,
+            Some(ComposerPhase::Payment { send_max, .. }) if send_max == "XRP:1010000"
+        ));
         panel
             .update(&Action::PaymentQuoteErr("no path".into()))
             .expect("err");
@@ -1712,6 +1779,7 @@ mod tests {
         panel
             .update(&Action::PaymentSubmitOk("HASH".into()))
             .expect("ok");
+        assert!(panel.composer.is_none());
         // Ok closes the composer; a reopened identical payment must go through.
         panel.open_payment_composer();
         if let Some(ComposerPhase::Payment {
@@ -1866,6 +1934,9 @@ mod tests {
         let area = ratatui::layout::Rect::new(0, 0, 80, 24);
         let out = crate::test_support::render_to_string(80, 24, |f| panel.render_composer(f, area));
         assert!(out.contains("empty = withdraw all"), "{out}");
+        panel
+            .update(&Action::AmmSubmitOk("H".into()))
+            .expect("deposit result");
         match panel.on_key_event(key('s')).expect("withdraw") {
             Some(Action::AmmWithdrawSubmit(p)) => {
                 assert_eq!((p.asset.as_str(), p.lp_amount.as_str()), ("XRP", ""));
@@ -1918,8 +1989,8 @@ mod tests {
             *amount2 = format!("USD:{ISS}:11");
         }
         assert!(
-            matches!(submit(&mut panel), Some(Action::AmmDepositSubmit(_))),
-            "different params"
+            submit(&mut panel).is_none(),
+            "different params also refused while pending"
         );
         panel
             .update(&Action::AmmSubmitErr("tecX".into()))
@@ -2095,6 +2166,7 @@ mod tests {
         panel.on_key_event(key('j')).expect("down");
         let out = crate::test_support::render_to_string(80, 24, |f| panel.render_composer(f, area));
         assert!(out.contains("#9") && out.contains("1.5 XRP"), "{out}");
+        panel.pending_submit = None; // the cancel's result arrived
         match panel.on_key_event(key('s')).expect("finish") {
             Some(Action::EscrowCloseSubmit(p)) => {
                 assert_eq!((p.offer_sequence, p.cancel), (9, false));
@@ -2128,12 +2200,10 @@ mod tests {
             &panel.composer,
             Some(ComposerPhase::DangerConfirm { expected, .. }) if expected == "DELETE"
         ));
-        // DangerConfirm opens in typing mode: first Esc leaves typing, second leaves the modal.
-        for _ in 0..2 {
-            panel
-                .on_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::empty()))
-                .expect("esc");
-        }
+        // One Esc leaves the modal, as its prompt says.
+        panel
+            .on_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::empty()))
+            .expect("esc");
         assert!(matches!(
             &panel.composer,
             Some(ComposerPhase::AccountDelete { destination }) if destination.trim() == DEST
@@ -2317,10 +2387,8 @@ mod tests {
                 &panel.composer,
                 Some(ComposerPhase::DangerConfirm { expected, .. }) if expected == "BURN"
             ));
-            // Typing mode first (Esc leaves it), then Esc restores the form with its values.
-            for _ in 0..2 {
-                panel.on_key_event(special(KeyCode::Esc)).expect("esc");
-            }
+            // One Esc restores the form with its values.
+            panel.on_key_event(special(KeyCode::Esc)).expect("esc");
             assert!(matches!(
                 &panel.composer,
                 Some(ComposerPhase::Tx { values, .. }) if values[0] == TEST_NFT_ID
@@ -2514,6 +2582,17 @@ mod tests {
             }
             other => panic!("expected AccountSetSubmit, got {other:?}"),
         }
+        // Clearing DisableMaster restores the master key: no confirm word.
+        let mut panel = WalletPanel::new(true);
+        panel.open_account_set_composer();
+        panel.clear_flag_ix = FLAG_OPTIONS
+            .iter()
+            .position(|f| *f == "DisableMaster")
+            .expect("DisableMaster flag");
+        assert!(matches!(
+            panel.queue_submit_account_set(),
+            Some(Action::AccountSetSubmit(p)) if p.clear_flag.as_deref() == Some("DisableMaster")
+        ));
 
         // account set no freeze requires confirm
         let mut panel = unfunded_panel();
@@ -2547,6 +2626,35 @@ mod tests {
         });
         panel.open_account_set_composer();
         assert_eq!(panel.domain, "example.com");
+        // The prefill is not re-sent on every AccountSet; an edited domain is.
+        let domain = |p: &WalletPanel| match p.queue_submit_account_set_confirmed() {
+            Action::AccountSetSubmit(p) => p.domain_ascii,
+            other => panic!("expected AccountSetSubmit, got {other:?}"),
+        };
+        assert_eq!(domain(&panel), "");
+        panel.domain = "example.org".into();
+        assert_eq!(domain(&panel), "example.org");
+    }
+
+    #[test]
+    fn network_change_drops_previous_account_and_flash() {
+        let mut panel = WalletPanel::new(false);
+        panel.account = Some(AccountSummary {
+            account: "rTest".into(),
+            balance_xrp: "10".into(),
+            balance_drops: 10_000_000,
+            sequence: 1,
+            flags: 0,
+            owner_count: 0,
+            regular_key: None,
+            domain_hex: None,
+        });
+        panel.set_submit_flash(SubmitFlash::Success("tx".into()));
+        panel
+            .update(&Action::NetworkChange(Network::Testnet))
+            .expect("net");
+        assert!(panel.account.is_none());
+        assert!(panel.submit_flash.is_none());
     }
 
     /// TC-129: proof_json preview must truncate by chars — byte slicing panicked on multibyte JSON.
@@ -2882,6 +2990,12 @@ mod tests {
             panel.queue_submit_fxrp_direct_mint(),
             Action::FxrpDirectMintPaymentSubmitErr(m) if m.contains("cap")
         ));
+        // Unparsable amount must not slip past the cap check to the poll task.
+        set_amount(&mut panel, "1e9");
+        assert!(matches!(
+            panel.queue_submit_fxrp_direct_mint(),
+            Action::FxrpDirectMintPaymentSubmitErr(m) if m.starts_with("amount")
+        ));
 
         // prefills own personal account only
         {
@@ -2981,7 +3095,16 @@ mod tests {
         assert!(matches!(
             &panel.composer,
             Some(ComposerPhase::Payment { destination, amount, .. })
-                if destination == "rAbcdef" && amount == "115"
+                if destination == "rAbcdef" && amount == "1"
+        ));
+        assert!(matches!(
+            &panel.submit_flash,
+            Some(SubmitFlash::Error(m)) if m.contains("paste rejected")
+        ));
+        panel.paste("25");
+        assert!(matches!(
+            &panel.composer,
+            Some(ComposerPhase::Payment { amount, .. }) if amount == "125"
         ));
 
         panel.open_trust_set_composer();

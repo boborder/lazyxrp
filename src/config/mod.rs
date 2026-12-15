@@ -1134,7 +1134,8 @@ network = "mainnet"
     /// TC-127/TC-042: file `network = "xahau-test"` loads; `XRPL_NETWORK` overrides it; a blank
     /// value keeps the file value, while an unparsable value returns an error.
     ///
-    /// `XRPL_WS_SERVER` / `XRPL_RPC_SERVER` override the file (trimmed); blank values do not.
+    /// TC-043/TC-044: `XRPL_WS_SERVER` / `XRPL_RPC_SERVER` override the file (trimmed); blank
+    /// values do not.
     #[test]
     fn xrpl_env_and_file_merge() -> color_eyre::Result<()> {
         // network file and env merge

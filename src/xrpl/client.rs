@@ -171,6 +171,33 @@ impl RpcClient {
         }
     }
 
+    /// Follows `marker` for up to `MAX_PAGES` pages. Not-found on the first page is empty;
+    /// on a later page (object deleted mid-walk) the rows collected so far are kept.
+    async fn rpc_paged<T>(
+        &self,
+        method: &str,
+        params: Value,
+        parse: fn(&Value) -> Vec<T>,
+    ) -> color_eyre::Result<Vec<T>> {
+        let mut rows = Vec::new();
+        let mut marker: Option<Value> = None;
+        for _ in 0..MAX_PAGES {
+            let mut req = params.clone();
+            if let Some(m) = marker.take() {
+                req["marker"] = m;
+            }
+            let Some(value) = self.rpc_value_or_none(method, req).await? else {
+                break;
+            };
+            rows.extend(parse(&value));
+            marker = value.get("result").and_then(|r| r.get("marker")).cloned();
+            if marker.is_none() {
+                break;
+            }
+        }
+        Ok(rows)
+    }
+
     pub async fn server_info(&self) -> color_eyre::Result<ServerInfoSummary> {
         let value = self.rpc_value("server_info", json!({})).await?;
         Ok(parse_server_info_value(&value))
@@ -269,23 +296,21 @@ impl RpcClient {
     }
 
     pub async fn account_nfts(&self, account: &str) -> color_eyre::Result<Vec<NftRow>> {
-        let Some(value) = self
-            .rpc_value_or_none("account_nfts", json!({ "account": account, "limit": 100 }))
-            .await?
-        else {
-            return Ok(vec![]);
-        };
-        Ok(parse_account_nfts_value(&value))
+        self.rpc_paged(
+            "account_nfts",
+            json!({ "account": account, "limit": 100 }),
+            parse_account_nfts_value,
+        )
+        .await
     }
 
     pub async fn account_lines(&self, account: &str) -> color_eyre::Result<Vec<TrustLineRow>> {
-        let Some(value) = self
-            .rpc_value_or_none("account_lines", json!({ "account": account }))
-            .await?
-        else {
-            return Ok(vec![]);
-        };
-        Ok(parse_account_lines_value(&value))
+        self.rpc_paged(
+            "account_lines",
+            json!({ "account": account }),
+            parse_account_lines_value,
+        )
+        .await
     }
 
     pub async fn amm_info(
@@ -352,58 +377,36 @@ impl RpcClient {
         Vec<TxRow>,
         Option<serde_json::Value>,
     )> {
+        // Each RPC already has a per-attempt timeout and retries; no outer timeout here.
         let (info_res, tx_res) = tokio::join!(
-            tokio::time::timeout(RPC_TIMEOUT, self.account_info(account)),
-            tokio::time::timeout(RPC_TIMEOUT, self.account_tx(account, 20, None)),
+            self.account_info(account),
+            self.account_tx(account, 20, None)
         );
-
         let account = match info_res {
-            Ok(Ok(acc)) => Some(acc),
-            Ok(Err(e)) if is_not_found(&e) => None,
-            Ok(Err(e)) => return Err(e),
-            Err(_) => return Err(color_eyre::eyre::eyre!("account_info timeout")),
+            Ok(acc) => Some(acc),
+            Err(e) if is_not_found(&e) => None,
+            Err(e) => return Err(e),
         };
-
-        let (txs, marker) = match tx_res {
-            Ok(Ok(page)) => (page.rows, page.marker),
-            Ok(Err(e)) => return Err(e),
-            Err(_) => return Err(color_eyre::eyre::eyre!("account_tx timeout")),
-        };
-
-        Ok((account, txs, marker))
+        let page = tx_res?;
+        Ok((account, page.rows, page.marker))
     }
 
     pub async fn account_objects(&self, account: &str) -> color_eyre::Result<Vec<LedgerObjectRow>> {
-        let Some(value) = self
-            .rpc_value_or_none(
-                "account_objects",
-                json!({ "account": account, "limit": ACCOUNT_OBJECTS_PAGE_LIMIT }),
-            )
-            .await?
-        else {
-            return Ok(vec![]);
-        };
-        Ok(parse_account_objects_value(&value))
+        self.rpc_paged(
+            "account_objects",
+            json!({ "account": account, "limit": ACCOUNT_OBJECTS_PAGE_LIMIT }),
+            parse_account_objects_value,
+        )
+        .await
     }
 
     pub async fn account_offers(&self, account: &str) -> color_eyre::Result<Vec<AccountOfferRow>> {
-        let mut rows = Vec::new();
-        let mut marker: Option<Value> = None;
-        for _ in 0..MAX_PAGES {
-            let mut req = json!({ "account": account, "limit": ACCOUNT_OBJECTS_PAGE_LIMIT });
-            if let Some(m) = marker.take() {
-                req["marker"] = m;
-            }
-            let Some(value) = self.rpc_value_or_none("account_offers", req).await? else {
-                return Ok(vec![]);
-            };
-            rows.extend(parse_account_offers_value(&value));
-            marker = value.get("result").and_then(|r| r.get("marker")).cloned();
-            if marker.is_none() {
-                break;
-            }
-        }
-        Ok(rows)
+        self.rpc_paged(
+            "account_offers",
+            json!({ "account": account, "limit": ACCOUNT_OBJECTS_PAGE_LIMIT }),
+            parse_account_offers_value,
+        )
+        .await
     }
 
     /// Escrows the account owns or receives, each with the `OfferSequence` Finish/Cancel needs.
@@ -457,12 +460,13 @@ impl RpcClient {
     /// human ticker (a >3-char currency's code is 40-hex).
     pub async fn book_mid_price(&self, pair: &BookPair) -> color_eyre::Result<BookMidPrice> {
         let quote = book_currency(pair.pays_currency(), pair.pays_issuer());
-        let bid_params = json!({
+        // Offers selling XRP (taker gets XRP) are the ask; offers buying XRP are the bid.
+        let ask_params = json!({
             "taker_gets": book_currency("XRP", None),
             "taker_pays": quote,
             "limit": 1
         });
-        let ask_params = json!({
+        let bid_params = json!({
             "taker_gets": quote,
             "taker_pays": book_currency("XRP", None),
             "limit": 1
@@ -491,8 +495,8 @@ impl RpcClient {
             ),
         };
 
-        let bid_price = book_offer_best_price(&bid_value, false);
-        let ask_price = book_offer_best_price(&ask_value, true);
+        let bid_price = book_offer_best_price(&bid_value, true);
+        let ask_price = book_offer_best_price(&ask_value, false);
 
         let bid_str = bid_price
             .map(|p| format!("{:.4}", p))
@@ -563,9 +567,11 @@ impl RpcClient {
                     "submit reply lost ({cause}); transaction {hash} was applied with {}",
                     super::util::sanitize_remote(code)
                 )),
+                // Found by hash means applied (open or closed ledger), not terQUEUED; the
+                // validated outcome is settled by the caller's wait.
                 _ => Ok(SubmitOutcome {
                     hash,
-                    queued: result["validated"].as_bool() != Some(true),
+                    queued: false,
                 }),
             };
         }
@@ -914,7 +920,7 @@ mod tests {
     ///
     /// TC-102: persistent 429 gives up after exactly 3 attempts and returns the rate-limit error.
     ///
-    /// TC-102: a transient XRPL error (`tooBusy`, code 17) is retried; success follows.
+    /// TC-102: a transient XRPL error (`tooBusy`, code 9) is retried; success follows.
     #[tokio::test]
     async fn rpc_value_retry_policy() {
         // retries local http 429 then returns success
@@ -993,7 +999,7 @@ mod tests {
                 if calls_srv.fetch_add(1, Ordering::SeqCst) == 0 {
                     json!({"result": {
                         "error": "tooBusy",
-                        "error_code": 17,
+                        "error_code": 9,
                         "error_message": "The server is too busy to help you now."
                     }})
                 } else {
@@ -1144,9 +1150,9 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(rpc_mock::serve_raw(listener, 2, |body| {
             if body["params"][0]["taker_gets"]["currency"] == "XRP" {
-                json!({"result": {"error": "invalidParams", "error_code": 31, "error_message": "bid failed"}})
+                json!({"result": {"error": "invalidParams", "error_code": 31, "error_message": "ask failed"}})
             } else {
-                json!({"result": {"offers": []}})
+                json!({"result": {"offers": [{"quality": "2000000"}]}})
             }
         }));
         let rpc = RpcClient::connect(&url).unwrap();
@@ -1154,9 +1160,36 @@ mod tests {
             .book_mid_price(&usd_pair())
             .await
             .expect("single-side failure keeps partial resilience");
-        assert_eq!(price.bid, "-");
+        assert_eq!(price.bid, "0.5000");
         assert_eq!(price.ask, "-");
-        assert_eq!(price.mid, "-");
+        assert_eq!(price.mid, "0.5000");
+        server.await.unwrap().unwrap();
+    }
+
+    /// Ask = cheapest offer selling XRP (taker_gets XRP, quality = USD per drop);
+    /// bid = best offer buying XRP (taker_gets USD, quality = drops per USD).
+    #[tokio::test]
+    async fn book_mid_price_bid_below_ask() {
+        use crate::test_support::rpc_mock;
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(rpc_mock::serve_raw(listener, 2, |body| {
+            if body["params"][0]["taker_gets"]["currency"] == "XRP" {
+                // sells 1 XRP for 2.1 USD
+                json!({"result": {"offers": [{"quality": "0.0000021"}]}})
+            } else {
+                // pays 2 USD for 1 XRP
+                json!({"result": {"offers": [{"quality": "500000"}]}})
+            }
+        }));
+        let rpc = RpcClient::connect(&url).unwrap();
+        let price = rpc.book_mid_price(&usd_pair()).await.unwrap();
+        assert_eq!(price.bid, "2.0000");
+        assert_eq!(price.ask, "2.1000");
+        assert_eq!(price.mid, "2.0500");
         server.await.unwrap().unwrap();
     }
 }

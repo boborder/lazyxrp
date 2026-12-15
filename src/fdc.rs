@@ -272,8 +272,9 @@ async fn fetch_da_proof(
         .send()
         .await?;
     let text = String::from_utf8(read_limited(resp, "FDC DA layer").await?)?;
-    // Shape and Merkle-proof checks now (same parser as the executor), plus binding to the exact
-    // type, source, transaction, owner, and round, so a substitute cannot reach an on-chain mint.
+    // Shape checks now (non-empty bytes32 proof, same parser as the executor; the Merkle proof is
+    // verified on-chain), plus binding to the exact type, source, transaction, owner, and round,
+    // so a substitute cannot reach an on-chain mint.
     check_da_proof_response(
         &text,
         cfg.source_id,
@@ -415,7 +416,8 @@ async fn wait_for_finalization<P: Provider + Clone>(
 
 /// Prove the XRPL payment `xrpl_tx_hash` for `executeDirectMinting` / `...WithData`.
 /// Spends the attestation fee (a Flare transaction signed by `private_key_hex`) and returns the
-/// DA layer proof JSON. The proof is bound to the signer's address (`proofOwner`), so only that
+/// DA layer proof JSON with its voting round. The proof is bound to the signer's address
+/// (`proofOwner`), so only that
 /// key can use it.
 pub async fn prove_xrp_payment(
     rpc_url: &str,
@@ -425,12 +427,13 @@ pub async fn prove_xrp_payment(
     xrpl_tx_hash: &str,
     resume_round: Option<u64>,
     progress: impl Fn(&str),
-) -> color_eyre::Result<String> {
+) -> color_eyre::Result<(u64, String)> {
     let signer = flare::parse_evm_key(private_key_hex)?;
     let owner = signer.address();
-    let provider = ProviderBuilder::new()
-        .wallet(EthereumWallet::from(signer))
-        .connect_http(rpc_url.parse()?);
+    let provider = crate::flare::connect(
+        ProviderBuilder::new().wallet(EthereumWallet::from(signer)),
+        rpc_url,
+    )?;
     gate.check(&provider).await?;
 
     progress("asking the verifier to prepare the request…");
@@ -466,7 +469,7 @@ pub async fn prove_xrp_payment(
     let mut last = None;
     for attempt in 0..DA_ATTEMPTS {
         match fetch_da_proof(&client, cfg, round, &request, &tx_id, owner).await {
-            Ok(proof) => return Ok(proof),
+            Ok(proof) => return Ok((round, proof)),
             Err(e) => last = Some(e),
         }
         if attempt + 1 < DA_ATTEMPTS {

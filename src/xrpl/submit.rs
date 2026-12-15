@@ -71,7 +71,7 @@ where
     match credential.wallet() {
         Ok(wallet) => Some(wallet),
         Err(e) => {
-            send_action(action_tx, submit_err(format!("wallet: {e:?}")));
+            send_action(action_tx, submit_err(format!("wallet: {e}")));
             None
         }
     }
@@ -133,16 +133,19 @@ async fn finalize_simulate_sign_submit<E, FO, FS>(
     sign_blob: FS,
     submit_err: E,
     on_ok: FO,
-) where
+) -> Option<Submitted>
+where
     E: Fn(String) -> Action,
     FS: FnOnce(signing::SimulatedFill) -> color_eyre::Result<String>,
     FO: FnOnce(String) -> Vec<Action>,
 {
+    let last_ledger_sequence = fill.last_ledger_sequence;
+    let fee_drops = fill.fee_drops;
     let blob = match signing::with_network_id(rpc.network_id(), || sign_blob(fill)) {
         Ok(b) => b,
         Err(e) => {
             send_action(action_tx, submit_err(format!("sign: {e}")));
-            return;
+            return None;
         }
     };
 
@@ -152,15 +155,27 @@ async fn finalize_simulate_sign_submit<E, FO, FS>(
         Ok(tx) => {
             // Show the node-chosen (simulate) fee that was signed next to the hash.
             let queued = if tx.queued { " · queued" } else { "" };
-            for action in on_ok(format!(
-                "{} · fee {} drops{queued}",
-                tx.hash, fill.fee_drops
-            )) {
+            for action in on_ok(format!("{} · fee {fee_drops} drops{queued}", tx.hash)) {
                 send_action(action_tx, action);
             }
+            Some(Submitted {
+                hash: tx.hash,
+                last_ledger_sequence,
+            })
         }
-        Err(e) => send_submit_failure(action_tx, submit_err, format!("submit: {e}")),
+        Err(e) => {
+            send_submit_failure(action_tx, submit_err, format!("submit: {e}"));
+            None
+        }
     }
+}
+
+/// What a CLI caller needs after an accepted submit: the bare hash (the TUI message adds
+/// fee/queued text) and the `LastLedgerSequence` that bounds `wait_validated`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Submitted {
+    pub hash: String,
+    pub last_ledger_sequence: u32,
 }
 
 /// Unwrap a validation Result; on error, send `submit_err` and give the caller
@@ -193,7 +208,8 @@ async fn simulate_then_finalize<E, FC, FS, FO>(
     check_funds: FC,
     sign_blob: FS,
     on_ok: FO,
-) where
+) -> Option<Submitted>
+where
     E: Fn(String) -> Action + Copy,
     FC: FnOnce(&signing::SimulatedFill) -> Result<(), String>,
     FS: FnOnce(signing::SimulatedFill) -> color_eyre::Result<String>,
@@ -203,28 +219,26 @@ async fn simulate_then_finalize<E, FC, FS, FO>(
         Ok(j) => j,
         Err(e) => {
             send_action(action_tx, submit_err(format!("tx_json: {e}")));
-            return;
+            return None;
         }
     };
     let sim = match simulate_tx_requiring_tes_success(rpc, tx_json).await {
         Ok(s) => s,
         Err(e) => {
             send_action(action_tx, submit_err(e));
-            return;
+            return None;
         }
     };
-    let Some(fill) = unwrap_or_submit_err(
+    let fill = unwrap_or_submit_err(
         signing::sequence_fee_ledger_from_simulate(&sim.tx_json),
         submit_err,
         action_tx,
-    ) else {
-        return;
-    };
+    )?;
     if let Err(e) = check_funds(&fill) {
         send_action(action_tx, submit_err(e));
-        return;
+        return None;
     }
-    finalize_simulate_sign_submit(rpc, action_tx, fill, sign_blob, submit_err, on_ok).await;
+    finalize_simulate_sign_submit(rpc, action_tx, fill, sign_blob, submit_err, on_ok).await
 }
 
 /// The per-transaction steps of a write, named so they cannot be swapped at a call site:
@@ -1115,11 +1129,10 @@ pub(super) async fn submit_payment_transaction(
         return;
     };
     let account = wallet.classic_address.clone();
-    if account == destination_resolved && params.send_max.is_none() {
-        send_action(
-            action_tx,
-            submit_err("destination matches source account (set Send max to swap)".into()),
-        );
+    if let Err(e) =
+        signing::check_self_payment(&account, &destination_resolved, params.send_max.is_some())
+    {
+        send_action(action_tx, submit_err(e.into()));
         return;
     }
 
@@ -1223,7 +1236,7 @@ pub(super) async fn submit_fxrp_direct_mint_payment(
     expected_core_vault: Option<&str>,
     action_tx: &UnboundedSender<Action>,
     signing_credential: Option<&crate::signing::SigningCredential>,
-) {
+) -> Option<Submitted> {
     let submit_err = Action::FxrpDirectMintPaymentSubmitErr;
     let DirectMintPlan {
         memo,
@@ -1233,37 +1246,32 @@ pub(super) async fn submit_fxrp_direct_mint_payment(
         Ok(plan) => plan,
         Err(e) => {
             send_action(action_tx, submit_err(e));
-            return;
+            return None;
         }
     };
-    let Some(wallet) = resolve_submit_wallet(
+    let wallet = resolve_submit_wallet(
         network,
         params.skip_mainnet_prompt,
         signing_credential,
         "production network: restart lazyxrp with --yes to allow FXRP Direct Mint Payment writes",
         submit_err,
         action_tx,
-    ) else {
-        return;
-    };
+    )?;
     let account = wallet.classic_address.clone();
     if account == destination_resolved {
         send_action(
             action_tx,
             submit_err("Core Vault destination matches source account".into()),
         );
-        return;
+        return None;
     }
     if let Err(e) = crate::flare::check_core_vault(&destination_resolved, expected_core_vault) {
         send_action(action_tx, submit_err(e));
-        return;
+        return None;
     }
 
-    let Some(account_info) =
-        fetch_account_summary_for_submit(rpc, network, &account, submit_err, action_tx).await
-    else {
-        return;
-    };
+    let account_info =
+        fetch_account_summary_for_submit(rpc, network, &account, submit_err, action_tx).await?;
 
     let payment = signing::PaymentSpec {
         destination: &destination_resolved,
@@ -1296,7 +1304,7 @@ pub(super) async fn submit_fxrp_direct_mint_payment(
             ]
         },
     )
-    .await;
+    .await
 }
 
 /// CLI entry (`-x sa-memo` / `sa-call`): one Direct Mint Payment (custom memo) through the C2 pipeline.
@@ -1307,10 +1315,10 @@ pub async fn run_direct_mint_payment(
     params: FxrpDirectMintPaymentParams,
     expected_core_vault: Option<&str>,
     signing_credential: Option<&crate::signing::SigningCredential>,
-) -> Result<String, String> {
+) -> Result<Submitted, String> {
     let rpc = RpcClient::connect(rpc_url).map_err(|e| e.to_string())?;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    submit_fxrp_direct_mint_payment(
+    let submitted = submit_fxrp_direct_mint_payment(
         &rpc,
         network,
         flare_network,
@@ -1321,14 +1329,29 @@ pub async fn run_direct_mint_payment(
     )
     .await;
     drop(tx);
-    while let Some(action) = rx.recv().await {
-        match action {
-            Action::FxrpDirectMintPaymentSubmitOk(hash) => return Ok(hash),
-            Action::FxrpDirectMintPaymentSubmitErr(e) => return Err(e),
-            _ => {}
+    first_err_or(submitted, &mut rx, |a| match a {
+        Action::FxrpDirectMintPaymentSubmitErr(e) => Some(e),
+        _ => None,
+    })
+    .ok_or_else(|| "direct mint payment pipeline ended without a result".into())
+    .and_then(|r| r)
+}
+
+/// CLI result of a pipeline run: the returned [`Submitted`], else the first error action sent.
+fn first_err_or(
+    submitted: Option<Submitted>,
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<Action>,
+    err_of: impl Fn(Action) -> Option<String>,
+) -> Option<Result<Submitted, String>> {
+    if let Some(s) = submitted {
+        return Some(Ok(s));
+    }
+    while let Ok(action) = rx.try_recv() {
+        if let Some(e) = err_of(action) {
+            return Some(Err(e));
         }
     }
-    Err("direct mint payment pipeline ended without a result".into())
+    None
 }
 
 /// Smart Account instruction (`0x01` FXRP transfer / `0x02` redeem): a Payment of exactly
@@ -1343,11 +1366,11 @@ pub(super) async fn submit_smart_account_instruction(
     expected_operator: Option<&str>,
     action_tx: &UnboundedSender<Action>,
     signing_credential: Option<&crate::signing::SigningCredential>,
-) {
+) -> Option<Submitted> {
     let submit_err = Action::SmartAccountInstructionSubmitErr;
     if let Err(e) = crate::flare::check_network_pair(network, flare_network) {
         send_action(action_tx, submit_err(e));
-        return;
+        return None;
     }
     // Wallet id 0: "use 0 if unassigned" (Flare Smart Accounts docs).
     let reference = match &params.op {
@@ -1359,62 +1382,49 @@ pub(super) async fn submit_smart_account_instruction(
             signing::encode_fxrp_transfer_instruction(0, *units, recipient)
         }
     };
-    let Some(reference) = unwrap_or_submit_err(reference, submit_err, action_tx) else {
-        return;
-    };
+    let reference = unwrap_or_submit_err(reference, submit_err, action_tx)?;
     let memo = signing::smart_account_memo_data(&reference);
-    if unwrap_or_submit_err(
+    unwrap_or_submit_err(
         signing::check_smart_account_fee(params.fee_drops),
         submit_err,
         action_tx,
-    )
-    .is_none()
-    {
-        return;
-    }
-    let Some(destination) = unwrap_or_submit_err(
+    )?;
+    let destination = unwrap_or_submit_err(
         resolve_payment_destination(params.operator_xrpl.trim()),
         submit_err,
         action_tx,
-    ) else {
-        return;
-    };
+    )?;
     if destination.xaddress_is_test.is_some() {
         send_action(
             action_tx,
             submit_err("operator must be a classic address (no X-address)".into()),
         );
-        return;
+        return None;
     }
     let operator = destination.classic;
-    let Some(wallet) = resolve_submit_wallet(
+    let wallet = resolve_submit_wallet(
         network,
         params.skip_mainnet_prompt,
         signing_credential,
         "production network: restart lazyxrp with --yes to allow Smart Account instruction writes",
         submit_err,
         action_tx,
-    ) else {
-        return;
-    };
+    )?;
     let account = wallet.classic_address.clone();
     if account == operator {
         send_action(
             action_tx,
             submit_err("operator matches source account".into()),
         );
-        return;
+        return None;
     }
     if let Err(e) = crate::flare::check_operator(&operator, expected_operator) {
         send_action(action_tx, submit_err(e));
-        return;
+        return None;
     }
 
-    let Some(account_info) =
-        fetch_account_summary_for_submit(rpc, network, &account, submit_err, action_tx).await
-    else {
-        return;
-    };
+    let account_info =
+        fetch_account_summary_for_submit(rpc, network, &account, submit_err, action_tx).await?;
 
     let amount_xrp = super::format::drops_to_xrp(&params.fee_drops.to_string());
     let payment = signing::PaymentSpec {
@@ -1449,10 +1459,10 @@ pub(super) async fn submit_smart_account_instruction(
             ]
         },
     )
-    .await;
+    .await
 }
 
-/// CLI entry (`-x sa-vault`): run the instruction pipeline once and return the XRPL tx hash.
+/// CLI entry (`-x sa-vault`): run the instruction pipeline once and return the bare XRPL tx hash.
 pub async fn run_smart_account_instruction(
     rpc_url: &str,
     network: &Network,
@@ -1460,10 +1470,10 @@ pub async fn run_smart_account_instruction(
     params: SmartAccountInstructionParams,
     expected_operator: Option<&str>,
     signing_credential: Option<&crate::signing::SigningCredential>,
-) -> Result<String, String> {
+) -> Result<Submitted, String> {
     let rpc = RpcClient::connect(rpc_url).map_err(|e| e.to_string())?;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    submit_smart_account_instruction(
+    let submitted = submit_smart_account_instruction(
         &rpc,
         network,
         flare_network,
@@ -1474,14 +1484,12 @@ pub async fn run_smart_account_instruction(
     )
     .await;
     drop(tx);
-    while let Some(action) = rx.recv().await {
-        match action {
-            Action::SmartAccountInstructionSubmitOk(hash) => return Ok(hash),
-            Action::SmartAccountInstructionSubmitErr(e) => return Err(e),
-            _ => {}
-        }
-    }
-    Err("instruction pipeline ended without a result".into())
+    first_err_or(submitted, &mut rx, |a| match a {
+        Action::SmartAccountInstructionSubmitErr(e) => Some(e),
+        _ => None,
+    })
+    .ok_or_else(|| "instruction pipeline ended without a result".into())
+    .and_then(|r| r)
 }
 
 /// `ripple_path_find` from the signing account in the Send max field's currency →
@@ -2081,6 +2089,33 @@ mod tests {
             units,
             recipient: recipient.into(),
         }
+    }
+
+    /// The CLI entry (`sa-vault`) returns the bare tx hash — the TUI's "· fee N drops" text
+    /// must not leak into stdout, where `fxrp-execute <hash>` and executor parsing read it.
+    #[tokio::test]
+    async fn run_smart_account_instruction_returns_bare_hash() {
+        use crate::test_support::rpc_mock;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("addr"));
+        let server = tokio::spawn(rpc_mock::serve(listener, 4, rpc_mock::base_node));
+        let credential = test_credential();
+        let got = run_smart_account_instruction(
+            &url,
+            &Network::Testnet,
+            crate::config::FlareNetwork::Coston2,
+            sa_params(false, 2_500_000, 200_000),
+            Some(SA_GENESIS),
+            Some(&credential),
+        )
+        .await
+        .expect("submitted");
+        server.await.expect("join").expect("serve");
+        assert_eq!(got.hash.len(), 64, "{got:?}");
+        assert!(got.hash.bytes().all(|b| b.is_ascii_hexdigit()), "{got:?}");
+        assert!(got.last_ledger_sequence > 0);
     }
 
     /// TC-242: Smart Account transfer and redeem (local JSON-RPC): simulate precedes submit, and

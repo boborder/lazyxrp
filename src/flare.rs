@@ -293,13 +293,19 @@ pub async fn fetch_ftso_prices(
     rpc_url: &str,
     feeds: &[String],
 ) -> color_eyre::Result<Vec<FlareFeedPrice>> {
-    let provider = ProviderBuilder::new().connect_http(rpc_url.parse()?);
+    let provider = connect(ProviderBuilder::new(), rpc_url)?;
     let ftso_address = resolve_ftso_v2_address(provider.clone(), rpc_url).await?;
     let ftso = FtsoV2::new(ftso_address, provider);
 
     let feed_ids: Vec<(String, FixedBytes<21>)> = to_valid_flare_pairs(feeds)
         .into_iter()
-        .filter_map(|pair| to_crypto_feed_id(&pair).ok().map(|id| (pair, id)))
+        .filter_map(|pair| match to_crypto_feed_id(&pair) {
+            Ok(id) => Some((pair, id)),
+            Err(e) => {
+                tracing::warn!("skipping Flare feed {pair:?}: {e}");
+                None
+            }
+        })
         .collect();
 
     // One batched round trip for all feeds. On revert, retry once with the
@@ -318,7 +324,10 @@ pub async fn fetch_ftso_prices(
             }
         }
     };
-    if let Some(result) = batch {
+    // A short or mismatched answer would silently drop or misalign feeds: use per-feed reads.
+    if let Some(result) =
+        batch.filter(|r| r.values.len() == feed_ids.len() && r.decimals.len() == feed_ids.len())
+    {
         let out = feed_ids
             .iter()
             .zip(result.values)
@@ -365,7 +374,7 @@ pub async fn fetch_flare_wallet_balance(
     let wallet: Address = address
         .parse()
         .map_err(|e| color_eyre::eyre::eyre!("invalid flare wallet address `{address}`: {e}"))?;
-    let provider = ProviderBuilder::new().connect_http(rpc_url.parse()?);
+    let provider = connect(ProviderBuilder::new(), rpc_url)?;
     let native = provider.get_balance(wallet).await?;
     let native_balance_display = format_token_units(native.saturating_to(), 18);
 
@@ -397,7 +406,15 @@ fn display_read<T>(read: Result<T, String>) -> Option<T> {
 
 /// Resolve AssetManagerFXRP and read Core Vault + direct-mint fee views (read-only).
 pub async fn fetch_fxrp_direct_mint_info(rpc_url: &str) -> color_eyre::Result<FxrpDirectMintInfo> {
-    let provider = ProviderBuilder::new().connect_http(rpc_url.parse()?);
+    Ok(fetch_direct_mint_info_and_settings(rpc_url).await?.0)
+}
+
+/// The info snapshot plus the raw AssetManager settings its limits read (when that read worked),
+/// so `fetch_fxrp_report` does not fetch them twice.
+async fn fetch_direct_mint_info_and_settings(
+    rpc_url: &str,
+) -> color_eyre::Result<(FxrpDirectMintInfo, Option<alloy::primitives::Bytes>)> {
+    let provider = connect(ProviderBuilder::new(), rpc_url)?;
     let asset_manager_addr = resolve_asset_manager_fxrp_address(provider.clone(), rpc_url).await?;
     let am = IAssetManager::new(asset_manager_addr, provider.clone());
 
@@ -431,12 +448,16 @@ pub async fn fetch_fxrp_direct_mint_info(rpc_url: &str) -> color_eyre::Result<Fx
         },
     );
     let (core_vault_xrpl, min_fee, fee_bips, executor_fee) = required?;
+    let (limits, settings) = match limits {
+        Ok((l, s)) => (Ok(l), Some(s)),
+        Err(e) => (Err(e), None),
+    };
 
     // Remote values: a checked conversion, never a panicking one (the panic hook exits the TUI).
     let too_big = |what: &str| color_eyre::eyre::eyre!("Flare RPC returned out-of-range {what}");
     let fee_bips = u64::try_from(fee_bips).map_err(|_| too_big("fee bips"))?;
     check_fee_bips(fee_bips).map_err(|e| color_eyre::eyre::eyre!(e))?;
-    Ok(FxrpDirectMintInfo {
+    let info = FxrpDirectMintInfo {
         core_vault_xrpl,
         asset_manager: format!("{asset_manager_addr:#x}"),
         min_fee_uba: min_fee.try_into().map_err(|_| too_big("minimum fee"))?,
@@ -447,7 +468,8 @@ pub async fn fetch_fxrp_direct_mint_info(rpc_url: &str) -> color_eyre::Result<Fx
         minting_paused: display_read(minting_paused),
         emergency_pause_level: display_read(emergency_pause_level),
         limits: display_read(limits),
-    })
+    };
+    Ok((info, settings))
 }
 
 /// Redemption queue pagination is bounded in both directions: at most 100 pages of at most 100
@@ -499,15 +521,23 @@ pub async fn fetch_fxrp_report(
     rpc_url: &str,
     tag: Option<u64>,
 ) -> color_eyre::Result<serde_json::Value> {
-    let info = fetch_fxrp_direct_mint_info(rpc_url).await?;
-    let provider = ProviderBuilder::new().connect_http(rpc_url.parse()?);
+    let (info, cached_settings) = fetch_direct_mint_info_and_settings(rpc_url).await?;
+    let provider = connect(ProviderBuilder::new(), rpc_url)?;
     let am = IAssetManager::new(info.asset_manager.parse()?, provider.clone());
     let too_big = |what: &str| color_eyre::eyre::eyre!("Flare RPC returned out-of-range {what}");
+    let cached = cached_settings.zip(info.limits.as_ref().map(|l| l.granularity_uba));
 
-    let (manager_addr, settings, granularity) = tokio::try_join!(
+    let (manager_addr, (settings, granularity)) = tokio::try_join!(
         async { Ok(am.getMintingTagManager().call().await?) },
-        fetch_settings_raw(&provider, *am.address()),
-        async { Ok(am.assetMintingGranularityUBA().call().await?) },
+        async {
+            if let Some(c) = cached {
+                return Ok::<_, color_eyre::Report>(c);
+            }
+            let (s, g) = tokio::try_join!(fetch_settings_raw(&provider, *am.address()), async {
+                Ok(am.assetMintingGranularityUBA().call().await?)
+            },)?;
+            Ok((s, u128::try_from(g).map_err(|_| too_big("granularity"))?))
+        },
     )?;
     let lot_amg = u64::try_from(settings_word(&settings, SETTINGS_LOT_SIZE_AMG_WORD)?)
         .map_err(|_| too_big("lot size"))?;
@@ -516,7 +546,7 @@ pub async fn fetch_fxrp_report(
         SETTINGS_MAX_REDEEMED_TICKETS_WORD,
     )?)?;
     let lot_size_uba = u128::from(lot_amg)
-        .checked_mul(u128::try_from(granularity).map_err(|_| too_big("granularity"))?)
+        .checked_mul(granularity)
         .ok_or_else(|| too_big("lot size in UBA"))?;
 
     let manager = IMintingTagManager::new(manager_addr, provider.clone());
@@ -631,7 +661,7 @@ pub async fn fetch_memo_state(
     target: Option<[u8; 32]>,
 ) -> color_eyre::Result<MemoState> {
     let xrpl_owner = crate::signing::require_classic_address_shape("XRPL owner", xrpl_address)?;
-    let provider = ProviderBuilder::new().connect_http(rpc_url.parse()?);
+    let provider = connect(ProviderBuilder::new(), rpc_url)?;
     let controller_addr =
         resolve_registry_contract(provider.clone(), rpc_url, MASTER_ACCOUNT_CONTROLLER_NAME)
             .await?;
@@ -663,7 +693,7 @@ pub async fn fetch_memo_state(
 /// (memo instruction) was already finalized on Flare. Plain recipient-memo mints are not tracked
 /// by this view.
 pub async fn smart_account_tx_used(rpc_url: &str, tx: [u8; 32]) -> color_eyre::Result<bool> {
-    let provider = ProviderBuilder::new().connect_http(rpc_url.parse()?);
+    let provider = connect(ProviderBuilder::new(), rpc_url)?;
     let controller_addr =
         resolve_registry_contract(provider.clone(), rpc_url, MASTER_ACCOUNT_CONTROLLER_NAME)
             .await?;
@@ -681,7 +711,7 @@ pub async fn fetch_smart_account_info(
     xrpl_address: &str,
 ) -> color_eyre::Result<SmartAccountInfo> {
     let xrpl_owner = crate::signing::require_classic_address_shape("XRPL owner", xrpl_address)?;
-    let provider = ProviderBuilder::new().connect_http(rpc_url.parse()?);
+    let provider = connect(ProviderBuilder::new(), rpc_url)?;
     let (controller_addr, asset_manager_addr) = tokio::try_join!(
         resolve_registry_contract(provider.clone(), rpc_url, MASTER_ACCOUNT_CONTROLLER_NAME),
         resolve_asset_manager_fxrp_address(provider.clone(), rpc_url),
@@ -903,7 +933,7 @@ pub fn check_write_chain(configured: FlareNetwork, reported: u64, yes: bool) -> 
 
 /// Read-only chain-id check for CLI paths whose Flare reads decide where XRPL funds go.
 pub async fn verify_rpc_chain(rpc_url: &str, configured: FlareNetwork) -> color_eyre::Result<()> {
-    let provider = ProviderBuilder::new().connect_http(rpc_url.parse()?);
+    let provider = connect(ProviderBuilder::new(), rpc_url)?;
     check_chain_id(configured, provider.get_chain_id().await?)
         .map_err(|e| color_eyre::eyre::eyre!(e))
 }
@@ -939,6 +969,28 @@ pub fn check_tx_fee(gas_limit: u64, max_fee_per_gas: u128) -> Result<(), String>
     Ok(())
 }
 
+/// Per-request bound for every Flare JSON-RPC call (`connect_http` has none, so a stalled node
+/// would hang receipt / finalization waits forever).
+const RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The one place Flare providers are built: `builder` (plain or `.wallet(..)`) over a
+/// timeout-bounded HTTP client.
+pub(crate) fn connect<L, F>(
+    builder: ProviderBuilder<L, F, Ethereum>,
+    rpc_url: &str,
+) -> color_eyre::Result<F::Provider>
+where
+    L: alloy::providers::ProviderLayer<alloy::providers::RootProvider<Ethereum>, Ethereum>,
+    F: alloy::providers::fillers::TxFiller<Ethereum>
+        + alloy::providers::ProviderLayer<L::Provider, Ethereum>,
+{
+    // alloy pins its own reqwest major, so the client comes from its re-export.
+    let client = alloy::transports::http::reqwest::Client::builder()
+        .timeout(RPC_TIMEOUT)
+        .build()?;
+    Ok(builder.connect_reqwest(client, rpc_url.parse()?))
+}
+
 fn gas_limit_with_headroom(estimated: u64) -> u64 {
     estimated.saturating_add(estimated / 5)
 }
@@ -956,6 +1008,8 @@ pub(crate) async fn send_capped<P: Provider, D: CallDecoder>(
     say(&format!("simulated ok, gas {gas_limit}"));
     let pending = call
         .gas(gas_limit)
+        // alloy's GasFiller re-estimates unless BOTH fee fields are set.
+        .max_fee_per_gas(fees.max_fee_per_gas)
         .max_priority_fee_per_gas(fees.max_priority_fee_per_gas)
         .send()
         .await?;
@@ -1165,9 +1219,7 @@ pub async fn execute_direct_minting_with(
     say: impl Fn(&str),
 ) -> color_eyre::Result<(String, DirectMintOutcome)> {
     let wallet = EthereumWallet::from(parse_evm_key(private_key_hex)?);
-    let provider = ProviderBuilder::new()
-        .wallet(wallet)
-        .connect_http(rpc_url.parse()?);
+    let provider = connect(ProviderBuilder::new().wallet(wallet), rpc_url)?;
     // The chain / `--yes` gate comes before anything else is read or signed.
     gate.check(&provider).await?;
     let proof = parse_fdc_payment_proof_json(proof_json)?;
@@ -1202,8 +1254,8 @@ pub enum DirectMintOutcome {
     MintedToSmartAccount {
         minted_uba: u128,
     },
-    /// Throttled (hourly/daily window or large mint): nothing minted; re-run with the same proof
-    /// at or after `execution_allowed_at` (unix seconds).
+    /// Throttled (hourly/daily window or large mint): nothing minted; re-run `fxrp-execute` with
+    /// `--round` at or after `execution_allowed_at` (unix seconds).
     Delayed {
         execution_allowed_at: u64,
     },
@@ -1231,7 +1283,7 @@ impl std::fmt::Display for DirectMintOutcome {
                 execution_allowed_at,
             } => write!(
                 f,
-                "DELAYED by mint rate limit, nothing minted yet: re-run with the same proof at or after unix time {execution_allowed_at}"
+                "DELAYED by mint rate limit, nothing minted yet; re-run at or after unix time {execution_allowed_at}"
             ),
             Self::PaymentTooSmall {
                 received_uba,
@@ -1506,7 +1558,7 @@ pub fn window_max_now(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MintClass {
     Immediate,
-    /// Hourly / daily window overflow: delayed, retry with the same proof.
+    /// Hourly / daily window overflow: delayed, retry `fxrp-execute` with `--round`.
     DelayedWindow,
     /// At or above the large-mint threshold: fixed delay, windows not consulted.
     DelayedLarge {
@@ -1555,7 +1607,7 @@ impl std::fmt::Display for MintClass {
 async fn fetch_mint_limits<P: Provider + Clone>(
     am: &IAssetManager::IAssetManagerInstance<P>,
     provider: &P,
-) -> color_eyre::Result<MintLimits> {
+) -> color_eyre::Result<(MintLimits, alloy::primitives::Bytes)> {
     use color_eyre::Report;
     let (
         settings_raw,
@@ -1682,14 +1734,15 @@ async fn fetch_mint_limits<P: Provider + Clone>(
     };
     let large_delay_secs = u64::try_from(to_u128(large_delay)?)
         .map_err(|_| color_eyre::eyre::eyre!("Flare RPC returned out-of-range large-mint delay"))?;
-    Ok(MintLimits {
+    let limits = MintLimits {
         cap,
         supply_uba,
         window_max_now_uba: hourly_max.min(daily_max),
         large_threshold_uba: to_u128(large_threshold)?,
         large_delay_secs,
         granularity_uba: granule,
-    })
+    };
+    Ok((limits, settings_raw))
 }
 
 async fn fetch_settings_raw<P: Provider + Clone>(
@@ -2159,6 +2212,66 @@ mod tests {
     /// Real Coston2 DA layer `proof-by-request-round` answer for an XRPPayment (testnet C2
     /// payment `FB8556…1A78`, 2026-10-11). Public on-chain data.
     const REAL_DA_PROOF: &str = r#"{"response":{"attestationType":"0x5852505061796d656e7400000000000000000000000000000000000000000000","sourceId":"0x7465737458525000000000000000000000000000000000000000000000000000","votingRound":1480723,"lowestUsedTimestamp":1791695071,"requestBody":{"transactionId":"0xfb8556096c0bf6ae25f858db9af65cc0381e51ff100505672229eaacce5a1a78","proofOwner":"0xed50519368f2a2e0f33b1c94711eb11c82b22c98"},"responseBody":{"blockNumber":21446349,"blockTimestamp":1791695071,"sourceAddress":"rLo2GiHSRivGN17CZhJGFpBbYGXEACpdnJ","sourceAddressHash":"0x952bcd5a19f6a45b7faf59942c00007eeed70d873746f276ca741666045d543f","receivingAddressHash":"0xcf68c86c10983c93617102d84e2f94ea63edf51eaab2c158d8168d0a1f10fb38","intendedReceivingAddressHash":"0xcf68c86c10983c93617102d84e2f94ea63edf51eaab2c158d8168d0a1f10fb38","spentAmount":10000010,"intendedSpentAmount":10000010,"receivedAmount":10000000,"intendedReceivedAmount":10000000,"hasMemoData":true,"firstMemoData":"0x464250526641001800000000ed50519368f2a2e0f33b1c94711eb11c82b22c98","hasDestinationTag":false,"destinationTag":0,"status":0}},"proof":["0xf712dd044a81a3665267c2b93f59e569716ed9cd65d8e9d0be06517f2f9462be","0x7be94cfb7571ab7883f053b2e65671a61018c52efc3d865adf9faea4da7f8e9c","0xd49c694378e96b2dce2ed12996866dc33d0fcf24b21aab64d10fbf141fe4566f"]}"#;
+
+    /// `send_capped` signs with the fee it checked: a later, much higher fee estimate (the
+    /// GasFiller re-estimating when only the priority fee is set) never reaches the raw tx.
+    #[tokio::test]
+    async fn send_capped_sends_the_checked_max_fee() {
+        use alloy::consensus::{Transaction as _, TxEnvelope};
+        use alloy::eips::eip2718::Decodable2718;
+        use serde_json::json;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let fee_calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let raw = std::sync::Arc::new(Mutex::new(None::<String>));
+        let (fc, rw) = (fee_calls.clone(), raw.clone());
+        let respond = move |req: &Value| {
+            let result = match req["method"].as_str().unwrap_or_default() {
+                "eth_chainId" => json!("0x72"),
+                "eth_getTransactionCount" => json!("0x0"),
+                "eth_estimateGas" => json!("0x5208"),
+                "eth_feeHistory" => {
+                    // 10 gwei first, 1000 gwei on any re-estimate.
+                    let base = if fc.fetch_add(1, Ordering::SeqCst) == 0 {
+                        "0x2540be400"
+                    } else {
+                        "0xe8d4a51000"
+                    };
+                    json!({"oldestBlock": "0x1", "baseFeePerGas": [base, base],
+                        "gasUsedRatio": [0.5], "reward": [["0x3b9aca00"]]})
+                }
+                "eth_sendRawTransaction" => {
+                    *rw.lock().unwrap() = req["params"][0].as_str().map(str::to_owned);
+                    json!(format!("0x{}", "11".repeat(32)))
+                }
+                other => panic!("unexpected local RPC method: {other}"),
+            };
+            json!({"jsonrpc": "2.0", "id": req["id"].clone(), "result": result})
+        };
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("addr"));
+        let server = tokio::spawn(crate::test_support::rpc_mock::serve_raw(
+            listener, 32, respond,
+        ));
+        let wallet = EthereumWallet::from(PrivateKeySigner::random());
+        let provider = connect(ProviderBuilder::new().wallet(wallet), &url).expect("provider");
+        let am = IAssetManager::new(Address::repeat_byte(0xa1), &provider);
+        let _pending = send_capped(am.getMintingTagManager(), |_| {})
+            .await
+            .expect("send");
+        server.abort();
+
+        let raw = raw.lock().unwrap().clone().expect("raw tx sent");
+        let bytes = hex::decode(raw.trim_start_matches("0x")).expect("hex");
+        let tx = TxEnvelope::decode_2718(&mut bytes.as_slice()).expect("decode");
+        assert!(
+            tx.max_fee_per_gas() < 100_000_000_000,
+            "sent max fee {} is not the checked estimate",
+            tx.max_fee_per_gas()
+        );
+    }
 
     /// TC-231: C3 targets the deployed `executeDirectMinting(IXRPPayment.Proof)` (selector
     /// 0x78d0299e from the Flare periphery `IDirectMinting`) and decodes the real DA answer.

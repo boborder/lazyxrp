@@ -87,7 +87,7 @@ fn parse_issue(s: &str) -> Result<Issue, String> {
     parse_offer_amount(&format!("{currency}:{issuer}:1"))
         .map_err(|e| format!("issue {s:?}: {e}"))?;
     Ok(Issue::Iou {
-        currency: currency.into(),
+        currency: crate::xrpl::util::currency_code_for(currency),
         issuer: issuer.into(),
     })
 }
@@ -207,7 +207,7 @@ fn amount_matches_bridge(f: &Fields, _account: Option<&str>) -> Result<(), Strin
     let issue = match (parts.next(), parts.next()) {
         (Some("XRP"), _) => Issue::Xrp,
         (Some(currency), Some(issuer)) => Issue::Iou {
-            currency: currency.into(),
+            currency: crate::xrpl::util::currency_code_for(currency),
             issuer: issuer.into(),
         },
         _ => return Ok(()),
@@ -548,9 +548,7 @@ fn claim_tx(
             .into(),
         xchain_bridge: bridge_model(f)?,
         xchain_claim_id: claim_id_hex(f)?.into(),
-        destination_tag: val(f, "DestinationTag")
-            .map(|v| v.parse::<u32>().map_err(|e| eyre!("DestinationTag: {e}")))
-            .transpose()?,
+        destination_tag: super::uint(f, "DestinationTag")?,
     })
 }
 

@@ -388,7 +388,8 @@ pub fn parse_token_amount(amount: &str, decimals: u8) -> color_eyre::Result<u128
         frac.parse::<u128>()? * 10_u128.pow(pad)
     };
     whole
-        .parse::<u128>()?
+        .parse::<u128>()
+        .map_err(|_| eyre!("amount overflow"))?
         .checked_mul(scale)
         .and_then(|w| w.checked_add(frac_units))
         .ok_or_else(|| eyre!("amount overflow"))
@@ -455,6 +456,19 @@ fn payment_amount(
         }
         None => Ok(crate::xrpl::xrp_to_drops(amount_spec)?.into()),
     }
+}
+
+/// A Payment to its own source account is only a swap, so it needs `SendMax`; the TUI and the
+/// CLI share this refusal.
+pub fn check_self_payment(
+    account: &str,
+    destination: &str,
+    has_send_max: bool,
+) -> Result<(), &'static str> {
+    if account == destination && !has_send_max {
+        return Err("destination matches source account (set Send max to swap)");
+    }
+    Ok(())
 }
 
 /// Shared Payment input validation (P-004). Composer preview / submit / quote and the poll
@@ -921,12 +935,22 @@ enum OfferAmountSpec<'a> {
     },
 }
 
+/// Spec-string currency → wire code, normalised like the Payment field (`usd` → `USD`), except
+/// that surrounding whitespace is kept so validation refuses a typo'd `USD ` (TC-369).
+fn spec_currency(raw: &str) -> String {
+    if raw.trim() == raw {
+        crate::xrpl::iou_currency_from_input(raw)
+    } else {
+        raw.to_string()
+    }
+}
+
 fn parse_offer_amount_spec(spec: &str) -> color_eyre::Result<OfferAmountSpec<'_>> {
     let parts: Vec<&str> = spec.splitn(3, ':').collect();
     if parts.len() < 2 {
         color_eyre::eyre::bail!("invalid amount spec (use XRP:drops or CUR:issuer:value): {spec}");
     }
-    if parts[0] == "XRP" {
+    if parts[0].eq_ignore_ascii_case("XRP") {
         if parts.len() > 2 {
             color_eyre::eyre::bail!("XRP amount takes 2 parts (XRP:drops): {spec}");
         }
@@ -940,7 +964,7 @@ fn parse_offer_amount_spec(spec: &str) -> color_eyre::Result<OfferAmountSpec<'_>
     if parts.len() < 3 {
         color_eyre::eyre::bail!("IOU amount needs 3 parts (CUR:issuer:value): {spec}");
     }
-    let currency = crate::xrpl::currency_code_for(parts[0]);
+    let currency = spec_currency(parts[0]);
     let issuer = validate_iou_fields(&currency, parts[1], parts[2])?;
     Ok(OfferAmountSpec::Iou {
         currency,
@@ -1292,13 +1316,13 @@ pub fn create_and_sign_escrow_close(
 /// AMM pool asset: `XRP` or `CUR:issuer` → `(currency, issuer)`.
 pub fn parse_amm_asset(spec: &str) -> color_eyre::Result<(String, Option<String>)> {
     let spec = spec.trim();
-    if spec == "XRP" {
+    if spec.eq_ignore_ascii_case("XRP") {
         return Ok(("XRP".into(), None));
     }
     let Some((currency, issuer)) = spec.split_once(':') else {
         color_eyre::eyre::bail!("asset must be XRP or CUR:issuer: {spec}");
     };
-    let currency = crate::xrpl::currency_code_for(currency);
+    let currency = spec_currency(currency);
     if !is_valid_iou_currency(&currency) {
         color_eyre::eyre::bail!("invalid IOU currency code: {currency}");
     }
@@ -2220,6 +2244,15 @@ mod tests {
         assert_eq!(parse_token_amount("7", 0).unwrap(), 7);
         assert_eq!(parse_token_amount(" 0.000001 ", 6).unwrap(), 1);
         assert_eq!(parse_token_amount("1", 18).unwrap(), 10_u128.pow(18));
+        let huge = "9".repeat(60);
+        assert_eq!(
+            parse_token_amount(&huge, 0).unwrap_err().to_string(),
+            "amount overflow"
+        );
+        // Spec strings normalise like the Payment field: `usd` is `USD`, `xrp` is XRP.
+        let issuer = crate::test_support::rpc_mock::ACCOUNT;
+        assert_eq!(parse_amm_asset(&format!("usd:{issuer}")).unwrap().0, "USD");
+        assert_eq!(parse_amm_asset("xrp").unwrap(), ("XRP".into(), None));
         assert_eq!(
             parse_token_amount("0.123456789012345678", 18).unwrap(),
             123_456_789_012_345_678

@@ -239,21 +239,24 @@ const KNOWN_FIELDS: &[&str] = &[
 fn detail_lines_for<'a>(tx: &'a Value, meta: &'a Value) -> Vec<Line<'a>> {
     let mut lines = header_lines(tx, meta);
 
-    // Typed parsers (registration table in parsers.rs)
-    let typed_shown = if let Some(typed_lines) = typed_detail_lines(tx) {
+    // Keys a typed parser (registration table in parsers.rs) rendered, read back from its labels;
+    // the remaining known fields follow, and "Other fields" skips both.
+    let mut rendered: Vec<String> = Vec::new();
+    if let Some(typed_lines) = typed_detail_lines(tx) {
+        rendered.push("TransactionType".into());
+        rendered.extend(typed_lines.iter().filter_map(|line| {
+            let label = line.spans.first()?.content.as_ref();
+            Some(parsers::rendered_key(label).to_string())
+        }));
         lines.extend(typed_lines);
-        true
-    } else {
-        false
-    };
+    }
+    let is_rendered = |key: &str| rendered.iter().any(|r| r == key);
 
     let Value::Object(tx_object) = tx else {
         return lines;
     };
-    if !typed_shown {
-        lines.extend(known_field_lines(tx_object));
-    }
-    lines.extend(other_field_lines(tx_object));
+    lines.extend(known_field_lines(tx_object, is_rendered));
+    lines.extend(other_field_lines(tx_object, is_rendered));
     lines.extend(metadata_lines(meta));
     lines
 }
@@ -317,11 +320,14 @@ fn header_lines<'a>(tx: &'a Value, meta: &'a Value) -> Vec<Line<'a>> {
 }
 
 /// The recognised fields of `tx_object`, in [`KNOWN_FIELDS`] order.
-fn known_field_lines(tx_object: &serde_json::Map<String, Value>) -> Vec<Line<'_>> {
+fn known_field_lines(
+    tx_object: &serde_json::Map<String, Value>,
+    skip: impl Fn(&str) -> bool,
+) -> Vec<Line<'_>> {
     let mut lines = Vec::new();
     let label_style = theme::dim_style();
     let value_style = theme::accent_style();
-    for key in KNOWN_FIELDS {
+    for key in KNOWN_FIELDS.iter().filter(|k| !skip(k)) {
         if let Some(value) = tx_object.get(*key) {
             if value.is_null() {
                 continue;
@@ -338,13 +344,17 @@ fn known_field_lines(tx_object: &serde_json::Map<String, Value>) -> Vec<Line<'_>
 }
 
 /// Fields that are neither shown elsewhere nor in [`KNOWN_FIELDS`], under an "Other fields" heading.
-fn other_field_lines(tx_object: &serde_json::Map<String, Value>) -> Vec<Line<'_>> {
+fn other_field_lines(
+    tx_object: &serde_json::Map<String, Value>,
+    skip: impl Fn(&str) -> bool,
+) -> Vec<Line<'_>> {
     let mut lines = Vec::new();
     let label_style = theme::dim_style();
     let hi_style = Style::new().fg(theme::TITLE).bold();
     let mut has_remaining = false;
     for (key, value) in tx_object.iter() {
         if KNOWN_FIELDS.contains(&key.as_str())
+            || skip(key)
             || key == "hash"
             || key == "ledger_index"
             || key == "TransactionResult"
@@ -417,6 +427,34 @@ mod tests {
 
     fn arc(v: serde_json::Value) -> ArcValue {
         ArcValue(Arc::new(v))
+    }
+
+    /// Typed parsers keep the known fields they do not print and never print a field twice.
+    #[test]
+    fn typed_detail_keeps_unprinted_fields_once() {
+        let labels = |tx: serde_json::Value| -> Vec<String> {
+            detail_lines_for(&tx, &json!({}))
+                .iter()
+                .filter_map(|l| Some(l.spans.first()?.content.to_string()))
+                .collect()
+        };
+        let count = |ls: &[String], k: &str| ls.iter().filter(|l| *l == k).count();
+
+        let ls = labels(json!({
+            "TransactionType": "Payment", "Account": "rA", "Destination": "rB",
+            "Amount": {"currency": "USD", "value": "1", "issuer": "rI"},
+            "SendMax": "2000000", "Flags": 131072, "Fee": "12"
+        }));
+        for k in ["SendMax", "Flags", "Amount", "Destination", "Fee"] {
+            assert_eq!(count(&ls, k), 1, "{k} in {ls:?}");
+        }
+
+        let ls = labels(json!({
+            "TransactionType": "MPTokenIssuanceCreate", "Account": "rA",
+            "MaximumAmount": "1000", "AssetScale": 2
+        }));
+        assert_eq!(count(&ls, "MaximumAmount"), 1, "{ls:?}");
+        assert_eq!(count(&ls, "AssetScale"), 1, "{ls:?}");
     }
 
     /// TC-238: hostile `date` / time fields never overflow; huge values saturate and

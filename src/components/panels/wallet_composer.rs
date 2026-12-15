@@ -209,6 +209,7 @@ impl WalletPanel {
             .and_then(|a| a.domain_hex.as_deref())
             .and_then(|hex| crate::xrpl::hex_to_ascii(hex.trim()))
             .unwrap_or_default();
+        self.domain_prefill = self.domain.clone();
         self.tick_size.clear();
         self.transfer_rate.clear();
         self.set_flag_ix = 0;
@@ -586,7 +587,7 @@ impl WalletPanel {
         self.is_form_editing = false;
     }
 
-    /// Same shape checks as the poll task, so a bad form flashes instead of round-tripping.
+    /// Local shape checks so an obviously bad form flashes instead of round-tripping.
     pub(super) fn queue_submit_trust_set(&mut self) -> Option<Action> {
         let Some(ComposerPhase::TrustSet {
             currency,
@@ -681,8 +682,14 @@ impl WalletPanel {
                 "FXRP minting is paused on Flare (mintingPaused / emergency pause); not sending XRP to the Core Vault".into(),
             );
         }
+        if amount_xrp.trim().is_empty() {
+            return Action::FxrpDirectMintPaymentSubmitErr("amount required".into());
+        }
+        let drops = match crate::xrpl::xrp_to_drops(amount_xrp.trim()) {
+            Ok(d) => d,
+            Err(e) => return Action::FxrpDirectMintPaymentSubmitErr(format!("amount: {e}")),
+        };
         if let Some(limits) = &info.limits
-            && let Ok(drops) = crate::xrpl::xrp_to_drops(amount_xrp.trim())
             && crate::flare::classify_mint(u128::from(drops), limits)
                 == crate::flare::MintClass::CapExceeded
         {
@@ -695,9 +702,6 @@ impl WalletPanel {
             crate::signing::normalize_evm_address_hex("Flare recipient", &flare_recipient)
         {
             return Action::FxrpDirectMintPaymentSubmitErr(format!("{e}"));
-        }
-        if amount_xrp.trim().is_empty() {
-            return Action::FxrpDirectMintPaymentSubmitErr("amount required".into());
         }
         Action::FxrpDirectMintPaymentSubmit(FxrpDirectMintPaymentParams {
             core_vault_xrpl: info.core_vault_xrpl.clone(),
@@ -834,7 +838,6 @@ impl WalletPanel {
 
     pub(super) fn queue_submit_account_set(&mut self) -> Option<Action> {
         let set = Self::label_for_flag(self.set_flag_ix);
-        let clr = Self::label_for_flag(self.clear_flag_ix);
         // NoFreeze can never be cleared; DisableMaster only with a regular key. GlobalFreeze /
         // RequireAuth are reversible, so they submit directly.
         let danger = if set == "NoFreeze" {
@@ -842,7 +845,7 @@ impl WalletPanel {
                 "NOFREEZE",
                 "NoFreeze is permanent and can never be cleared — type NOFREEZE then Enter",
             ))
-        } else if set == "DisableMaster" || clr == "DisableMaster" {
+        } else if set == "DisableMaster" {
             Some((
                 "DISABLE",
                 "DisableMaster is irreversible without regular key — type DISABLE then Enter",
@@ -863,7 +866,12 @@ impl WalletPanel {
         Action::AccountSetSubmit(AccountSetSubmitParams {
             set_flag: if set == "(none)" { None } else { Some(set) },
             clear_flag: if clr == "(none)" { None } else { Some(clr) },
-            domain_ascii: self.domain.clone(),
+            // Unchanged prefill is not re-sent; empty also means unchanged (clearing unsupported).
+            domain_ascii: if self.domain == self.domain_prefill {
+                String::new()
+            } else {
+                self.domain.clone()
+            },
             tick_size: self.tick_size.clone(),
             transfer_rate: self.transfer_rate.clone(),
             skip_mainnet_prompt: self.skip_mainnet_prompt,
@@ -916,6 +924,7 @@ impl WalletPanel {
             self.set_submit_flash(SubmitFlash::Error(format!("Quote · {m}")));
             return None;
         }
+        self.quoted_payment = payment_quote_key(self.composer.as_ref());
         Some(Action::PaymentQuote(PaymentQuoteParams {
             destination: destination.trim().to_string(),
             amount: amount.trim().to_string(),
@@ -927,7 +936,30 @@ impl WalletPanel {
                 .map_or_else(crate::config::default_slippage_bps, |c| c.xrpl.slippage_bps),
         }))
     }
+}
 
+/// What a `PaymentQuoteOk` was computed for; a reply for an edited form is stale.
+pub(super) fn payment_quote_key(phase: Option<&ComposerPhase>) -> Option<String> {
+    let Some(ComposerPhase::Payment {
+        destination,
+        amount,
+        iou_currency,
+        iou_issuer,
+        is_iou,
+        ..
+    }) = phase
+    else {
+        return None;
+    };
+    Some(format!(
+        "{}|{}|{:?}",
+        destination.trim(),
+        amount.trim(),
+        WalletPanel::payment_iou(*is_iou, iou_currency, iou_issuer)
+    ))
+}
+
+impl WalletPanel {
     pub(super) fn set_submit_flash(&mut self, flash: SubmitFlash) {
         self.submit_flash = Some(flash);
     }
@@ -1228,7 +1260,10 @@ impl WalletPanel {
                 ),
                 "  , .",
             ),
-            form_field_w(on(2), "Domain(ascii)", 14, &self.domain),
+            with_hint(
+                form_field_w(on(2), "Domain(ascii)", 14, &self.domain),
+                "  empty=unchanged (clearing not supported)",
+            ),
             with_hint(
                 form_field_w(on(3), "TickSize", 9, &self.tick_size),
                 "  0 or 3–15, empty=skip",

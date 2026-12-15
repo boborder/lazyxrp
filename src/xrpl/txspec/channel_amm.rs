@@ -662,9 +662,6 @@ fn amm_bid_tx(
     sequence: u32,
     fee_lls: Option<(u32, u32)>,
 ) -> color_eyre::Result<AMMBid<'static>> {
-    AMM_BID
-        .check_for_account(account, f)
-        .map_err(|e| eyre!("{e}"))?;
     let (asset, asset2) = asset_pair(f)?;
     let auth_accounts = val(f, "AuthAccounts").map(|v| {
         split_accounts(v)
@@ -1478,12 +1475,6 @@ mod tests {
             .expect_err("account-aware preparation rejects sender");
         assert!(e.contains("AuthAccounts") && e.contains("sender"), "{e}");
         assert!(AMM_BID.check_for_account(ACCOUNT_B, &fields).is_ok());
-
-        let own = spec("AMMBid")
-            .prepare_for_account(TEST_SENDER, &fields, 0)
-            .unwrap();
-        let e = (AMM_BID.build_json)(&account, &own, 1).expect_err("sender as AuthAccount");
-        assert!(e.to_string().contains("sender"), "{e}");
     }
 
     /// TC-285: every spec in the family is irreversible / fund-moving except AMMVote, and those

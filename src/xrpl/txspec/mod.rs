@@ -338,7 +338,8 @@ impl TxSpec {
     }
 
     /// Validate all rules, including those that depend on the sender (for example AMMBid
-    /// `AuthAccounts`). Generic submit builders call this even when preflight only used `validate`.
+    /// `AuthAccounts`). Submit paths get the same check through `prepare_for_account`.
+    #[cfg(test)]
     pub fn check_for_account(&self, account: &str, fields: &Fields) -> Result<(), String> {
         self.validate_inner(fields, Some(account)).map(|_| ())
     }

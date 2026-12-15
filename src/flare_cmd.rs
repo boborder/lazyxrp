@@ -289,7 +289,7 @@ fn to_u128(v: U256, what: &str) -> color_eyre::Result<u128> {
 }
 
 /// Reservation fee cap (500 FLR). Decoupled from `flare::MAX_TX_FEE_WEI` (the 10 FLR gas budget
-/// cap, matching `fdc.rs` fee-cap headroom), because Flare mainnet tag reservations can exceed
+/// cap), because Flare mainnet tag reservations can exceed
 /// 10 FLR. Zero is valid on networks that make tag reservation free.
 const MAX_TAG_RESERVATION_FEE_WEI: u128 = 500_000_000_000_000_000_000;
 
@@ -315,9 +315,10 @@ async fn wallet_provider(
 ) -> color_eyre::Result<(impl Provider + Clone, Address)> {
     let signer = flare::parse_evm_key(key)?;
     let address = signer.address();
-    let provider = ProviderBuilder::new()
-        .wallet(EthereumWallet::from(signer))
-        .connect_http(rpc_url.parse()?);
+    let provider = crate::flare::connect(
+        ProviderBuilder::new().wallet(EthereumWallet::from(signer)),
+        rpc_url,
+    )?;
     gate.check(&provider).await?;
     Ok((provider, address))
 }
@@ -538,7 +539,7 @@ pub async fn ensure_vault_registered(
     vault_id: u16,
     protocol: crate::cli::VaultProtocol,
 ) -> color_eyre::Result<Address> {
-    let provider = ProviderBuilder::new().connect_http(rpc_url.parse()?);
+    let provider = crate::flare::connect(ProviderBuilder::new(), rpc_url)?;
     let controller_addr = flare::resolve_registry_contract(
         provider.clone(),
         rpc_url,
@@ -593,7 +594,7 @@ pub async fn transfer_tag(
 /// Operator XRPL address (`getXrplProviderWallets()[0]`) and `getInstructionFee(id)` in drops for
 /// one Smart Account instruction id (read-only).
 pub async fn instruction_route(rpc_url: &str, id: u8) -> color_eyre::Result<(String, u64)> {
-    let provider = ProviderBuilder::new().connect_http(rpc_url.parse()?);
+    let provider = crate::flare::connect(ProviderBuilder::new(), rpc_url)?;
     let controller_addr = flare::resolve_registry_contract(
         provider.clone(),
         rpc_url,
@@ -615,11 +616,9 @@ pub async fn instruction_route(rpc_url: &str, id: u8) -> color_eyre::Result<(Str
 }
 
 pub(crate) fn check_xrpl_tx_hash(h: &str) -> color_eyre::Result<()> {
-    let h = h.trim().trim_start_matches("0x");
-    if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
-        color_eyre::eyre::bail!("tx_hash must be 64 hex characters (the XRPL transaction hash)");
-    }
-    Ok(())
+    parse_tx_id(h).map(|_| ()).map_err(|_| {
+        color_eyre::eyre::eyre!("tx_hash must be 64 hex characters (the XRPL transaction hash)")
+    })
 }
 
 /// What every Flare subcommand needs once `run_flare_command` has checked the endpoint, the chain
@@ -645,6 +644,25 @@ struct MemoParams {
     nonce: Option<u64>,
     new_fee: Option<u64>,
     executor: Option<String>,
+}
+
+/// Print the XRPL hash first (kept even if the wait fails), then wait for validation unless
+/// `--no-wait`. Stdout stays the bare hash.
+async fn print_and_wait(run: &FlareRun<'_>, s: xrpl::Submitted) -> color_eyre::Result<String> {
+    println!("{}", s.hash);
+    if !run.args.no_wait {
+        let rpc = xrpl::RpcClient::connect(run.xrpl_rpc_url)?;
+        let r = xrpl::wait_validated(
+            &rpc,
+            &s.hash,
+            s.last_ledger_sequence,
+            xrpl::WAIT_POLL,
+            xrpl::WAIT_LIMIT,
+        )
+        .await?;
+        say(&format!("Validated: {r}"));
+    }
+    Ok(s.hash)
 }
 
 fn say(message: &str) {
@@ -820,7 +838,15 @@ async fn flare_fxrp_execute(
         ..
     } = *run;
     let data = data
-        .map(|d| hex::decode(d.trim().trim_start_matches("0x")).map(alloy::primitives::Bytes::from))
+        .map(|d| {
+            let d = d.trim();
+            hex::decode(
+                d.strip_prefix("0x")
+                    .or_else(|| d.strip_prefix("0X"))
+                    .unwrap_or(d),
+            )
+            .map(alloy::primitives::Bytes::from)
+        })
         .transpose()
         .map_err(|e| color_eyre::eyre::eyre!("--data must be hex: {e}"))?;
     let cfg = fdc::fdc_config(config.flare.network, |v| std::env::var(v).ok())?;
@@ -828,14 +854,25 @@ async fn flare_fxrp_execute(
         "FDC verifier {} · DA layer {} (attestation fee + gas are paid in FLR)",
         cfg.verifier_base, cfg.da_base
     ));
-    let proof = fdc::prove_xrp_payment(url, key, gate, &cfg, &tx_hash, round, say).await?;
+    let (round, proof) = fdc::prove_xrp_payment(url, key, gate, &cfg, &tx_hash, round, say).await?;
+    // Reuses the paid attestation: `--round` skips paying again.
+    let rerun = format!(
+        "lazyxrp -x fxrp-execute {tx_hash} --round {round}{}",
+        data.as_ref()
+            .map(|d| format!(" --data 0x{}", hex::encode(d)))
+            .unwrap_or_default()
+    );
     say("proof ready; submitting executeDirectMinting…");
-    let (hash, outcome) =
-        flare::execute_direct_minting_with(url, key, gate, &proof, data, say).await?;
-    if let flare::DirectMintOutcome::PaymentTooSmall { .. } = outcome {
-        color_eyre::eyre::bail!("{hash} · {outcome}");
+    let (hash, outcome) = flare::execute_direct_minting_with(url, key, gate, &proof, data, say)
+        .await
+        .map_err(|e| color_eyre::eyre::eyre!("{e} (retry without paying again: {rerun})"))?;
+    match outcome {
+        flare::DirectMintOutcome::PaymentTooSmall { .. } => {
+            color_eyre::eyre::bail!("{hash} · {outcome}")
+        }
+        flare::DirectMintOutcome::Delayed { .. } => println!("{hash} · {outcome}: {rerun}"),
+        _ => println!("{hash} · {outcome}"),
     }
-    println!("{hash} · {outcome}");
     Ok(())
 }
 
@@ -921,7 +958,7 @@ async fn flare_sa_vault(
     )
     .await
     .map_err(|e| color_eyre::eyre::eyre!(e))?;
-    println!("{hash}");
+    print_and_wait(run, hash).await?;
     Ok(())
 }
 
@@ -1076,8 +1113,7 @@ async fn send_direct_mint(
     )
     .await
     .map_err(|e| color_eyre::eyre::eyre!(e))?;
-    println!("{hash}");
-    Ok(hash)
+    print_and_wait(run, hash).await
 }
 
 #[cfg(test)]

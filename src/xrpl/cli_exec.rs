@@ -139,7 +139,7 @@ fn cli_wallet(credential: Option<&SigningCredential>) -> color_eyre::Result<xrpl
     credential
         .ok_or_else(|| {
             color_eyre::eyre::eyre!(
-                "No signing credential: set XRPL_SEED or XRPL_MNEMONIC, configure [xrpl.signing] seed or mnemonic, or use --seed/--mnemonic."
+                "no signing credential — set XRPL_SEED, XRPL_MNEMONIC, or config [xrpl.signing]"
             )
         })?
         .wallet()
@@ -203,14 +203,26 @@ pub(crate) async fn fund_from_faucet(
     })
 }
 
-const WAIT_POLL: std::time::Duration = std::time::Duration::from_secs(1);
-/// LLS window is ~20 ledgers (≈ 80 s); this only guards a node that never advances.
-const WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
+pub(crate) const WAIT_POLL: std::time::Duration = std::time::Duration::from_secs(1);
+/// `tx` answered `txnNotFound` (rippled's message: "Transaction not found."). Only the node's
+/// own reply counts; a transport failure proves nothing.
+fn is_txn_not_found(e: &color_eyre::Report) -> bool {
+    super::parse::node_error(e).is_some_and(|n| {
+        let text = n.to_string().to_ascii_lowercase();
+        text.contains("txnnotfound") || text.contains("transaction not found")
+    })
+}
+
+/// Simulate may pick a LastLedgerSequence up to `MAX_LLS_WINDOW` ledgers ahead; at ~4 s per
+/// ledger plus margin, this only fires on a node that never advances.
+pub(crate) const WAIT_LIMIT: std::time::Duration =
+    std::time::Duration::from_secs(super::parse::MAX_LLS_WINDOW * 5);
 
 /// Poll `tx` until validated: `tes*` → `Ok(code)`, anything else → `Err` naming the code.
 /// Still missing once the validated ledger passes `last_ledger_sequence` → one more `tx`
-/// check (it may have validated between the two reads), then `Err` (expired; it can never be
-/// included). Still pending after `limit` → `Err` (stuck node or no `validated_ledger`).
+/// check (it may have validated between the two reads), then `Err`: expired when that check said
+/// `txnNotFound`, "outcome unknown" when it failed otherwise. Still pending after `limit` →
+/// `Err` (stuck node or no `validated_ledger`).
 /// Transport errors from `server_info` propagate.
 pub(crate) async fn wait_validated(
     rpc: &RpcClient,
@@ -225,7 +237,8 @@ pub(crate) async fn wait_validated(
     let mut past_lls = None;
     loop {
         // `txnNotFound` (not yet in a ledger) is an RPC error: treat like pending.
-        if let Ok(tx) = rpc.tx(hash).await
+        let read = rpc.tx(hash).await;
+        if let Ok(tx) = &read
             && tx["result"]["validated"] == true
         {
             let code = sanitize_remote(
@@ -239,6 +252,13 @@ pub(crate) async fn wait_validated(
             color_eyre::eyre::bail!("transaction {hash} validated with {code}");
         }
         if let Some(validated) = past_lls {
+            if let Err(e) = &read
+                && !is_txn_not_found(e)
+            {
+                color_eyre::eyre::bail!(
+                    "transaction {hash} outcome unknown: tx lookup failed past LastLedgerSequence {last_ledger_sequence} ({e}); check hash {hash} before resending"
+                );
+            }
             color_eyre::eyre::bail!(
                 "transaction {hash} expired: not validated by LastLedgerSequence {last_ledger_sequence} (validated ledger {validated})"
             );
@@ -287,7 +307,7 @@ impl WriteFlow<'_> {
     }
 
     /// Simulate (never sign without it) → `describe` prints the summary and returns the confirmation
-    /// prompt → confirm → sign → submit → optionally wait for validation. `Ok` on user cancel.
+    /// prompt → confirm → sign → submit → optionally wait for validation. `Err` on user cancel.
     /// `describe(engine_result, fee_drops, tx_sequence)`; `sign(fill: SimulatedFill)`.
     async fn simulate_confirm_submit(
         &self,
@@ -309,8 +329,7 @@ impl WriteFlow<'_> {
         let fill = signing::sequence_fee_ledger_from_simulate(&sim.tx_json)?;
         let prompt = describe(&sim.engine_result, fill.fee_drops, fill.sequence)?;
         if !prompt_production_confirmation(&prompt, network, skip_mainnet_prompt) {
-            println!("Transaction cancelled by user.");
-            return Ok(());
+            color_eyre::eyre::bail!("cancelled: transaction not signed");
         }
         let blob = signing::with_network_id(rpc.network_id(), || sign(fill))?;
         // Sign/submit failures propagate so scripts see a non-zero exit.
@@ -678,6 +697,8 @@ async fn cmd_send(
     let destination_classic = resolved.classic;
     let destination_tag = resolved.destination_tag;
 
+    signing::check_self_payment(&wallet.classic_address, &destination_classic, false)
+        .map_err(|e| color_eyre::eyre::eyre!(e))?;
     let (account, account_info) = flow.load_account(&wallet).await?;
     let balance_xrp_str = account_info.balance_xrp;
     let balance_drops = account_info.balance_drops;
@@ -1355,7 +1376,7 @@ mod tests {
                     },
                     "transferable",
                 ),
-                (burn(NFT_ID), "No signing credential"),
+                (burn(NFT_ID), "no signing credential"),
             ];
             for (cmd, want) in cases {
                 let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
@@ -1896,6 +1917,18 @@ mod tests {
             )
             .await?;
             assert_eq!(raced?, "tesSUCCESS");
+
+            // A failed lookup past LLS proves nothing: "outcome unknown", never "expired".
+            let lookup_failed =
+                json!({"result": {"error": "invalidParams", "error_code": 31, "status": "error"}});
+            let (unknown, _) = run(
+                120,
+                minute,
+                vec![lookup_failed.clone(), ledger(121), lookup_failed],
+            )
+            .await?;
+            let unknown = unknown.expect_err("lookup failed").to_string();
+            assert!(unknown.contains("outcome unknown"), "{unknown}");
 
             let no_ledger = json!({"result": {"info": {}}});
             let (stuck, methods) = run(120, Duration::ZERO, vec![pending, no_ledger]).await?;

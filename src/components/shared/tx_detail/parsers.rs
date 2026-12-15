@@ -66,7 +66,8 @@ fn account_set_detail_lines<'a>(tx: &'a Value) -> Option<Vec<Line<'a>>> {
             lines.push(detail_line("ClearFlag", clear.to_string()));
         }
         if let Some(domain) = tx.get("Domain").and_then(Value::as_str) {
-            lines.push(detail_line("Domain", domain.to_string()));
+            let text = crate::xrpl::hex_to_ascii(domain).unwrap_or_else(|| domain.to_string());
+            lines.push(detail_line("Domain", text));
         }
         if let Some(tick) = tx.get("TickSize").and_then(Value::as_u64) {
             lines.push(detail_line("TickSize", tick.to_string()));
@@ -533,7 +534,7 @@ fn amm_detail_lines(tx: &Value) -> Option<Vec<Line<'_>>> {
     let mut lines = Vec::new();
     push_common_lines_from_value(&mut lines, tx);
     for &field in amount_fields {
-        if let Some(value) = tx.get(field) {
+        if let Some(value) = tx.get(field).filter(|v| !v.is_null()) {
             lines.push(detail_line(field, format_xrpl_amount_from_value(value)));
         }
     }
@@ -582,9 +583,20 @@ fn misc_detail_lines(tx: &Value) -> Option<Vec<Line<'_>>> {
     let mut lines = Vec::new();
     push_common_lines_from_value(&mut lines, tx);
     for &field in fields {
-        let Some(value) = tx.get(field) else { continue };
+        let Some(value) = tx.get(field).filter(|v| !v.is_null()) else {
+            continue;
+        };
+        if field == "Expiration"
+            && let Some(secs) = value.as_u64()
+        {
+            lines.push(ripple_time_line("Expiration", secs));
+            continue;
+        }
         let text = match value {
             _ if field == "Amount" => format_xrpl_amount_from_value(value),
+            Value::String(s) if HEX_TEXT_FIELDS.contains(&field) => {
+                crate::xrpl::hex_to_ascii(s).unwrap_or_else(|| s.clone())
+            }
             Value::String(s) => s.clone(),
             Value::Number(n) => n.to_string(),
             other => other.to_string(),
@@ -592,6 +604,28 @@ fn misc_detail_lines(tx: &Value) -> Option<Vec<Line<'_>>> {
         lines.push(detail_line(field, text));
     }
     Some(lines)
+}
+
+/// Hex-encoded text blobs: shown decoded when printable, else as the raw hex.
+const HEX_TEXT_FIELDS: &[&str] = &[
+    "CredentialType",
+    "URI",
+    "DIDDocument",
+    "Data",
+    "MPTokenMetadata",
+    "Provider",
+    "AssetClass",
+];
+
+/// Transaction key a typed-parser line label stands for (numbered list rows → their array).
+pub(crate) fn rendered_key(label: &str) -> &str {
+    if label.starts_with("Signer ") {
+        "SignerEntries"
+    } else if label.starts_with("Offer ") {
+        "NFTokenOffers"
+    } else {
+        label
+    }
 }
 
 /// Parser for one `TransactionType` (see [`TX_DETAIL_PARSERS`]).
