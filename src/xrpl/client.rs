@@ -9,11 +9,12 @@ use super::dunl::{
 use super::format::drops_to_xrp;
 use super::parse::{
     NodeError, SubmitOutcome, book_currency, book_offer_best_price, escrow_offer_sequence_from_tx,
-    is_not_found, is_rate_limited_error, node_error, parse_account_escrows_value,
-    parse_account_lines_value, parse_account_nfts_value, parse_account_objects_value,
-    parse_account_offers_value, parse_account_tx_page, parse_aggregate_price_value,
-    parse_amm_info_value, parse_amm_lp_token, parse_book_offers_value, parse_fee_value,
-    parse_ripple_path_find, parse_server_info_value, parse_simulate_result, parse_submit_success,
+    is_account_not_found, is_not_found, is_rate_limited_error, node_error,
+    parse_account_escrows_value, parse_account_lines_value, parse_account_nfts_value,
+    parse_account_objects_value, parse_account_offers_value, parse_account_tx_page,
+    parse_aggregate_price_value, parse_amm_info_value, parse_amm_lp_token, parse_book_offers_value,
+    parse_fee_value, parse_ripple_path_find, parse_server_info_value, parse_simulate_result,
+    parse_submit_success,
 };
 use super::types::{
     AccountOfferRow, AccountSummary, AccountTxPage, AggregatePrice, AmmSummary, BookMidPrice,
@@ -426,7 +427,7 @@ impl RpcClient {
         );
         let account = match info_res {
             Ok(acc) => Some(acc),
-            Err(e) if is_not_found(&e) => None,
+            Err(e) if is_account_not_found(&e) => None,
             Err(e) => return Err(e),
         };
         let page = tx_res?;
@@ -955,6 +956,34 @@ mod tests {
         server.await.unwrap().unwrap();
     }
 
+    /// `account_overview`: only `actNotFound` means an unactivated account; another not-found
+    /// token (here `lgrNotFound`) is an error, not "account missing".
+    #[tokio::test]
+    async fn account_overview_not_found_only_for_act_not_found() {
+        use crate::test_support::rpc_mock;
+        for (token, unactivated) in [("actNotFound", true), ("lgrNotFound", false)] {
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(rpc_mock::serve_raw(listener, 2, move |request| {
+                if request["method"] == "account_info" {
+                    json!({"result": {"error": token, "error_code": 19, "error_message": "x"}})
+                } else {
+                    json!({"result": {"transactions": []}})
+                }
+            }));
+            let rpc = RpcClient::connect(&format!("http://{address}")).unwrap();
+            let res = rpc.account_overview("rTest").await;
+            if unactivated {
+                assert!(res.unwrap().0.is_none(), "{token}");
+            } else {
+                assert!(res.is_err(), "{token}");
+            }
+            server.await.unwrap().unwrap();
+        }
+    }
+
     /// Retries: a local HTTP 429 and a transient node error are retried, then it gives up after
     /// three attempts.
     ///
@@ -1087,8 +1116,7 @@ mod tests {
         server.await.unwrap().unwrap();
     }
 
-    /// The TUI poll bounds `account_lines` by one `RPC_TIMEOUT`: a page 2 that never answers
-    /// (here: the mock stops after one request) must not cost the page-1 rows.
+    /// The first-page call never requests page 2 (the mock answers exactly one request).
     #[tokio::test]
     async fn account_lines_first_page_requests_one_page_only() {
         use crate::test_support::rpc_mock;

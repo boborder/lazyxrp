@@ -12,7 +12,7 @@ use crate::{
             selectable_table::{SelectableTableState, render_selectable_table},
             theme,
             tx_detail::{TxDetailState, render_tx_detail},
-            widgets::{render_empty, render_loading, titled_block_with_count},
+            widgets::{render_empty, render_error, render_loading, titled_block_with_count},
         },
     },
     xrpl::{ArcValue, LedgerObjectRow},
@@ -56,6 +56,7 @@ pub struct LedgerObjectsPanel {
     table_state: SelectableTableState,
     tick: usize,
     received: bool,
+    error: Option<String>,
     pub is_focused: bool,
     detail: TxDetailState,
 }
@@ -78,13 +79,14 @@ impl LedgerObjectsPanel {
             .collect();
         self.table_state.reset_len(self.rows.len());
         self.received = true;
+        self.error = None;
     }
 }
 
 impl Component for LedgerObjectsPanel {
     fn update(&mut self, action: &Action) -> color_eyre::Result<Option<Action>> {
         let len = self.rows.len();
-        let open = matches!(action, Action::TxDetailToggle)
+        let open = (matches!(action, Action::TxDetailToggle) && self.error.is_none())
             .then(|| self.table_state.selected_if_focused(self.is_focused, len))
             .flatten()
             .and_then(|idx| self.rows.get(idx))
@@ -101,6 +103,13 @@ impl Component for LedgerObjectsPanel {
                 self.rows.clear();
                 self.table_state.reset_len(0);
                 self.received = false;
+                self.error = None;
+            }
+            Action::XrplError(e) if e.starts_with("account_objects:") => {
+                // The error hides the table; keep its rows (and selection) but close any detail it would hide.
+                self.detail.close();
+                self.received = true;
+                self.error = Some(e.to_string());
             }
             _ => {
                 self.table_state
@@ -120,6 +129,10 @@ impl Component for LedgerObjectsPanel {
                 "loading ledger objects...",
                 self.is_focused,
             );
+            return Ok(());
+        }
+        if let Some(err) = &self.error {
+            render_error(frame, area, self.title, err, self.is_focused);
             return Ok(());
         }
         if self.rows.is_empty() {
@@ -181,6 +194,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn ledger_objects_panel_shows_read_error_instead_of_loading() {
+        let mut panel = LedgerObjectsPanel::new("Objects", LedgerObjectFilter::MiscObjects);
+        panel
+            .update(&Action::XrplError("account_objects: timeout".into()))
+            .unwrap();
+        let out = crate::test_support::render_to_string(90, 10, |frame| {
+            panel.draw(frame, frame.area()).unwrap()
+        });
+        assert!(out.contains("timeout") && !out.contains("loading"), "{out}");
+    }
+
     /// TC-151: ledger object filters classify rows without rendering.
     #[test]
     fn ledger_object_filter_keep_classifies_rows() {
@@ -220,5 +245,26 @@ mod tests {
         assert_eq!(out.matches("PayChannel").count(), 2);
         assert!(!out.contains("Escrow"));
         assert!(!out.contains("Check"));
+    }
+
+    #[test]
+    fn ledger_objects_read_error_closes_detail_and_keeps_selection() {
+        let mut panel = LedgerObjectsPanel::new("Objects", LedgerObjectFilter::MiscObjects);
+        panel.is_focused = true;
+        let objects = Action::XrplLedgerObjects(vec![row("Check"), row("Ticket")]);
+        let error = Action::XrplError("account_objects: timeout".into());
+        panel.update(&objects).unwrap();
+        panel.update(&Action::SelectNext).unwrap();
+        panel.update(&Action::TxDetailToggle).unwrap();
+        panel.update(&error).unwrap();
+        panel.update(&objects).unwrap();
+        assert_eq!(panel.table_state.selected(), Some(1));
+        panel.update(&Action::SelectPrev).unwrap();
+        assert_eq!(panel.table_state.selected(), Some(0));
+        panel.update(&error).unwrap();
+        panel.update(&Action::TxDetailToggle).unwrap();
+        panel.update(&objects).unwrap();
+        panel.update(&Action::SelectNext).unwrap();
+        assert_eq!(panel.table_state.selected(), Some(1));
     }
 }

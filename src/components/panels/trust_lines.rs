@@ -12,7 +12,7 @@ use crate::{
             selectable_table::{SelectableTableState, render_selectable_table},
             theme,
             tx_detail::{TxDetailState, render_tx_detail},
-            widgets::{render_empty, render_loading, titled_block_with_count},
+            widgets::{render_empty, render_error, render_loading, titled_block_with_count},
         },
     },
     xrpl::{ArcValue, TrustLineRow},
@@ -24,6 +24,7 @@ pub struct TrustLinesPanel {
     table_state: SelectableTableState,
     tick: usize,
     received: bool,
+    error: Option<String>,
     pub is_focused: bool,
     detail: TxDetailState,
 }
@@ -31,7 +32,7 @@ pub struct TrustLinesPanel {
 impl Component for TrustLinesPanel {
     fn update(&mut self, action: &Action) -> color_eyre::Result<Option<Action>> {
         let len = self.lines.len();
-        let open = matches!(action, Action::TxDetailToggle)
+        let open = (matches!(action, Action::TxDetailToggle) && self.error.is_none())
             .then(|| self.table_state.selected_if_focused(self.is_focused, len))
             .flatten()
             .and_then(|idx| self.lines.get(idx))
@@ -45,11 +46,19 @@ impl Component for TrustLinesPanel {
                 self.lines = lines.to_vec();
                 self.table_state.reset_len(self.lines.len());
                 self.received = true;
+                self.error = None;
             }
             Action::NetworkChange(_) => {
                 self.lines.clear();
                 self.table_state.reset_len(0);
                 self.received = false;
+                self.error = None;
+            }
+            Action::XrplError(e) if e.starts_with("account_lines:") => {
+                // The error hides the table; keep its rows (and selection) but close any detail it would hide.
+                self.detail.close();
+                self.received = true;
+                self.error = Some(e.to_string());
             }
             _ => {
                 self.table_state
@@ -69,6 +78,10 @@ impl Component for TrustLinesPanel {
                 "loading trust lines...",
                 self.is_focused,
             );
+            return Ok(());
+        }
+        if let Some(err) = &self.error {
+            render_error(frame, area, "Trust Lines", err, self.is_focused);
             return Ok(());
         }
         if self.lines.is_empty() {
@@ -129,6 +142,18 @@ mod tests {
     use super::*;
     use crate::xrpl::ArcValue;
 
+    #[test]
+    fn trust_lines_panel_shows_read_error_instead_of_loading() {
+        let mut panel = TrustLinesPanel::default();
+        panel
+            .update(&Action::XrplError("account_lines: timeout".into()))
+            .unwrap();
+        let out = crate::test_support::render_to_string(90, 10, |frame| {
+            panel.draw(frame, frame.area()).unwrap()
+        });
+        assert!(out.contains("timeout") && !out.contains("loading"), "{out}");
+    }
+
     /// TC-163: Trust-lines panel loading / empty / populated
     #[test]
     fn trust_lines_panel_renders_loading_empty_and_rows() {
@@ -159,5 +184,35 @@ mod tests {
         assert!(out.contains("USD"));
         assert!(out.contains("rIssuer"));
         assert!(out.contains("-2"));
+    }
+
+    #[test]
+    fn trust_lines_read_error_closes_detail_and_keeps_selection() {
+        let mut panel = TrustLinesPanel {
+            is_focused: true,
+            ..TrustLinesPanel::default()
+        };
+        let line = TrustLineRow {
+            currency: "USD".into(),
+            account: "rIssuer".into(),
+            balance: "1".into(),
+            limit: "100".into(),
+            raw_json: ArcValue::default(),
+        };
+        let lines = Action::XrplTrustLines(vec![line.clone(), line]);
+        let error = Action::XrplError("account_lines: timeout".into());
+        panel.update(&lines).unwrap();
+        panel.update(&Action::SelectNext).unwrap();
+        panel.update(&Action::TxDetailToggle).unwrap();
+        panel.update(&error).unwrap();
+        panel.update(&lines).unwrap();
+        assert_eq!(panel.table_state.selected(), Some(1));
+        panel.update(&Action::SelectPrev).unwrap();
+        assert_eq!(panel.table_state.selected(), Some(0));
+        panel.update(&error).unwrap();
+        panel.update(&Action::TxDetailToggle).unwrap();
+        panel.update(&lines).unwrap();
+        panel.update(&Action::SelectNext).unwrap();
+        assert_eq!(panel.table_state.selected(), Some(1));
     }
 }

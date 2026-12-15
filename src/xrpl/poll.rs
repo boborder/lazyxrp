@@ -678,18 +678,35 @@ async fn forward_if_current<F: std::future::Future>(
 /// Commands that only read network state for a panel; their results are dropped after a network
 /// switch. Writes always report their outcome, and a quote or key generation answers a form.
 fn is_panel_read(cmd: &PollCommand) -> bool {
-    matches!(
-        cmd,
+    // Exhaustive on purpose: a new command must pick a side.
+    match cmd {
         PollCommand::Account
-            | PollCommand::Book
-            | PollCommand::Nfts
-            | PollCommand::Lines
-            | PollCommand::LedgerObjects
-            | PollCommand::TxHistory
-            | PollCommand::TxHistoryMore(_)
-            | PollCommand::AccountOffers
-            | PollCommand::AccountEscrows
-    )
+        | PollCommand::Book
+        | PollCommand::Nfts
+        | PollCommand::Lines
+        | PollCommand::LedgerObjects
+        | PollCommand::TxHistory
+        | PollCommand::TxHistoryMore(_)
+        | PollCommand::AccountOffers
+        | PollCommand::AccountEscrows => true,
+        PollCommand::AccountSetSubmit(_)
+        | PollCommand::PaymentSubmit(_)
+        | PollCommand::FxrpDirectMintPayment(_)
+        | PollCommand::FxrpExecuteDirectMint(_)
+        | PollCommand::SmartAccountInstruction(_)
+        | PollCommand::SetRegularKeySubmit(_)
+        | PollCommand::EscrowCreateSubmit(_)
+        | PollCommand::EscrowCloseSubmit(_)
+        | PollCommand::AmmDepositSubmit(_)
+        | PollCommand::AmmWithdrawSubmit(_)
+        | PollCommand::AccountDeleteSubmit(_)
+        | PollCommand::GenericTx(_)
+        | PollCommand::OfferCreateSubmit(_)
+        | PollCommand::OfferCancelSubmit(_)
+        | PollCommand::PaymentQuote(_)
+        | PollCommand::TrustSetSubmit(_)
+        | PollCommand::GenerateWalletKeys => false,
+    }
 }
 
 /// What one scheduled poll reads, taken from the task's settings for the active tab.
@@ -756,9 +773,11 @@ async fn drive_poll_loop(
             let rpc = &*rpc_cell.read().await;
             let active_tab = *ctx.tab_watch.borrow();
             let (batch_tx, batch_rx) = tokio::sync::mpsc::unbounded_channel();
+            // Boxed (here and for `run_command` below): inlined, these futures overflow a
+            // 2 MiB tokio worker stack in debug builds.
             let poll = async {
                 let batch_tx = batch_tx;
-                execute_scheduled_poll(
+                Box::pin(execute_scheduled_poll(
                     rpc,
                     batch_inputs(&ctx, rpc, active_tab),
                     ctx.seed_address.as_deref(),
@@ -766,7 +785,7 @@ async fn drive_poll_loop(
                     &batch_tx,
                     &mut backoff,
                     &mut flare_backoff,
-                )
+                ))
                 .await
             };
             tokio::select! {
@@ -796,36 +815,57 @@ async fn drive_poll_loop(
                 if new_network == current_network {
                     continue;
                 }
-                if ctx.custom_rpc {
-                    current_network = new_network;
+                // A custom RPC stays bound; only the panels NetworkChange cleared need reloading.
+                if !ctx.custom_rpc {
+                    match RpcClient::connect(new_network.rpc_url()) {
+                        Ok(new_rpc) => {
+                            *rpc_cell.write().await = new_rpc;
+                            backoff = Backoff::default();
+                            warn!(network = ?new_network, "rpc client rebound");
+                        }
+                        Err(err) => {
+                            warn!(?err, "rpc reconnect after network switch failed");
+                            send_action(
+                                &action_tx,
+                                Action::XrplRpcInitError(format!(
+                                    "rpc reconnect to {} failed: {err}",
+                                    new_network.display_name()
+                                )),
+                            );
+                            continue;
+                        }
+                    }
+                }
+                current_network = new_network;
+                last_poll = None;
+                // NetworkChange cleared the status-bar price; refetch it now, not in 90 s.
+                price_tick.reset_immediately();
+                send_action(&action_tx, Action::RefreshAccount);
+                send_action(&action_tx, Action::RefreshBook);
+                send_action(&action_tx, Action::RefreshNfts);
+                send_action(&action_tx, Action::RefreshLines);
+                send_action(&action_tx, Action::RefreshTxHistory);
+                send_action(&action_tx, Action::RefreshLedgerObjects);
+            }
+            // Before the poll arms: with `MissedTickBehavior::Delay` a poll slower than the
+            // interval leaves `tick` always ready, which would starve submits and quotes.
+            Some(cmd) = refresh_rx.recv() => {
+                // The network the client is bound to, not the watch value: a switch whose
+                // arm has not run yet (or whose rebind failed) must still refuse the write.
+                if let Some(refusal) = stale_write_refusal(&cmd, current_network) {
+                    send_action(&action_tx, refusal);
                     continue;
                 }
-                match RpcClient::connect(new_network.rpc_url()) {
-                    Ok(new_rpc) => {
-                        *rpc_cell.write().await = new_rpc;
-                        current_network = new_network;
-                        backoff = Backoff::default();
-                        last_poll = None;
-                        price_tick.reset_immediately();
-                        warn!(network = ?new_network, "rpc client rebound");
-                        send_action(&action_tx, Action::RefreshAccount);
-                        send_action(&action_tx, Action::RefreshBook);
-                        send_action(&action_tx, Action::RefreshNfts);
-                        send_action(&action_tx, Action::RefreshLines);
-                        send_action(&action_tx, Action::RefreshTxHistory);
-                        send_action(&action_tx, Action::RefreshLedgerObjects);
-                    }
-                    Err(err) => {
-                        warn!(?err, "rpc reconnect after network switch failed");
-                        send_action(
-                            &action_tx,
-                            Action::XrplRpcInitError(format!(
-                                "rpc reconnect to {} failed: {err}",
-                                new_network.display_name()
-                            )),
-                        );
-                        continue;
-                    }
+                if is_panel_read(&cmd) {
+                    let (read_tx, read_rx) = tokio::sync::mpsc::unbounded_channel();
+                    let read = async {
+                        let read_tx = read_tx;
+                        Box::pin(run_command(cmd, current_network, &ctx, &rpc_cell, &read_tx)).await
+                    };
+                    forward_if_current(&ctx.network_watch, current_network, &action_tx, read_rx, read)
+                        .await;
+                } else {
+                    Box::pin(run_command(cmd, current_network, &ctx, &rpc_cell, &action_tx)).await;
                 }
             }
             _ = tick.tick() => {
@@ -858,25 +898,6 @@ async fn drive_poll_loop(
                     Ok(Err(e)) => send_action(&action_tx, Action::XrplError(format!("price: {e}"))),
                     Err(_) => send_action(&action_tx, Action::XrplError("price: timeout".into())),
                 };
-            }
-            Some(cmd) = refresh_rx.recv() => {
-                // The network the client is bound to, not the watch value: a switch whose
-                // arm has not run yet (or whose rebind failed) must still refuse the write.
-                if let Some(refusal) = stale_write_refusal(&cmd, current_network) {
-                    send_action(&action_tx, refusal);
-                    continue;
-                }
-                if is_panel_read(&cmd) {
-                    let (read_tx, read_rx) = tokio::sync::mpsc::unbounded_channel();
-                    let read = async {
-                        let read_tx = read_tx;
-                        run_command(cmd, current_network, &ctx, &rpc_cell, &read_tx).await
-                    };
-                    forward_if_current(&ctx.network_watch, current_network, &action_tx, read_rx, read)
-                        .await;
-                } else {
-                    run_command(cmd, current_network, &ctx, &rpc_cell, &action_tx).await;
-                }
             }
         }
     }
@@ -1195,6 +1216,86 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Action::XrplAccountNotFound)));
         send_account_info(&tx, node("lgrNotFound"));
         assert!(matches!(rx.try_recv(), Ok(Action::XrplError(_))));
+    }
+
+    /// Scheduled polls slower than the interval keep `tick` ready forever; a queued command must
+    /// still run (the command arm comes before the tick arm).
+    /// Also guards the default 2 MiB worker stack: the poll loop's futures must stay boxed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn queued_command_runs_while_scheduled_polls_are_slow() {
+        use crate::test_support::rpc_mock;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("addr"));
+        // Sequential and slow: every poll outlasts the 500 ms tick, yet succeeds
+        // (an unactivated account), so no backoff skips a tick.
+        let server = tokio::spawn(rpc_mock::serve_raw(listener, 1000, |_| {
+            std::thread::sleep(Duration::from_millis(300));
+            serde_json::json!({"result": {"error": "actNotFound", "error_code": 19, "error_message": "x"}})
+        }));
+        let (_net_tx, network_watch) = tokio::sync::watch::channel(Network::Testnet);
+        let (_tab_tx, tab_watch) = tokio::sync::watch::channel(TAB_ACCOUNT);
+        let ctx = PollContext {
+            rpc_url: url,
+            custom_rpc: true,
+            watch_address: "rWatch".into(),
+            book_pair: BookPair {
+                quote: "rIss".into(),
+                quote_code: "USD".into(),
+                issuer: "rIss".into(),
+                limit: 10,
+            },
+            poll_interval: Duration::ZERO,
+            seed_address: None,
+            signing_credential: None,
+            network_watch,
+            tab_watch,
+            oracles: vec![],
+            oracle_pairs: vec![],
+            flare_rpc_url: None,
+            flare_feeds: vec![],
+            flare_expected_core_vault: None,
+            flare_fassets_execute: false,
+            flare_network: Default::default(),
+            flare_expected_operator: None,
+            flare_display: Default::default(),
+            flare_evm_key_env: crate::config::DEFAULT_FLARE_EVM_KEY_ENV.into(),
+            flare_evm_key: None,
+            flare_wallet_address: None,
+            submit_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+        };
+        let (refresh_tx, refresh_rx) = mpsc::unbounded_channel();
+        let (_trigger_tx, trigger_rx) = mpsc::unbounded_channel();
+        let (action_tx, mut action_rx) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(drive_poll_loop(
+            ctx,
+            refresh_rx,
+            trigger_rx,
+            action_tx,
+            cancel.clone(),
+        ));
+        // Let the first poll start so the command is queued behind a running poll.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        refresh_tx.send(PollCommand::GenerateWalletKeys).unwrap();
+        let ran = tokio::time::timeout(Duration::from_secs(8), async {
+            while let Some(action) = action_rx.recv().await {
+                if matches!(action, Action::GenerateWalletKeysOk(_)) {
+                    return true;
+                }
+            }
+            false
+        })
+        .await;
+        cancel.cancel();
+        task.await.unwrap();
+        server.abort();
+        assert_eq!(
+            ran,
+            Ok(true),
+            "queued command starved by slow scheduled polls"
+        );
     }
 
     /// TC-173: tab gates

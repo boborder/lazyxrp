@@ -21,7 +21,7 @@ use crate::{
             selectable_table::{SelectableTableState, render_selectable_table},
             theme,
             tx_detail::{TxDetailState, render_tx_detail},
-            widgets::{render_empty, render_loading, titled_block_with_count},
+            widgets::{render_empty, render_error, render_loading, titled_block_with_count},
         },
     },
     xrpl::{ArcValue, NftRow},
@@ -44,6 +44,7 @@ pub struct NftTab {
     table_state: SelectableTableState,
     tick: usize,
     received: bool,
+    error: Option<String>,
     pub is_focused: bool,
     detail: TxDetailState,
     picker: Option<Picker>,
@@ -206,7 +207,7 @@ impl Component for NftTab {
 
     fn update(&mut self, action: &Action) -> color_eyre::Result<Option<Action>> {
         let len = self.nfts.len();
-        let open = matches!(action, Action::TxDetailToggle)
+        let open = (matches!(action, Action::TxDetailToggle) && self.error.is_none())
             .then(|| self.table_state.selected_if_focused(self.is_focused, len))
             .flatten()
             .and_then(|idx| self.nfts.get(idx))
@@ -238,7 +239,23 @@ impl Component for NftTab {
                 self.nfts = nfts.to_vec();
                 self.table_state.reset_len(self.nfts.len());
                 self.received = true;
+                self.error = None;
                 return Ok(self.request_selected_image());
+            }
+            Action::XrplError(e) if e.starts_with("account_nfts:") => {
+                // The error hides the table; keep its rows (and selection) but close any detail it would hide.
+                self.detail.close();
+                self.received = true;
+                self.error = Some(e.to_string());
+            }
+            Action::NetworkChange(_) => {
+                self.nfts.clear();
+                self.table_state.reset_len(0);
+                self.received = false;
+                self.error = None;
+                self.requested_nft_id = None;
+                self.image_loading = false;
+                self.image_error = None;
             }
             _a if self
                 .table_state
@@ -270,6 +287,10 @@ impl Component for NftTab {
                 "loading NFTs...",
                 self.is_focused,
             );
+            return Ok(());
+        }
+        if let Some(err) = &self.error {
+            render_error(frame, area, "NFTs", err, self.is_focused);
             return Ok(());
         }
         if self.nfts.is_empty() {
@@ -343,6 +364,37 @@ mod tests {
             is_mutable: false,
             raw_json: ArcValue::default(),
         }
+    }
+
+    #[test]
+    fn nft_read_error_replaces_loading() -> color_eyre::Result<()> {
+        let mut tab = focused_tab()?;
+        tab.update(&Action::XrplError("account_nfts: timeout".into()))?;
+        let out =
+            crate::test_support::render_to_string(100, 20, |f| tab.draw(f, f.area()).unwrap());
+        assert!(out.contains("timeout") && !out.contains("loading"), "{out}");
+        Ok(())
+    }
+
+    #[test]
+    fn nft_read_error_closes_detail_and_keeps_selection() -> color_eyre::Result<()> {
+        let mut tab = focused_tab()?;
+        let nfts = Action::XrplAccountNfts(vec![sample_nft("NFT_A", ""), sample_nft("NFT_B", "")]);
+        let error = Action::XrplError("account_nfts: timeout".into());
+        tab.update(&nfts)?;
+        tab.update(&Action::SelectNext)?;
+        tab.update(&Action::TxDetailToggle)?;
+        tab.update(&error)?;
+        tab.update(&nfts)?;
+        assert_eq!(tab.table_state.selected(), Some(1));
+        tab.update(&Action::SelectPrev)?;
+        assert_eq!(tab.table_state.selected(), Some(0));
+        tab.update(&error)?;
+        tab.update(&Action::TxDetailToggle)?;
+        tab.update(&nfts)?;
+        tab.update(&Action::SelectNext)?;
+        assert_eq!(tab.table_state.selected(), Some(1));
+        Ok(())
     }
 
     fn focused_tab() -> color_eyre::Result<NftTab> {

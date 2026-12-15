@@ -14,7 +14,7 @@ use crate::{
             selectable_table::{SelectableTableState, render_selectable_table},
             theme,
             tx_detail::{TxDetailState, render_tx_detail},
-            widgets::{render_empty, render_loading, titled_block_with_count},
+            widgets::{render_empty, render_error, render_loading, titled_block_with_count},
         },
     },
     xrpl::{ArcValue, OfferRow},
@@ -26,6 +26,7 @@ pub struct BookPanel {
     table_state: SelectableTableState,
     tick: usize,
     has_received_offers: bool,
+    error: Option<String>,
     pub is_focused: bool,
     detail: TxDetailState,
 }
@@ -33,7 +34,7 @@ pub struct BookPanel {
 impl Component for BookPanel {
     fn update(&mut self, action: &Action) -> color_eyre::Result<Option<Action>> {
         let len = self.offers.len();
-        let open = matches!(action, Action::TxDetailToggle)
+        let open = (matches!(action, Action::TxDetailToggle) && self.error.is_none())
             .then(|| self.table_state.selected_if_focused(self.is_focused, len))
             .flatten()
             .and_then(|idx| self.offers.get(idx))
@@ -47,11 +48,19 @@ impl Component for BookPanel {
                 self.offers = offers.to_vec();
                 self.table_state.reset_len(self.offers.len());
                 self.has_received_offers = true;
+                self.error = None;
             }
             Action::NetworkChange(_) => {
                 self.offers.clear();
                 self.table_state.reset_len(0);
                 self.has_received_offers = false;
+                self.error = None;
+            }
+            Action::XrplError(e) if e.starts_with("book_offers:") => {
+                // The error hides the table; keep its rows (and selection) but close any detail it would hide.
+                self.detail.close();
+                self.has_received_offers = true;
+                self.error = Some(e.to_string());
             }
             _ => {
                 self.table_state
@@ -71,6 +80,10 @@ impl Component for BookPanel {
                 "loading order book...",
                 self.is_focused,
             );
+            return Ok(());
+        }
+        if let Some(err) = &self.error {
+            render_error(frame, area, "Book Offers", err, self.is_focused);
             return Ok(());
         }
         if self.offers.is_empty() {
@@ -203,6 +216,52 @@ mod tests {
         assert!(out.contains("Book Offers"));
         assert!(out.contains("500000"));
         assert!(out.contains("2 USD"));
+    }
+
+    #[test]
+    fn book_panel_shows_read_error_instead_of_loading() {
+        let mut panel = BookPanel::default();
+        panel
+            .update(&Action::XrplError("book_offers: timeout".into()))
+            .unwrap();
+        let out = rendered(&mut panel);
+        assert!(out.contains("timeout") && !out.contains("loading"), "{out}");
+    }
+
+    #[test]
+    fn book_read_error_closes_detail_and_keeps_selection() {
+        let mut panel = BookPanel {
+            is_focused: true,
+            ..BookPanel::default()
+        };
+        let offer = OfferRow {
+            quality: "1".into(),
+            price: "1".into(),
+            taker_gets: "1.000000".into(),
+            taker_pays: "1 USD".into(),
+            raw_json: ArcValue::default(),
+        };
+        let offers = vec![offer.clone(), offer];
+        panel
+            .update(&Action::XrplBookOffers(offers.clone()))
+            .unwrap();
+        panel.update(&Action::SelectNext).unwrap();
+        panel.update(&Action::TxDetailToggle).unwrap();
+        let error = Action::XrplError("book_offers: timeout".into());
+        // An open detail closes with the error, and the selection survives it.
+        panel.update(&error).unwrap();
+        panel
+            .update(&Action::XrplBookOffers(offers.clone()))
+            .unwrap();
+        assert_eq!(panel.table_state.selected(), Some(1));
+        panel.update(&Action::SelectPrev).unwrap();
+        assert_eq!(panel.table_state.selected(), Some(0));
+        // While the error is shown, the toggle must not open a detail nobody can see.
+        panel.update(&error).unwrap();
+        panel.update(&Action::TxDetailToggle).unwrap();
+        panel.update(&Action::XrplBookOffers(offers)).unwrap();
+        panel.update(&Action::SelectNext).unwrap();
+        assert_eq!(panel.table_state.selected(), Some(1));
     }
 
     #[test]

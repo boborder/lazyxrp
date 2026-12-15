@@ -489,6 +489,35 @@ mod tests {
     }
 
     #[test]
+    fn network_change_unblocks_more_after_inflight_m() {
+        let mut panel = TxHistoryPanel {
+            is_focused: true,
+            ..Default::default()
+        };
+        let rows = |hs: &[&str]| {
+            hs.iter()
+                .map(|h| fixture_tx_row(h, "Payment"))
+                .collect::<Vec<_>>()
+        };
+        let marker = Some(serde_json::json!({"ledger": 5}));
+        panel
+            .update(&Action::XrplTxHistory(rows(&["a"]), marker.clone()))
+            .unwrap();
+        let m = KeyEvent::from(KeyCode::Char('m'));
+        assert!(panel.on_key_event(m).unwrap().is_some());
+        panel
+            .update(&Action::NetworkChange(crate::network::Network::Devnet))
+            .unwrap();
+        panel
+            .update(&Action::XrplTxHistory(rows(&["x"]), marker.clone()))
+            .unwrap();
+        assert!(matches!(
+            panel.on_key_event(m).unwrap(),
+            Some(Action::RefreshTxHistoryMore(mk)) if mk == marker
+        ));
+    }
+
+    #[test]
     fn page_one_does_not_reenable_more_and_append_dedupes() {
         let mut panel = TxHistoryPanel {
             is_focused: true,

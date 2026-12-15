@@ -225,6 +225,9 @@ impl Component for StatusBar {
                 if msg.starts_with("account_info") {
                     self.refreshing_account = false;
                 }
+                if msg.starts_with("book_offers:") {
+                    self.refreshing_book = false;
+                }
                 self.cached_error_display = Some(format!("err:{msg}"));
             }
             Action::XrplServerInfoError(msg) | Action::XrplRpcInitError(msg) => {
@@ -242,6 +245,8 @@ impl Component for StatusBar {
                 self.cached_error_display = None;
                 self.server_connectivity_error = false;
                 self.dunl_data_wall = None;
+                self.refreshing_book = false;
+                self.refreshing_account = false;
             }
             Action::XrplDunl(summary) => {
                 self.dunl_data_wall = Some(summary.fetched_at);
@@ -601,12 +606,25 @@ mod tests {
         .expect("update");
         bar.update(&Action::XrplServerInfoError("boom".into()))
             .expect("update");
+        bar.refreshing_book = true;
+        bar.refreshing_account = true;
         assert!(!bar.cached_price_spans.is_empty() && bar.server_connectivity_error);
         bar.update(&Action::NetworkChange(Network::Devnet))
             .expect("update");
         assert!(bar.cached_price_spans.is_empty());
         assert!(bar.cached_error_display.is_none());
         assert!(!bar.server_connectivity_error);
+        assert!(!bar.refreshing_book && !bar.refreshing_account);
         assert_eq!(bar.network, Network::Devnet);
+    }
+
+    #[test]
+    fn book_read_error_clears_refreshing_book() {
+        let mut bar = StatusBar::new("acct".into(), Network::Testnet, false);
+        bar.update(&Action::RefreshBook).expect("update");
+        assert!(bar.refreshing_book);
+        bar.update(&Action::XrplError("book_offers: timeout".into()))
+            .expect("update");
+        assert!(!bar.refreshing_book);
     }
 }
