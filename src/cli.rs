@@ -677,7 +677,8 @@ mod tests {
 
     /// TC-190 (extended): spec'd transaction commands — `tx <TYPE> Field=value…`, `nft-mint`
     /// flags, `nft-burn <ID> --owner`, `coverage`; `nft-mint` without options takes taxon 0;
-    /// all but `coverage` sign (refused under `--watch`).
+    /// all but `coverage` sign (refused under `--watch`). TC-366: `sa-status` is read-only,
+    /// `sa-memo` signs.
     #[test]
     fn spec_subcommands_parse() {
         use super::Cmd;
