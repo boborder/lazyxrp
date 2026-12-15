@@ -6,7 +6,7 @@
 
 **Planning view.** Requirements → [`requirements.md`](docs/requirements.md) · System behavior → [`architecture.md`](docs/architecture.md) · UI/UX → [`DESIGN.md`](DESIGN.md) · Pivot log → [`roadmap-log.md`](docs/roadmap-log.md).
 
-**Current version:** `Cargo.toml` → 0.11.0 (2026-12-08)
+**Current version:** `Cargo.toml` → 0.12.0 (2026-12-15)
 **Last updated:** 2026-12-08
 
 **Priority:** P0 = release blocker · P1 = main goal of the next milestone · P2 = planned · P3 = spare capacity / demand-driven · "Later" = unscheduled. Within a horizon, work from the top.
@@ -330,6 +330,7 @@ Chronological. Mid-term (0.4.0), short-term and shipped items are merged here; t
 | 2026-10-30 | — | Local build-cache hygiene | **Done**. `mise run gc [days]` / `gc-auto` / `gates` (local only; no CI workflow runs them) and `update` ends with `gc-auto`. `gc` drops orphaned macOS debug objects (one `.o` per codegen unit per build; ~6 GB after a day of edits, only debuggers read them), idle incremental sessions and files unread for `days` (default 3); `gc-auto` runs it when `target/` is over 8 GB or the disk has under 20 GB free. First run: `target/` 14.1 → 8.3 GB, free space 18.2 → 23.9 GB; cargo then rebuilt nothing and 338 tests passed. AGENTS.md execution contract step 8 |
 | 2026-11-11 | 0.10.2 | Review follow-up: security + correctness | **Done**. Field-less composer crash and poll-task spin fixed; strict balance/drops parsing; typed connectivity errors; per-field `[xrpl]` defaults and unknown-key warnings; dead `[styles]` removed; tag reservation requires `expected_tag_manager` plus a fee cap; direct-mint reads fail closed; FDC proofs bound to tx/owner/round; signing invariants and panic-safe NetworkID; overlay scrolling/cache and txspec helper/validation cleanup |
 | 2026-12-08 | 0.11.0 | Full review: fixes + cleanup | **Done**. Status-bar pair label follows config; Server panel separates open-ledger and reference fee; config file secrets zeroized; XRP amount grammar unified with `MAX_DROPS` cap; EIP-55 for `[flare.wallet] address`; submit pipeline dedup, `SmartAccountOp` enum, one test per contract, docs synced |
+| 2026-12-15 | 0.12.0 | Full-read review: fixes | **Done**. Flare EVM fee cap applies to the fee actually sent; status-bar bid/ask labels corrected; tx detail shows every field once (partial-payment Flags, SendMax); `sa-*` print the bare hash and wait for validation; Flare RPC timeout; paged account lists; one pending wallet write; production prompt decline exits non-zero |
 
 Long-term items shipped: F-01 AccountDelete (0.5.0, 2026-10-11) with composer `x` + `-x account-delete`, TC-232–233; Watch / Operate split (0.6.0, 2026-10-11), TC-234–235.
 

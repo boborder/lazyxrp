@@ -6,7 +6,7 @@
 
 **計画ビュー。** 要件 → [`requirements-ja.md`](docs/requirements-ja.md) · システム挙動 → [`architecture-ja.md`](docs/architecture-ja.md) · UI/UX → [`DESIGN.md`](DESIGN.md) · 進路変更記録 → [`roadmap-log-ja.md`](docs/roadmap-log-ja.md)。
 
-**現行バージョン:** `Cargo.toml` → 0.11.0（2026-12-08）
+**現行バージョン:** `Cargo.toml` → 0.12.0（2026-12-15）
 **最終更新:** 2026-12-08
 
 **優先度:** P0 = リリースブロッカー · P1 = 次マイルストーンの主目標 · P2 = 計画済み · P3 = 余力・需要次第 · 「Later」= 未スケジュール。各 horizon 内は上から着手。
@@ -250,6 +250,7 @@ Unsupported / Planned の種別の理由別グルーピングは [A](#a-xrpl-ト
 | 2026-10-30 | — | ローカルのビルドキャッシュ整理 | **済**。`mise run gc [days]` / `gc-auto` / `gates`（ローカル専用で、CI のワークフローは実行しない）を追加し、`update` の最後に `gc-auto` を付けた。`gc` は macOS の孤立したデバッグオブジェクト（codegen unit ごと・ビルドごとに `.o` が 1 つ。1 日の編集で約 6 GB、読むのはデバッガだけ）、放置された incremental セッション、`days` 日（既定 3）読まれなかったファイルを削除する。`gc-auto` は `target/` が 8 GB を超えるか、ディスクの空きが 20 GB 未満のときに実行する。初回の実行: `target/` 14.1 → 8.3 GB、空き容量 18.2 → 23.9 GB。その後 cargo は何も再ビルドせず、338 テストが通った。AGENTS.md の実行規約に手順 8 を追加 |
 | 2026-11-11 | 0.10.2 | レビュー後続: セキュリティ + 正確性 | **済**。フィールドなし composer のクラッシュと poll タスクのスピンを修正。残高/drops の厳密な解析、型付き接続エラー、`[xrpl]` のフィールド別デフォルトと未知キー警告、未使用 `[styles]` の削除。タグ予約には `expected_tag_manager` と手数料上限を必須化。Direct Mint の安全読み取りを fail-closed 化。FDC proof を tx/owner/round に束縛。署名時不変条件と panic 安全な NetworkID。オーバーレイのスクロール/キャッシュと txspec helper/validation を整理 |
 | 2026-12-08 | 0.11.0 | 全体レビュー: 修正 + 整理 | **済**。ステータスバーのペア表示を設定に追従。Server パネルで open-ledger fee と reference fee を分離。設定ファイルの秘密を zeroize。XRP 金額の文法を統一し `MAX_DROPS` で上限。`[flare.wallet] address` に EIP-55。submit の重複解消、`SmartAccountOp` enum、1 契約 1 テスト、docs 同期 |
+| 2026-12-15 | 0.12.0 | 全体レビュー（通読）: 修正 | **済**。Flare EVM の手数料上限を実際の送信値に適用。ステータスバーの bid/ask 表示を修正。TX 詳細で全欄を 1 回ずつ表示（partial payment の Flags・SendMax）。`sa-*` はハッシュだけを出力し validated を待つ。Flare RPC にタイムアウト。アカウント一覧のページ送り。wallet の書き込みは同時に 1 件。本番の確認を断ると非 0 終了 |
 
 長期項目の出荷: F-01 AccountDelete（0.5.0、2026-10-11）は composer `x` + `-x account-delete`、TC-232–233。Watch / Operate 分離（0.6.0、2026-10-11）、TC-234–235。
 
