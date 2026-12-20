@@ -68,7 +68,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-061 | P1 | `src/app.rs` | Watch モード — `q` キーで `should_quit` が立つ |
 | TC-062-063 | P2 | `src/app.rs` | Watch モード — `r`/`b` で Account/Book の PollCommand を送る。500 ms 以内の 2 回目の押下はデバウンスされる |
 | TC-064 | P2 | `src/app.rs` | Watch モード — TabNext/TabPrev でパネルを巡回する |
-| TC-065 | P3 | `src/app.rs` | Watch モード — HelpOverlay は `?` と Esc で切り替わる |
+| TC-065 | P3 | `src/app.rs` | Watch モード — ヘルプオーバーレイは `?` と Esc で切り替わる |
 | TC-066 | P1 | `src/xrpl/cli_exec.rs` | CLI — ローカル JSON-RPC に対する `account-status` |
 | TC-068 | P1 | `src/xrpl/client.rs` | XRPL RPC エラー — not found が気づかれないまま握りつぶされることはない。`node_errors_are_classified_by_type_and_error_token`: 「not found」はノードの `error` トークン（`actNotFound`、`entryNotFound`、`lgrNotFound`、`actMalformed` など）で判定し、トランスポートエラーが「not found」になることはない |
 | TC-069 | P1 | `src/xrpl/parse.rs` | XRPL submit レスポンス — `tesSUCCESS` と hash が必須 |
@@ -272,7 +272,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-170 | P3 | `src/components/tabs/account_wallet.rs` | ウォレット検出 — seed 設定済み、mnemonic 設定済み、署名設定なしの各分岐 |
 | TC-171 | P3 | `src/components/shared/splash.rs` | Splash ヘルパー — `splash_art_column` の中央寄せ/幅の端、`splash_ascii_lines_for_height` の収まる/ぎりぎりのケース |
 | TC-172 | P2 | `src/flare.rs` | FTSO フィード正規化 — trim、空要素の除去、`FXRP/USD` → `XRP/USD` へのマッピング、順序を保った重複排除。手数料を考慮したリトライ付きの `getFeedsById` バッチ取得と未知フィードの失敗は `#[ignore]` の live テストでのみカバーされる |
-| TC-173 | P2 | `src/xrpl/dunl.rs`, `src/xrpl/poll.rs` | dUNL キャッシュ — stale-on-error は 60 s のリトライクールダウン中にキャッシュ済みサマリを返し、クリア後は返さない。タブゲート — account パネルは Account タブでのみポーリングする(market/assets のゲートは変更なし) |
+| TC-173 | P2 | `src/xrpl/dunl.rs` | dUNL キャッシュ — stale-on-error は 60 s のリトライクールダウン中にキャッシュ済みサマリを返し、クリア後は返さない |
 | TC-174 | P2 | `src/components/shared/status_bar.rs` | ステータスバーのヘルス表示 — 鮮度対応の XRPL チップ（30 秒で STALE、`server_info` エラー = OFFLINE）、flare ドット（enabled/failed/stale）、dUNL データ経過時間マーカー |
 | TC-175 | P1 | `src/lib.rs` | Flare RPC URL — `--allow-insecure-rpc` なしの `http://` は拒否。指定ありでも署名には使用不可 |
 | TC-176 | P1 | `src/signing.rs` | ノードが選んだ Fee が `MAX_NODE_FEE_DROPS` 超なら署名前に拒否（上限値ちょうどは受理） |

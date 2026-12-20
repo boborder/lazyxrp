@@ -30,7 +30,6 @@ lazyxrp/
 ├── benchmark.sh           # benchmark runner (`mise run bench*`)
 ├── skills-lock.json       # lock for the vendored `.agents/skills/` (`npx skills update`)
 ├── .gitignore
-├── .cargo/audit.toml      # cargo-audit ignores; mirror of the RUSTSEC ignores cargo-audit fails on
 ├── .config/
 │   ├── lazyxrp/config.toml                # sample user config (README: copy to the resolved config dir)
 │   └── lazyxrp-test/config.toml.example   # testnet rehearsal template (the copy is gitignored)
@@ -248,7 +247,7 @@ lazyxrp/
 - `tx_detail/`: transaction detail overlay (`TxDetailState` + `render_tx_detail`) — parses every XRPL transaction type and shows it as a popup.
   - `mod.rs`: state management (`TxDetailState`) and rendering (`render_tx_detail`, `detail_lines_for`).
   - `format.rs`: common formatting functions (`format_xrpl_amount_from_value`, `push_common_lines_from_value`, `format_value`). URI hex uses `xrpl::hex_to_ascii`.
-  - `parsers.rs`: the `*_detail_lines` functions that parse 49 XRPL transaction types.
+  - `parsers.rs`: per-type field-row lists (`field_detail_lines`) plus `amm_detail_lines`, parsing 49 XRPL transaction types.
 - `widgets.rs`: common UI helpers (`titled_block_with_count`, `tx_table`, `spinner`, `render_loading` / `render_empty` / `render_error`, `centered_popup_rect`). The history table is built on update and reused via `render_selectable_table`.
 
 ## 7. Responsibilities under `docs/`

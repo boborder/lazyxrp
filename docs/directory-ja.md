@@ -30,7 +30,6 @@ lazyxrp/
 ├── benchmark.sh           # benchmark runner (`mise run bench*`)
 ├── skills-lock.json       # lock for the vendored `.agents/skills/` (`npx skills update`)
 ├── .gitignore
-├── .cargo/audit.toml      # cargo-audit ignores; mirror of the RUSTSEC ignores cargo-audit fails on
 ├── .config/
 │   ├── lazyxrp/config.toml                # sample user config (README: copy to the resolved config dir)
 │   └── lazyxrp-test/config.toml.example   # testnet rehearsal template (the copy is gitignored)
@@ -248,7 +247,7 @@ lazyxrp/
 - `tx_detail/`: トランザクション詳細オーバーレイ（`TxDetailState` + `render_tx_detail`）— 全 XRPL トランザクション型をパースしてポップアップ表示。
   - `mod.rs`: 状態管理 (`TxDetailState`) とレンダリング (`render_tx_detail`, `detail_lines_for`)。
   - `format.rs`: 共通フォーマット関数（`format_xrpl_amount_from_value`, `push_common_lines_from_value`, `format_value`）。URI hex は `xrpl::hex_to_ascii`。
-  - `parsers.rs`: 49 種類の XRPL トランザクション型をパースする `*_detail_lines` 関数群。
+  - `parsers.rs`: 49 種類の XRPL トランザクション型をパースする、型ごとのフィールド行リスト（`field_detail_lines`）と `amm_detail_lines`。
 - `widgets.rs`: 共通 UI ヘルパー（`titled_block_with_count`、`tx_table`、`spinner`、`render_loading` / `render_empty` / `render_error`、`centered_popup_rect`）。履歴テーブルは更新時に構築し、`render_selectable_table` で再利用する。
 
 ## 7. `docs/` 配下の責務

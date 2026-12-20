@@ -68,7 +68,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-061 | P1 | `src/app.rs` | Watch mode — `q` key sets `should_quit` |
 | TC-062-063 | P2 | `src/app.rs` | Watch mode — `r`/`b` send Account/Book PollCommand; a second press within 500 ms is debounced |
 | TC-064 | P2 | `src/app.rs` | Watch mode — TabNext/TabPrev wrap around panels |
-| TC-065 | P3 | `src/app.rs` | Watch mode — HelpOverlay toggles on `?` and Esc |
+| TC-065 | P3 | `src/app.rs` | Watch mode — help overlay toggles on `?` and Esc |
 | TC-066 | P1 | `src/xrpl/cli_exec.rs` | CLI — `account-status` against local JSON-RPC |
 | TC-068 | P1 | `src/xrpl/client.rs` | XRPL RPC error — not found is not silently swallowed; `node_errors_are_classified_by_type_and_error_token`: "not found" follows the node's `error` token (`actNotFound`, `entryNotFound`, `lgrNotFound`, `actMalformed`, …) and a transport error is never "not found" |
 | TC-069 | P1 | `src/xrpl/parse.rs` | XRPL submit response — requires `tesSUCCESS` and hash |
@@ -272,7 +272,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-170 | P3 | `src/components/tabs/account_wallet.rs` | Wallet detection — seed-configured, mnemonic-configured, and no-signing-config branches |
 | TC-171 | P3 | `src/components/shared/splash.rs` | Splash helpers — `splash_art_column` centering/width edges, `splash_ascii_lines_for_height` fits/tight |
 | TC-172 | P2 | `src/flare.rs` | FTSO feed normalization — trims, drops empties, maps `FXRP/USD` → `XRP/USD`, dedups preserving order. Batched `getFeedsById` fetch with fee-aware retry and unknown-feed failure are covered only by `#[ignore]` live tests |
-| TC-173 | P2 | `src/xrpl/dunl.rs`, `src/xrpl/poll.rs` | dUNL cache — stale-on-error serves cached summary during 60 s retry cooldown, none after clear; tab gates — account panels poll only on Account tab (market/assets gates unchanged) |
+| TC-173 | P2 | `src/xrpl/dunl.rs` | dUNL cache — stale-on-error serves cached summary during 60 s retry cooldown, none after clear |
 | TC-174 | P2 | `src/components/shared/status_bar.rs` | Status bar health — staleness-aware XRPL chip (STALE after 30 s, `server_info` error = OFFLINE), flare dot (enabled/failed/stale), dUNL data-age marker |
 | TC-175 | P1 | `src/lib.rs` | Flare RPC URL — `http://` rejected without `--allow-insecure-rpc`; refused for signing even with it |
 | TC-176 | P1 | `src/signing.rs` | Node-chosen Fee > `MAX_NODE_FEE_DROPS` rejected before signing (cap itself accepted) |

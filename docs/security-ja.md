@@ -152,8 +152,8 @@ needs_validation 4 件（Core Vault ピン・simulate の Sequence/LLS 照合・
 - **RUSTSEC-2026-0253: lru 0.16.4 `LruCache::pop()` unsound（use-after-free）**: `alloy-provider` → `lru` の実行時依存。0.16.x 系に修正版が無く、alloy 1.8.3（1.x 最終）も古い lru のままだったため **alloy 1.8.3 → 2.4.2 にメジャーアップ**（`Cargo.toml` `alloy = "2"`）。API 使用面は primitives + `ProviderBuilder` + `EthereumWallet` のみで変更不要。alloy 2.4.2 の MSRV に合わせ `rust-version` を 1.91 → 1.94.1 に変更した。**`rust-version` を 1.94.1 未満へ戻すと lru 0.16.4 が復活するので戻さない**。`cargo tree -i lru` = 単一 0.18.4。
 - **RUSTSEC-2026-0285: rustls 0.23.44 TLS 1.3 handshake 暗号化レベル検証不備（2026-09-14 公表, Medium）**: `cargo update -p rustls` で **0.23.45** に更新（0.23.x 系内パッチ）。
 - いずれも ignore 追加ではなく依存更新で解決。`mise run audit`（cargo-audit + cargo-deny）が CI の security-advisories と同一基準でローカル検知できるようになった初回実行で発見。
-- **RUSTSEC-2026-0387: crypto-bigint 0.5.5 定数時間演算のタイミング変動**: `k256`/`ecdsa` 0.16（`xrpl-rust`・`kobe-xrpl`・`alloy-signer`）経由。修正版 0.7.6 は semver 非互換で `cargo update` では届かない。上流が `elliptic-curve` 0.14 系へ移るまで `deny.toml` と `.cargo/audit.toml` で ignore し、移行後に両方削除する（deny 側は `unused-ignored-advisory = "deny"` が古い ignore を検出する）。影響: `k256` 署名はユーザーのローカルで実行され、遠隔から計測できる経路はないが、共有ホストでは残存リスクとなる。
-- **RUSTSEC-2026-0620: curve25519-dalek 4.1.3 の AVX-512 バックエンドにおけるスカラー乗算の算術バグ**（2026-11-29 公開）: `ed25519-dalek` 2.2（`xrpl-rust` 1.3.0）経由。修正版 5.1.0 は semver 非互換で `cargo update` では届かない。上流が `curve25519-dalek` 5.x へ移るまで `deny.toml` と `.cargo/audit.toml` で ignore し、移行後に両方削除する（deny 側は `unused-ignored-advisory = "deny"` が古い ignore を検出する）。影響: AVX-512 経路のみ。AVX-512 対応ホストでの Ed25519 署名に残存リスクがある。
+- **RUSTSEC-2026-0387: crypto-bigint 0.5.5 定数時間演算のタイミング変動**: `k256`/`ecdsa` 0.16（`xrpl-rust`・`kobe-xrpl`・`alloy-signer`）経由。修正版 0.7.6 は semver 非互換で `cargo update` では届かない。上流が `elliptic-curve` 0.14 系へ移るまで `deny.toml` で ignore し、移行後に削除する（`unused-ignored-advisory = "deny"` が古い ignore を検出する）。影響: `k256` 署名はユーザーのローカルで実行され、遠隔から計測できる経路はないが、共有ホストでは残存リスクとなる。
+- **RUSTSEC-2026-0620: curve25519-dalek 4.1.3 の AVX-512 バックエンドにおけるスカラー乗算の算術バグ**（2026-11-29 公開）: `ed25519-dalek` 2.2（`xrpl-rust` 1.3.0）経由。修正版 5.1.0 は semver 非互換で `cargo update` では届かない。上流が `curve25519-dalek` 5.x へ移るまで `deny.toml` で ignore し、移行後に削除する（`unused-ignored-advisory = "deny"` が古い ignore を検出する）。影響: AVX-512 経路のみ。AVX-512 対応ホストでの Ed25519 署名に残存リスクがある。
 
 ## 未対応・確認事項
 
@@ -169,7 +169,7 @@ needs_validation 4 件（Core Vault ピン・simulate の Sequence/LLS 照合・
 | --- | --- | --- |
 | S-001 | `RawSigningConfig` の `Debug` derive がシードを平文でログ出力 | `impl fmt::Debug` で `[REDACTED]` にマスク |
 | S-002 | `Config::new()` が環境変数を読み取り後に削除しない | `unsafe { env::remove_var(SEED_ENV) }` で除去 |
-| S-003 | 設定ファイルに署名資格情報（seed / mnemonic）が保存される場合のファイル権限チェックなし | Unix でグループ/ワールド読取時に **stderr へ** 警告（`warn_if_config_world_readable`。`logging::init` 前に走るため `tracing` は不可） |
+| S-003 | 設定ファイルに署名資格情報（seed / mnemonic）が保存される場合のファイル権限チェックなし | Unix でグループ/ワールド読取時に **stderr へ** 警告（`config_permission_warning`。`logging::init` 前に走るため `tracing` は不可） |
 | S-004 | env var 経由のパスに対するパス検証なし | `validated_path` で `..` を拒否。`canonicalize()` + ホーム外拒否は Phase 3 前に推奨 |
 | S-006 | `tui.rs` の `Drop` 実装で `unwrap()` を使用 | `if let Err(e) = self.exit() { eprintln!(...) }` |
 | S-007 | 組み込み設定のパース | ビルド時 `expect` で開発時検知 |

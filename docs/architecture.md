@@ -192,7 +192,7 @@ Types: `src/xrpl/types.rs`; `Action` variants: `src/action.rs`; RPC methods: `sr
 | Market | Book, PathFind, AMM, TrustLines, FTSO, Oracle | `book_offers`, `ripple_path_find`, `amm_info`, `account_lines`, oracles |
 | Assets | `NftTab` + 3× `LedgerObjectsPanel` (objects / pay channels / escrows; layout: [`DESIGN.md`](../DESIGN.md) §4) | `account_nfts`, `account_objects` |
 
-Poll skips tab-specific fetches when the tab is inactive (`should_poll_account_panels`, `should_poll_market_book`, `should_poll_asset_panels` in `poll.rs`).
+Poll skips tab-specific fetches when the tab is inactive (`poll_xrpl` in `poll.rs` compares `active_tab` against `TAB_*`).
 
 ### 5.2 Shared behaviors
 
@@ -234,7 +234,7 @@ Six AMM variants share `amm_detail_lines` (ordered fields, explicit `null`, `Tra
 
 **Adding a parser**
 
-1. Implement `fn foo_detail_lines(tx: &Value) -> Option<Vec<Line>>` in `parsers.rs` (prefer `typed_detail` helper).
+1. Add the type's `Row` list (fields in display order) to `field_detail_lines` in `parsers.rs`.
 2. Add one row to `TX_DETAIL_PARSERS`.
 3. Add `/// TC-xxx` test in `parsers.rs` or `registry_tests` when behavior is user-visible or regression-prone.
 4. Update the type list in this section if the registry grows.

@@ -4,6 +4,13 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 
+### Changed
+
+- Internal cleanup (no CLI/TUI behavior change except the status bar ages below): duplicated signing builders, the tx detail parsers, the Payment submit paths and the per-transaction submit error actions are consolidated; single-caller wrappers, unused fields and test-only state are removed.
+- The status bar's freshness ages (`srv:` / `acc:` …) are computed when the bar is drawn instead of being cached once per tick, so they can read up to one tick newer.
+- CI drops `cargo-audit`: `cargo deny check` already reads the same RustSec database, and `mise run audit` now runs it. `.cargo/audit.toml` is gone.
+- Dependencies: `alloy` 2.8 → 2.9, `tokio` 1.54.1 → 1.54.2, `tracing` 0.1.44 → 0.1.45, `tracing-subscriber` 0.3.23 → 0.3.24; GitHub Actions group bump (`jdx/mise-action` v5.6.2, `taiki-e/install-action`, `softprops/action-gh-release`).
+
 ## [0.13.0] - 2026-12-20
 
 ### Added

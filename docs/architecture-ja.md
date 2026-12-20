@@ -192,7 +192,7 @@ WebSocket の ledger close は poll トリガーを集約する（`MIN_POLL_INTE
 | Market | Book、PathFind、AMM、TrustLines、FTSO、Oracle | `book_offers`、`ripple_path_find`、`amm_info`、`account_lines`、oracles |
 | Assets | `NftTab` + 3× `LedgerObjectsPanel`（objects / pay channels / escrows。レイアウト: [`DESIGN.md`](../DESIGN.md) §4） | `account_nfts`、`account_objects` |
 
-poll はタブが非アクティブのときタブ固有の取得をスキップする（`poll.rs` の `should_poll_account_panels`、`should_poll_market_book`、`should_poll_asset_panels`）。
+poll はタブが非アクティブのときタブ固有の取得をスキップする（`poll.rs` の `poll_xrpl` が `active_tab` を `TAB_*` と比較）。
 
 ### 5.2 共通の挙動
 
@@ -234,7 +234,7 @@ poll はタブが非アクティブのときタブ固有の取得をスキップ
 
 **パーサの追加**
 
-1. `parsers.rs` に `fn foo_detail_lines(tx: &Value) -> Option<Vec<Line>>` を実装する（`typed_detail` ヘルパを推奨）。
+1. `parsers.rs` の `field_detail_lines` に、その型の `Row` リスト（表示順のフィールド）を追加する。
 2. `TX_DETAIL_PARSERS` に 1 行追加する。
 3. 挙動がユーザーに見える、または回帰しやすい場合は、`parsers.rs` または `registry_tests` に `/// TC-xxx` テストを追加する。
 4. レジストリが増えたら、この節の型リストを更新する。
