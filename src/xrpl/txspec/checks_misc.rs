@@ -1098,7 +1098,7 @@ mod tests {
         .await;
         assert!(matches!(
             rx.try_recv(),
-            Ok(Action::GenericTxSubmitErr(e)) if e.contains("TicketCount")
+            Ok(Action::SubmitErr { label: "Transaction", msg: e }) if e.contains("TicketCount")
         ));
 
         submit_generic_transaction(&rpc, &Network::Testnet, params("5"), &tx, Some(&credential))

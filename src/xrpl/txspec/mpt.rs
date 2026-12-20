@@ -701,7 +701,7 @@ mod tests {
         .await;
         assert!(matches!(
             rx.try_recv(),
-            Ok(Action::GenericTxSubmitErr(e)) if e.contains("canTransfer")
+            Ok(Action::SubmitErr { label: "Transaction", msg: e }) if e.contains("canTransfer")
         ));
 
         submit_generic_transaction(

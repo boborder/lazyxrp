@@ -64,13 +64,6 @@ pub(crate) async fn resolve_registry_contract<P: Provider + Clone>(
     Ok(addr)
 }
 
-async fn resolve_ftso_v2_address<P: Provider + Clone>(
-    provider: P,
-    rpc_url: &str,
-) -> color_eyre::Result<Address> {
-    resolve_registry_contract(provider, rpc_url, FTSO_V2_REGISTRY_NAME).await
-}
-
 pub(crate) async fn resolve_asset_manager_fxrp_address<P: Provider + Clone>(
     provider: P,
     rpc_url: &str,
@@ -294,7 +287,8 @@ pub async fn fetch_ftso_prices(
     feeds: &[String],
 ) -> color_eyre::Result<Vec<FlareFeedPrice>> {
     let provider = connect(ProviderBuilder::new(), rpc_url)?;
-    let ftso_address = resolve_ftso_v2_address(provider.clone(), rpc_url).await?;
+    let ftso_address =
+        resolve_registry_contract(provider.clone(), rpc_url, FTSO_V2_REGISTRY_NAME).await?;
     let ftso = FtsoV2::new(ftso_address, provider);
 
     let feed_ids: Vec<(String, FixedBytes<21>)> = to_valid_flare_pairs(feeds)
@@ -399,11 +393,6 @@ pub async fn fetch_flare_wallet_balance(
     })
 }
 
-/// Project an optional read into the display snapshot. Writes separately require every status.
-fn display_read<T>(read: Result<T, String>) -> Option<T> {
-    read.ok()
-}
-
 /// Resolve AssetManagerFXRP and read Core Vault + direct-mint fee views (read-only).
 pub async fn fetch_fxrp_direct_mint_info(rpc_url: &str) -> color_eyre::Result<FxrpDirectMintInfo> {
     Ok(fetch_direct_mint_info_and_settings(rpc_url).await?.0)
@@ -465,9 +454,10 @@ async fn fetch_direct_mint_info_and_settings(
         executor_fee_uba: executor_fee
             .try_into()
             .map_err(|_| too_big("executor fee"))?,
-        minting_paused: display_read(minting_paused),
-        emergency_pause_level: display_read(emergency_pause_level),
-        limits: display_read(limits),
+        // Display snapshot: a failed read shows as unknown. Writes separately require every status.
+        minting_paused: minting_paused.ok(),
+        emergency_pause_level: emergency_pause_level.ok(),
+        limits: limits.ok(),
     };
     Ok((info, settings))
 }
@@ -1042,12 +1032,6 @@ pub(crate) async fn confirm_receipt(
     Ok(receipt)
 }
 
-/// Only actual EVM revert data means `ownerOf` says the tag does not exist. Error text is not
-/// evidence: a transport or node failure must propagate rather than become "not reserved".
-fn is_revert(e: &alloy::contract::Error) -> bool {
-    e.as_revert_data().is_some()
-}
-
 /// Owner of `id`, or `None` when the tag is not reserved (`ownerOf` reverts). Any other error
 /// (transport, rate limit, malformed answer) is propagated, never read as "not reserved".
 pub(crate) async fn tag_owner<P: Provider>(
@@ -1056,7 +1040,9 @@ pub(crate) async fn tag_owner<P: Provider>(
 ) -> color_eyre::Result<Option<Address>> {
     match manager.ownerOf(id).call().await {
         Ok(owner) => Ok(Some(owner)),
-        Err(e) if is_revert(&e) => Ok(None),
+        // Only actual EVM revert data means the tag does not exist. Error text is not evidence:
+        // a transport or node failure must propagate rather than become "not reserved".
+        Err(e) if e.as_revert_data().is_some() => Ok(None),
         Err(e) => Err(e.into()),
     }
 }

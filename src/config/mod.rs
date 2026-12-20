@@ -66,18 +66,18 @@ pub enum FlareDisplay {
 
 /// Remove `name` from the environment and return its trimmed value as a secret; the raw
 /// `String` copy is zeroized. Empty / unset → `None`.
-fn take_secret_env(name: &str, trim: fn(&str) -> &str) -> Option<secrecy::SecretString> {
+fn take_secret_env(name: &str) -> Option<secrecy::SecretString> {
     let raw = env::var(name).ok()?;
     // SAFETY: called only from `Config::new()` before any task is spawned; the (idle) runtime
     // worker threads already exist, but nothing reads the env concurrently.
     unsafe { env::remove_var(name) };
-    secret_from_raw(raw, trim)
+    secret_from_raw(raw)
 }
 
 /// Trimmed `raw` as a secret (empty → `None`); the raw `String` is zeroized.
-fn secret_from_raw(mut raw: String, trim: fn(&str) -> &str) -> Option<secrecy::SecretString> {
+fn secret_from_raw(mut raw: String) -> Option<secrecy::SecretString> {
     use secrecy::zeroize::Zeroize;
-    let t = trim(&raw);
+    let t = raw.trim();
     let secret = (!t.is_empty()).then(|| secrecy::SecretString::from(t.to_string()));
     raw.zeroize();
     secret
@@ -660,37 +660,36 @@ impl Config {
         // fields and wipe the plain ones so Arc<Config> never carries an unmasked credential.
         // Blank values count as unset, like the env and CLI sources.
         let file_creds = (
-            config
-                .xrpl
-                .signing
-                .seed
-                .take()
-                .and_then(|s| secret_from_raw(s, str::trim)),
+            config.xrpl.signing.seed.take().and_then(secret_from_raw),
             config
                 .xrpl
                 .signing
                 .mnemonic
                 .take()
-                .and_then(|s| secret_from_raw(s, str::trim)),
+                .and_then(secret_from_raw),
         );
 
         // Security (S-003): warn about permissions of the file actually read.
-        if file_creds.0.is_some() || file_creds.1.is_some() {
-            warn_if_config_world_readable(&config_file);
+        // Printed on stderr: `Config::new` runs before `logging::init`, so a `tracing` event
+        // would have no subscriber and the warning would never be shown.
+        if (file_creds.0.is_some() || file_creds.1.is_some())
+            && let Some(msg) = config_permission_warning(&config_file)
+        {
+            eprintln!("{msg}");
         }
 
         // Env secrets win over the file. Taken once here, before the poll/UI tasks start; no
         // later `remove_var` runs while tasks may read the env. On Linux `remove_var` does not
         // rewrite the initial `/proc/self/environ` block (same-uid readers still see it).
         let env_creds = (
-            take_secret_env(crate::signing::SEED_ENV, str::trim),
-            take_secret_env(crate::signing::MNEMONIC_ENV, str::trim),
+            take_secret_env(crate::signing::SEED_ENV),
+            take_secret_env(crate::signing::MNEMONIC_ENV),
         );
         (
             config.xrpl.signing.secret_seed,
             config.xrpl.signing.secret_mnemonic,
         ) = layer_credentials(file_creds, env_creds);
-        config.flare_evm_key = take_secret_env(&config.flare.fassets.evm_key_env, str::trim);
+        config.flare_evm_key = take_secret_env(&config.flare.fassets.evm_key_env);
 
         if let Some(t) = env_nonempty(XRPL_NETWORK_ENV) {
             config.xrpl.network = <Network as clap::ValueEnum>::from_str(&t, true).map_err(|_| {
@@ -739,14 +738,6 @@ fn config_permission_warning(path: &std::path::Path) -> Option<String> {
 #[cfg(not(unix))]
 fn config_permission_warning(_path: &std::path::Path) -> Option<String> {
     None
-}
-
-/// Printed on stderr: `Config::new` runs before `logging::init`, so a `tracing` event
-/// would have no subscriber and the warning would never be shown.
-fn warn_if_config_world_readable(path: &std::path::Path) {
-    if let Some(msg) = config_permission_warning(path) {
-        eprintln!("{msg}");
-    }
 }
 
 pub fn data_dir() -> PathBuf {

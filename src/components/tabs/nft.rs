@@ -197,7 +197,7 @@ impl NftTab {
 }
 
 impl Component for NftTab {
-    fn init(&mut self, _area: ratatui::layout::Size) -> color_eyre::Result<()> {
+    fn init(&mut self) -> color_eyre::Result<()> {
         self.picker = Some(Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks()));
         let (state, result_rx) = spawn_image_worker();
         self.image_state = Some(state);
@@ -402,7 +402,7 @@ mod tests {
             is_focused: true,
             ..NftTab::default()
         };
-        tab.init(ratatui::layout::Size::new(80, 24))?;
+        tab.init()?;
         Ok(tab)
     }
 

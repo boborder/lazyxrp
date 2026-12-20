@@ -341,7 +341,10 @@ pub(super) async fn submit_account_set_transaction(
     action_tx: &UnboundedSender<Action>,
     signing_credential: Option<&crate::signing::SigningCredential>,
 ) {
-    let submit_err = Action::AccountSetSubmitErr;
+    let submit_err = |msg| Action::SubmitErr {
+        label: "AccountSet",
+        msg,
+    };
     if !account_set_params_nonempty(&params) {
         send_action(
             action_tx,
@@ -434,7 +437,10 @@ pub(super) async fn submit_trust_set_transaction(
     action_tx: &UnboundedSender<Action>,
     signing_credential: Option<&crate::signing::SigningCredential>,
 ) {
-    let submit_err = Action::TrustSetSubmitErr;
+    let submit_err = |msg| Action::SubmitErr {
+        label: "TrustSet",
+        msg,
+    };
     let Some(currency) = unwrap_or_submit_err(
         signing::require_nonempty_field("currency", &params.currency).map(str::to_string),
         submit_err,
@@ -496,7 +502,10 @@ pub(super) async fn submit_offer_create_transaction(
     action_tx: &UnboundedSender<Action>,
     signing_credential: Option<&crate::signing::SigningCredential>,
 ) {
-    let submit_err = Action::OfferCreateSubmitErr;
+    let submit_err = |msg| Action::SubmitErr {
+        label: "OfferCreate",
+        msg,
+    };
     let Some(taker_gets) = unwrap_or_submit_err(
         signing::require_nonempty_field("taker_gets", &params.taker_gets).map(str::to_string),
         submit_err,
@@ -566,7 +575,10 @@ pub(super) async fn submit_offer_cancel_transaction(
     action_tx: &UnboundedSender<Action>,
     signing_credential: Option<&crate::signing::SigningCredential>,
 ) {
-    let submit_err = Action::OfferCancelSubmitErr;
+    let submit_err = |msg| Action::SubmitErr {
+        label: "OfferCancel",
+        msg,
+    };
     run_submit(
         rpc,
         network,
@@ -610,7 +622,10 @@ pub(super) async fn submit_escrow_create_transaction(
     action_tx: &UnboundedSender<Action>,
     signing_credential: Option<&crate::signing::SigningCredential>,
 ) {
-    let submit_err = Action::EscrowCreateSubmitErr;
+    let submit_err = |msg| Action::SubmitErr {
+        label: "EscrowCreate",
+        msg,
+    };
     let Some((amount_drops, finish_secs, cancel_secs)) = unwrap_or_submit_err(
         signing::validate_escrow_create_input(
             &params.destination,
@@ -691,7 +706,10 @@ pub(super) async fn submit_escrow_close_transaction(
     action_tx: &UnboundedSender<Action>,
     signing_credential: Option<&crate::signing::SigningCredential>,
 ) {
-    let submit_err = Action::EscrowCloseSubmitErr;
+    let submit_err = |msg| Action::SubmitErr {
+        label: "Escrow",
+        msg,
+    };
     let Some(owner) = unwrap_or_submit_err(
         signing::require_classic_address_shape("Owner", params.owner.trim()).map(str::to_string),
         submit_err,
@@ -747,7 +765,7 @@ pub(super) async fn submit_amm_deposit_transaction(
     action_tx: &UnboundedSender<Action>,
     signing_credential: Option<&crate::signing::SigningCredential>,
 ) {
-    let submit_err = Action::AmmSubmitErr;
+    let submit_err = |msg| Action::SubmitErr { label: "AMM", msg };
     let (amount, amount2) = (params.amount.trim(), params.amount2.trim());
     if unwrap_or_submit_err(
         signing::validate_amm_deposit_specs(amount, amount2),
@@ -793,7 +811,7 @@ pub(super) async fn submit_amm_withdraw_transaction(
     action_tx: &UnboundedSender<Action>,
     signing_credential: Option<&crate::signing::SigningCredential>,
 ) {
-    let submit_err = Action::AmmSubmitErr;
+    let submit_err = |msg| Action::SubmitErr { label: "AMM", msg };
     let (asset, asset2, lp) = (
         params.asset.trim(),
         params.asset2.trim(),
@@ -875,7 +893,10 @@ pub(super) async fn submit_account_delete_transaction(
     action_tx: &UnboundedSender<Action>,
     signing_credential: Option<&crate::signing::SigningCredential>,
 ) {
-    let submit_err = Action::AccountDeleteSubmitErr;
+    let submit_err = |msg| Action::SubmitErr {
+        label: "AccountDelete",
+        msg,
+    };
     let Some(destination) = unwrap_or_submit_err(
         resolve_payment_destination(params.destination.trim()).and_then(|d| {
             ensure_xaddress_matches_network(&d, network)?;
@@ -934,7 +955,10 @@ pub(super) async fn submit_generic_transaction(
     action_tx: &UnboundedSender<Action>,
     signing_credential: Option<&crate::signing::SigningCredential>,
 ) {
-    let submit_err = Action::GenericTxSubmitErr;
+    let submit_err = |msg| Action::SubmitErr {
+        label: "Transaction",
+        msg,
+    };
     let Some(spec) = unwrap_or_submit_err(
         super::txspec::lookup(&params.tx_type).ok_or_else(|| {
             format!(
@@ -1000,7 +1024,10 @@ pub(super) async fn submit_set_regular_key_transaction(
     action_tx: &UnboundedSender<Action>,
     signing_credential: Option<&crate::signing::SigningCredential>,
 ) {
-    let submit_err = Action::SetRegularKeySubmitErr;
+    let submit_err = |msg| Action::SubmitErr {
+        label: "SetRegularKey",
+        msg,
+    };
     let regular_key_trim = params.regular_key.trim();
     let regular_key = unwrap_or_submit_err(
         if regular_key_trim.is_empty() {
@@ -1075,7 +1102,10 @@ pub(super) async fn submit_payment_transaction(
     action_tx: &UnboundedSender<Action>,
     signing_credential: Option<&crate::signing::SigningCredential>,
 ) {
-    let submit_err = Action::PaymentSubmitErr;
+    let submit_err = |msg| Action::SubmitErr {
+        label: "Payment",
+        msg,
+    };
     let iou = params
         .iou
         .as_ref()
@@ -1150,38 +1180,62 @@ pub(super) async fn submit_payment_transaction(
         destination_tag: destination.destination_tag,
         memo_data: None,
     };
+    simulate_sign_payment(
+        rpc,
+        action_tx,
+        submit_err,
+        (&wallet, &account, &payment, &account_info),
+        xrp_debit_drops,
+        |balance_drops, total_need, fee_drops| {
+            if xrp_debit_drops == 0 {
+                format!("insufficient XRP for fee: have {balance_drops} drops, need {fee_drops} fee")
+            } else {
+                format!(
+                    "insufficient balance: have {balance_drops} drops, need {total_need} (amount {xrp_debit_drops} + fee {fee_drops})"
+                )
+            }
+        },
+        Action::PaymentSubmitOk,
+    )
+    .await;
+}
+
+/// Payment tail: simulate, require `debit_drops` + the simulated fee (`short(balance, need, fee)`
+/// words the shortfall), sign, submit; on success `ok(hash)` plus account/history refreshes.
+async fn simulate_sign_payment<E>(
+    rpc: &RpcClient,
+    action_tx: &UnboundedSender<Action>,
+    submit_err: E,
+    (wallet, account, payment, account_info): (
+        &xrpl::wallet::Wallet,
+        &str,
+        &signing::PaymentSpec<'_>,
+        &crate::xrpl::types::AccountSummary,
+    ),
+    debit_drops: u64,
+    short: impl FnOnce(u64, u64, u32) -> String,
+    ok: fn(String) -> Action,
+) -> Option<Submitted>
+where
+    E: Fn(String) -> Action + Copy,
+{
     simulate_then_finalize(
         rpc,
         action_tx,
         submit_err,
-        signing::build_payment_tx_json_for_simulate(&account, &payment, account_info.sequence),
+        signing::build_payment_tx_json_for_simulate(account, payment, account_info.sequence),
         |fill| {
-            let fee_drops = fill.fee_drops;
             let balance_drops = account_info.balance_drops;
-            let total_need = xrp_debit_drops.saturating_add(u64::from(fee_drops));
+            let total_need = debit_drops.saturating_add(u64::from(fill.fee_drops));
             if balance_drops < total_need {
-                return Err(if xrp_debit_drops == 0 {
-                    format!(
-                        "insufficient XRP for fee: have {balance_drops} drops, need {fee_drops} fee"
-                    )
-                } else {
-                    format!(
-                        "insufficient balance: have {balance_drops} drops, need {total_need} (amount {xrp_debit_drops} + fee {fee_drops})"
-                    )
-                });
+                return Err(short(balance_drops, total_need, fill.fee_drops));
             }
             Ok(())
         },
-        |f| signing::create_and_sign_payment(&wallet, &account, &payment, f),
-        |hash| {
-            vec![
-                Action::PaymentSubmitOk(hash),
-                Action::RefreshAccount,
-                Action::RefreshTxHistory,
-            ]
-        },
+        |f| signing::create_and_sign_payment(wallet, account, payment, f),
+        |hash| vec![ok(hash), Action::RefreshAccount, Action::RefreshTxHistory],
     )
-    .await;
+    .await
 }
 
 /// A Direct Mint Payment's inputs after every check that needs neither the network nor a key.
@@ -1193,7 +1247,7 @@ struct DirectMintPlan {
 }
 
 /// Network pairing, memo, amount against the Direct Mint fees, and the Core Vault destination.
-/// Errors are the text of the `FxrpDirectMintPaymentSubmitErr` that reports them.
+/// Errors are the text of the `SubmitErr` ("FXRP Mint") that reports them.
 fn plan_direct_mint(
     network: &Network,
     flare_network: crate::config::FlareNetwork,
@@ -1237,7 +1291,10 @@ pub(super) async fn submit_fxrp_direct_mint_payment(
     action_tx: &UnboundedSender<Action>,
     signing_credential: Option<&crate::signing::SigningCredential>,
 ) -> Option<Submitted> {
-    let submit_err = Action::FxrpDirectMintPaymentSubmitErr;
+    let submit_err = |msg| Action::SubmitErr {
+        label: "FXRP Mint",
+        msg,
+    };
     let DirectMintPlan {
         memo,
         amount_drops,
@@ -1279,30 +1336,18 @@ pub(super) async fn submit_fxrp_direct_mint_payment(
         memo_data: Some(memo.as_str()),
         ..Default::default()
     };
-    simulate_then_finalize(
+    simulate_sign_payment(
         rpc,
         action_tx,
         submit_err,
-        signing::build_payment_tx_json_for_simulate(&account, &payment, account_info.sequence),
-        |fill| {
-            let fee_drops = fill.fee_drops;
-            let balance_drops = account_info.balance_drops;
-            let total_need = amount_drops.saturating_add(u64::from(fee_drops));
-            if balance_drops < total_need {
-                return Err(format!(
-                    "insufficient balance: have {balance_drops} drops, need {total_need} (amount {amount_drops} + fee {fee_drops})"
-                ));
-            }
-            Ok(())
+        (&wallet, &account, &payment, &account_info),
+        amount_drops,
+        |balance_drops, total_need, fee_drops| {
+            format!(
+                "insufficient balance: have {balance_drops} drops, need {total_need} (amount {amount_drops} + fee {fee_drops})"
+            )
         },
-        |f| signing::create_and_sign_payment(&wallet, &account, &payment, f),
-        |hash| {
-            vec![
-                Action::FxrpDirectMintPaymentSubmitOk(hash),
-                Action::RefreshAccount,
-                Action::RefreshTxHistory,
-            ]
-        },
+        Action::FxrpDirectMintPaymentSubmitOk,
     )
     .await
 }
@@ -1316,42 +1361,48 @@ pub async fn run_direct_mint_payment(
     expected_core_vault: Option<&str>,
     signing_credential: Option<&crate::signing::SigningCredential>,
 ) -> Result<Submitted, String> {
-    let rpc = RpcClient::connect(rpc_url).map_err(|e| e.to_string())?;
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let submitted = submit_fxrp_direct_mint_payment(
-        &rpc,
-        network,
-        flare_network,
-        params,
-        expected_core_vault,
-        &tx,
-        signing_credential,
+    run_cli_pipeline(
+        rpc_url,
+        "FXRP Mint",
+        "direct mint payment pipeline ended without a result",
+        async |rpc, tx| {
+            submit_fxrp_direct_mint_payment(
+                rpc,
+                network,
+                flare_network,
+                params,
+                expected_core_vault,
+                tx,
+                signing_credential,
+            )
+            .await
+        },
     )
-    .await;
-    drop(tx);
-    first_err_or(submitted, &mut rx, |a| match a {
-        Action::FxrpDirectMintPaymentSubmitErr(e) => Some(e),
-        _ => None,
-    })
-    .ok_or_else(|| "direct mint payment pipeline ended without a result".into())
-    .and_then(|r| r)
+    .await
 }
 
-/// CLI result of a pipeline run: the returned [`Submitted`], else the first error action sent.
-fn first_err_or(
-    submitted: Option<Submitted>,
-    rx: &mut tokio::sync::mpsc::UnboundedReceiver<Action>,
-    err_of: impl Fn(Action) -> Option<String>,
-) -> Option<Result<Submitted, String>> {
-    if let Some(s) = submitted {
-        return Some(Ok(s));
+/// CLI run of one TUI submit pipeline: its [`Submitted`], else the first `SubmitErr` with
+/// `label` it sent, else `ended`.
+async fn run_cli_pipeline(
+    rpc_url: &str,
+    label: &'static str,
+    ended: &str,
+    submit: impl AsyncFnOnce(&RpcClient, &UnboundedSender<Action>) -> Option<Submitted>,
+) -> Result<Submitted, String> {
+    let rpc = RpcClient::connect(rpc_url).map_err(|e| e.to_string())?;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    if let Some(s) = submit(&rpc, &tx).await {
+        return Ok(s);
     }
+    drop(tx);
     while let Ok(action) = rx.try_recv() {
-        if let Some(e) = err_of(action) {
-            return Some(Err(e));
+        if let Action::SubmitErr { label: l, msg } = action
+            && l == label
+        {
+            return Err(msg);
         }
     }
-    None
+    Err(ended.into())
 }
 
 /// Smart Account instruction (`0x01` FXRP transfer / `0x02` redeem): a Payment of exactly
@@ -1367,7 +1418,10 @@ pub(super) async fn submit_smart_account_instruction(
     action_tx: &UnboundedSender<Action>,
     signing_credential: Option<&crate::signing::SigningCredential>,
 ) -> Option<Submitted> {
-    let submit_err = Action::SmartAccountInstructionSubmitErr;
+    let submit_err = |msg| Action::SubmitErr {
+        label: "Smart Account",
+        msg,
+    };
     if let Err(e) = crate::flare::check_network_pair(network, flare_network) {
         send_action(action_tx, submit_err(e));
         return None;
@@ -1434,30 +1488,18 @@ pub(super) async fn submit_smart_account_instruction(
         ..Default::default()
     };
     let instruction_fee_drops = params.fee_drops;
-    simulate_then_finalize(
+    simulate_sign_payment(
         rpc,
         action_tx,
         submit_err,
-        signing::build_payment_tx_json_for_simulate(&account, &payment, account_info.sequence),
-        |fill| {
-            let network_fee_drops = fill.fee_drops;
-            let balance_drops = account_info.balance_drops;
-            let total_need = instruction_fee_drops.saturating_add(u64::from(network_fee_drops));
-            if balance_drops < total_need {
-                return Err(format!(
-                    "insufficient balance: have {balance_drops} drops, need {total_need} (instruction fee {instruction_fee_drops} + network fee {network_fee_drops})"
-                ));
-            }
-            Ok(())
+        (&wallet, &account, &payment, &account_info),
+        instruction_fee_drops,
+        |balance_drops, total_need, network_fee_drops| {
+            format!(
+                "insufficient balance: have {balance_drops} drops, need {total_need} (instruction fee {instruction_fee_drops} + network fee {network_fee_drops})"
+            )
         },
-        |f| signing::create_and_sign_payment(&wallet, &account, &payment, f),
-        |hash| {
-            vec![
-                Action::SmartAccountInstructionSubmitOk(hash),
-                Action::RefreshAccount,
-                Action::RefreshTxHistory,
-            ]
-        },
+        Action::SmartAccountInstructionSubmitOk,
     )
     .await
 }
@@ -1471,25 +1513,24 @@ pub async fn run_smart_account_instruction(
     expected_operator: Option<&str>,
     signing_credential: Option<&crate::signing::SigningCredential>,
 ) -> Result<Submitted, String> {
-    let rpc = RpcClient::connect(rpc_url).map_err(|e| e.to_string())?;
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let submitted = submit_smart_account_instruction(
-        &rpc,
-        network,
-        flare_network,
-        params,
-        expected_operator,
-        &tx,
-        signing_credential,
+    run_cli_pipeline(
+        rpc_url,
+        "Smart Account",
+        "instruction pipeline ended without a result",
+        async |rpc, tx| {
+            submit_smart_account_instruction(
+                rpc,
+                network,
+                flare_network,
+                params,
+                expected_operator,
+                tx,
+                signing_credential,
+            )
+            .await
+        },
     )
-    .await;
-    drop(tx);
-    first_err_or(submitted, &mut rx, |a| match a {
-        Action::SmartAccountInstructionSubmitErr(e) => Some(e),
-        _ => None,
-    })
-    .ok_or_else(|| "instruction pipeline ended without a result".into())
-    .and_then(|r| r)
+    .await
 }
 
 /// `ripple_path_find` from the signing account in the Send max field's currency →
@@ -1540,7 +1581,10 @@ pub(super) async fn submit_fxrp_execute_direct_mint(
     params: FxrpExecuteDirectMintParams,
     action_tx: &UnboundedSender<Action>,
 ) {
-    let submit_err = Action::FxrpExecuteDirectMintSubmitErr;
+    let submit_err = |msg| Action::SubmitErr {
+        label: "FXRP Execute",
+        msg,
+    };
     if let Err(e) = crate::flare::ensure_fassets_execute_enabled(flare_fassets_execute) {
         send_action(action_tx, submit_err(format!("{e}")));
         return;
@@ -1610,10 +1654,17 @@ mod tests {
     #[test]
     fn submit_failure_requests_account_resync() {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        send_submit_failure(&tx, Action::PaymentSubmitErr, "submit: tefPAST_SEQ".into());
+        send_submit_failure(
+            &tx,
+            |msg| Action::SubmitErr {
+                label: "Payment",
+                msg,
+            },
+            "submit: tefPAST_SEQ".into(),
+        );
         assert!(matches!(
             rx.try_recv().unwrap(),
-            Action::PaymentSubmitErr(message) if message == "submit: tefPAST_SEQ"
+            Action::SubmitErr { label: "Payment", msg: message } if message == "submit: tefPAST_SEQ"
         ));
         assert!(matches!(rx.try_recv().unwrap(), Action::RefreshAccount));
     }
@@ -1730,7 +1781,7 @@ mod tests {
         )
         .await;
         assert!(
-            matches!(first(&mut rx), Action::OfferCancelSubmitErr(e) if e.contains("network_id")),
+            matches!(first(&mut rx), Action::SubmitErr { label: "OfferCancel", msg: e } if e.contains("network_id")),
         );
 
         let requests = server.await.expect("join").expect("serve");
@@ -2054,7 +2105,7 @@ mod tests {
         .await;
         let got = rx.try_recv();
         assert!(
-            matches!(&got, Ok(Action::PaymentSubmitErr(e)) if e.contains("tecUNFUNDED_PAYMENT")),
+            matches!(&got, Ok(Action::SubmitErr { label: "Payment", msg: e }) if e.contains("tecUNFUNDED_PAYMENT")),
             "{got:?}"
         );
         let requests = server.await.expect("join").expect("serve");
@@ -2298,7 +2349,10 @@ mod tests {
             )
             .await;
             match rx.try_recv() {
-                Ok(Action::SmartAccountInstructionSubmitErr(m)) => {
+                Ok(Action::SubmitErr {
+                    label: "Smart Account",
+                    msg: m,
+                }) => {
                     assert!(m.contains(expect), "{name}: {m}");
                     assert!(
                         !m.contains("server_info") && !m.contains("account_info"),
@@ -2330,7 +2384,10 @@ mod tests {
             )
             .await;
             match rx.try_recv() {
-                Ok(Action::SmartAccountInstructionSubmitErr(m)) => {
+                Ok(Action::SubmitErr {
+                    label: "Smart Account",
+                    msg: m,
+                }) => {
                     assert!(m.contains(expect), "{name}: {m}");
                 }
                 other => panic!("{name}: expected submit error, got {other:?}"),
@@ -2664,19 +2721,58 @@ mod tests {
                 .try_recv()
                 .unwrap_or_else(|_| panic!("{name}: expected an action"));
             let msg = match &action {
-                Action::AccountSetSubmitErr(m)
-                | Action::PaymentSubmitErr(m)
-                | Action::TrustSetSubmitErr(m)
-                | Action::OfferCreateSubmitErr(m)
-                | Action::OfferCancelSubmitErr(m)
-                | Action::SetRegularKeySubmitErr(m)
-                | Action::FxrpDirectMintPaymentSubmitErr(m)
-                | Action::SmartAccountInstructionSubmitErr(m)
-                | Action::EscrowCreateSubmitErr(m)
-                | Action::EscrowCloseSubmitErr(m)
-                | Action::AmmSubmitErr(m)
-                | Action::AccountDeleteSubmitErr(m)
-                | Action::GenericTxSubmitErr(m) => m,
+                Action::SubmitErr {
+                    label: "AccountSet",
+                    msg: m,
+                }
+                | Action::SubmitErr {
+                    label: "Payment",
+                    msg: m,
+                }
+                | Action::SubmitErr {
+                    label: "TrustSet",
+                    msg: m,
+                }
+                | Action::SubmitErr {
+                    label: "OfferCreate",
+                    msg: m,
+                }
+                | Action::SubmitErr {
+                    label: "OfferCancel",
+                    msg: m,
+                }
+                | Action::SubmitErr {
+                    label: "SetRegularKey",
+                    msg: m,
+                }
+                | Action::SubmitErr {
+                    label: "FXRP Mint",
+                    msg: m,
+                }
+                | Action::SubmitErr {
+                    label: "Smart Account",
+                    msg: m,
+                }
+                | Action::SubmitErr {
+                    label: "EscrowCreate",
+                    msg: m,
+                }
+                | Action::SubmitErr {
+                    label: "Escrow",
+                    msg: m,
+                }
+                | Action::SubmitErr {
+                    label: "AMM",
+                    msg: m,
+                }
+                | Action::SubmitErr {
+                    label: "AccountDelete",
+                    msg: m,
+                }
+                | Action::SubmitErr {
+                    label: "Transaction",
+                    msg: m,
+                } => m,
                 other => panic!("{name}: expected submit error, got {other:?}"),
             };
             assert!(msg.contains("production network"), "{name}: {msg}");
@@ -2728,7 +2824,10 @@ mod tests {
         )
         .await;
         match rx.try_recv() {
-            Ok(Action::FxrpExecuteDirectMintSubmitErr(m)) => assert!(m.contains("--yes"), "{m}"),
+            Ok(Action::SubmitErr {
+                label: "FXRP Execute",
+                msg: m,
+            }) => assert!(m.contains("--yes"), "{m}"),
             other => panic!("expected submit error, got {other:?}"),
         }
         server
@@ -2756,7 +2855,10 @@ mod tests {
             )
             .await;
             match rx.try_recv() {
-                Ok(Action::FxrpExecuteDirectMintSubmitErr(m)) => {
+                Ok(Action::SubmitErr {
+                    label: "FXRP Execute",
+                    msg: m,
+                }) => {
                     assert!(m.contains("does not pair"), "{xrpl:?}/{flare:?}: {m}");
                 }
                 other => panic!("{xrpl:?}/{flare:?}: expected submit error, got {other:?}"),
@@ -2778,7 +2880,7 @@ mod tests {
             )
             .await;
             assert!(
-                matches!(rx.try_recv(), Ok(Action::SmartAccountInstructionSubmitErr(m)) if m.contains("does not pair")),
+                matches!(rx.try_recv(), Ok(Action::SubmitErr { label: "Smart Account", msg: m }) if m.contains("does not pair")),
                 "{xrpl:?}/{flare:?}"
             );
             submit_fxrp_direct_mint_payment(
@@ -2802,7 +2904,7 @@ mod tests {
             )
             .await;
             assert!(
-                matches!(rx.try_recv(), Ok(Action::FxrpDirectMintPaymentSubmitErr(m)) if m.contains("does not pair")),
+                matches!(rx.try_recv(), Ok(Action::SubmitErr { label: "FXRP Mint", msg: m }) if m.contains("does not pair")),
                 "{xrpl:?}/{flare:?}"
             );
         }
@@ -2825,10 +2927,13 @@ mod tests {
         )
         .await;
         match rx.try_recv() {
-            Ok(Action::FxrpExecuteDirectMintSubmitErr(msg)) => {
+            Ok(Action::SubmitErr {
+                label: "FXRP Execute",
+                msg,
+            }) => {
                 assert!(msg.contains("disabled"), "unexpected message: {msg}");
             }
-            other => panic!("expected FxrpExecuteDirectMintSubmitErr, got {other:?}"),
+            other => panic!("expected FXRP Execute SubmitErr, got {other:?}"),
         }
     }
 
@@ -2894,7 +2999,14 @@ mod tests {
             run(&rpc, tx).await;
             let action = rx.recv().await.expect("action");
             match action {
-                Action::PaymentSubmitErr(msg) | Action::SetRegularKeySubmitErr(msg) => {
+                Action::SubmitErr {
+                    label: "Payment",
+                    msg,
+                }
+                | Action::SubmitErr {
+                    label: "SetRegularKey",
+                    msg,
+                } => {
                     assert!(
                         !msg.contains("restart lazyxrp with --yes"),
                         "{name}: mainnet guard should be skipped when --yes is set: {msg}"
@@ -2986,7 +3098,13 @@ mod tests {
             .await;
             let got = drain(&mut rx);
             assert!(
-                matches!(got.as_slice(), [Action::GenericTxSubmitErr(_)]),
+                matches!(
+                    got.as_slice(),
+                    [Action::SubmitErr {
+                        label: "Transaction",
+                        msg: _
+                    }]
+                ),
                 "{tx_type} {fields:?}: {got:?}"
             );
         }
@@ -3137,8 +3255,11 @@ mod tests {
                 )
                 .await;
                 match rx.try_recv() {
-                    Ok(Action::GenericTxSubmitErr(m)) => assert!(m.contains(want), "{m}"),
-                    other => panic!("expected GenericTxSubmitErr({want}), got {other:?}"),
+                    Ok(Action::SubmitErr {
+                        label: "Transaction",
+                        msg: m,
+                    }) => assert!(m.contains(want), "{m}"),
+                    other => panic!("expected Transaction SubmitErr({want}), got {other:?}"),
                 }
                 assert!(rx.try_recv().is_err(), "exactly one action");
                 let requests = server.await.expect("join").expect("serve");
@@ -3173,8 +3294,11 @@ mod tests {
         )
         .await;
         match rx.try_recv() {
-            Ok(Action::AccountSetSubmitErr(m)) => assert!(m.contains("tick size"), "{m}"),
-            other => panic!("expected AccountSetSubmitErr, got {other:?}"),
+            Ok(Action::SubmitErr {
+                label: "AccountSet",
+                msg: m,
+            }) => assert!(m.contains("tick size"), "{m}"),
+            other => panic!("expected AccountSet SubmitErr, got {other:?}"),
         }
     }
 }

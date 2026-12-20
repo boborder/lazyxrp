@@ -2,27 +2,29 @@ use crate::components::shared::{fmt, theme};
 use crate::xrpl::{JsonAmount, drops_to_xrp, hex_to_ascii, json_amount};
 use ratatui::text::{Line, Span};
 use serde_json::Value;
+use std::borrow::Cow;
+
+/// `label: value`, both in the accent style.
+pub(crate) fn detail_line(label: impl Into<Cow<'static, str>>, value: String) -> Line<'static> {
+    let accent = theme::accent_style();
+    Line::from(vec![
+        Span::styled(label, accent),
+        Span::raw(": "),
+        Span::styled(value, accent),
+    ])
+}
 
 /// Push Account, Sequence, Fee directly from a serde_json::Value without cloning.
 pub(crate) fn push_common_lines_from_value(lines: &mut Vec<Line>, tx: &Value) {
-    let accent = theme::accent_style();
     if let Some(account) = tx.get("Account").and_then(Value::as_str) {
-        lines.push(Line::from(vec![
-            Span::styled("Account", accent),
-            Span::raw(": "),
-            Span::styled(account.to_string(), accent),
-        ]));
+        lines.push(detail_line("Account", account.to_string()));
     }
     if let Some(seq) = tx.get("Sequence").and_then(Value::as_u64) {
-        lines.push(Line::from(vec![
-            Span::styled("Sequence", accent),
-            Span::raw(": "),
-            Span::styled(seq.to_string(), accent),
-        ]));
+        lines.push(detail_line("Sequence", seq.to_string()));
     }
     if let Some(fee) = tx.get("Fee").and_then(Value::as_str) {
         lines.push(Line::from(vec![
-            Span::styled("Fee", accent),
+            Span::styled("Fee", theme::accent_style()),
             Span::raw(": "),
             Span::styled(drops_to_xrp(fee), theme::dim_style()),
         ]));

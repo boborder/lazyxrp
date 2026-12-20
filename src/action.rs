@@ -135,11 +135,9 @@ pub enum Action {
     AccountSetSubmit(AccountSetSubmitParams),
     /// Result of submitting an AccountSet from the Wallet form (poll task).
     AccountSetSubmitOk(String),
-    AccountSetSubmitErr(String),
     /// Queue Payment sign+submit from Wallet modal (poll task).
     PaymentSubmit(PaymentSubmitParams),
     PaymentSubmitOk(String),
-    PaymentSubmitErr(String),
     /// Ask the poll task for a `ripple_path_find` Send max quote (Payment composer `p`).
     PaymentQuote(PaymentQuoteParams),
     /// Quoted Send max spec (`XRP:drops` / `CUR:issuer:value`, slippage included).
@@ -148,43 +146,34 @@ pub enum Action {
     /// Queue FXRP Direct Mint Payment (Core Vault + 32-byte memo).
     FxrpDirectMintPaymentSubmit(FxrpDirectMintPaymentParams),
     FxrpDirectMintPaymentSubmitOk(String),
-    FxrpDirectMintPaymentSubmitErr(String),
     /// Queue Flare `executeDirectMinting` with pasted FDC proof JSON (C3).
     FxrpExecuteDirectMintSubmit(FxrpExecuteDirectMintParams),
     FxrpExecuteDirectMintSubmitOk(String),
-    FxrpExecuteDirectMintSubmitErr(String),
     /// Queue a Smart Account FXRP transfer / redeem instruction Payment to the operator.
     SmartAccountInstructionSubmit(SmartAccountInstructionParams),
     SmartAccountInstructionSubmitOk(String),
-    SmartAccountInstructionSubmitErr(String),
     /// Queue SetRegularKey sign+submit from Wallet form (poll task).
     SetRegularKeySubmit(SetRegularKeySubmitParams),
     SetRegularKeySubmitOk(String),
-    SetRegularKeySubmitErr(String),
     /// Queue EscrowCreate sign+submit from Wallet form (poll task).
     EscrowCreateSubmit(EscrowCreateSubmitParams),
     EscrowCreateSubmitOk(String),
-    EscrowCreateSubmitErr(String),
     /// Fetch escrows the signing account owns or receives (Wallet escrow composer).
     RefreshAccountEscrows,
     XrplAccountEscrows(Vec<EscrowRow>),
     /// Queue EscrowFinish / EscrowCancel sign+submit from Wallet composer (poll task).
     EscrowCloseSubmit(EscrowCloseSubmitParams),
     EscrowCloseSubmitOk(String),
-    EscrowCloseSubmitErr(String),
     /// Queue AMMDeposit / AMMWithdraw sign+submit from Wallet composer (poll task).
     AmmDepositSubmit(AmmDepositSubmitParams),
     AmmWithdrawSubmit(AmmWithdrawSubmitParams),
     AmmSubmitOk(String),
-    AmmSubmitErr(String),
     /// Queue AccountDelete sign+submit from Wallet composer (poll task; after typing DELETE).
     AccountDeleteSubmit(AccountDeleteSubmitParams),
     AccountDeleteSubmitOk(String),
-    AccountDeleteSubmitErr(String),
     /// Queue any spec'd transaction (`xrpl::txspec`) sign+submit from the Wallet composer.
     GenericTxSubmit(GenericTxSubmitParams),
     GenericTxSubmitOk(String),
-    GenericTxSubmitErr(String),
     /// Assets tab `x`: start an NFTokenBurn for the selected NFT.
     NftBurnStart,
     /// Open the Wallet "Transaction" composer for `tx_type`, prefilled with `fields`.
@@ -195,22 +184,26 @@ pub enum Action {
     /// Queue OfferCreate sign+submit from Wallet form (poll task).
     OfferCreateSubmit(OfferCreateSubmitParams),
     OfferCreateSubmitOk(String),
-    OfferCreateSubmitErr(String),
     /// Fetch the signing account's open offers (Wallet OfferCancel composer).
     RefreshAccountOffers,
     XrplAccountOffers(Vec<AccountOfferRow>),
     /// Queue OfferCancel sign+submit from Wallet composer (poll task).
     OfferCancelSubmit(OfferCancelSubmitParams),
     OfferCancelSubmitOk(String),
-    OfferCancelSubmitErr(String),
     /// Queue TrustSet sign+submit from Wallet form (poll task).
     TrustSetSubmit(TrustSetSubmitParams),
     TrustSetSubmitOk(String),
-    TrustSetSubmitErr(String),
     /// Request local key generation (Wallet tab, `g`).
     GenerateWalletKeys,
     GenerateWalletKeysOk(GeneratedWalletKeys),
-    GenerateWalletKeysErr(String),
+    /// A submit (or key generation) failed; `label` names the transaction in the Wallet flash.
+    #[serde(skip)]
+    SubmitErr {
+        // Field-level skip too: without it serde's derive demands `'de: 'static`.
+        #[serde(skip_deserializing)]
+        label: &'static str,
+        msg: String,
+    },
     /// Toggle transaction detail overlay in TxHistory panel.
     TxDetailToggle,
 }

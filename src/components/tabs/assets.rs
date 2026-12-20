@@ -1,8 +1,6 @@
-use std::sync::Arc;
-
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Rect, Size},
+    layout::{Constraint, Layout, Rect},
 };
 
 use crate::{
@@ -12,7 +10,6 @@ use crate::{
         panels::ledger_objects::{LedgerObjectFilter, LedgerObjectsPanel},
         tabs::nft::NftTab,
     },
-    config::Config,
 };
 
 pub struct AssetsTab {
@@ -50,48 +47,21 @@ impl AssetsTab {
 }
 
 impl Component for AssetsTab {
-    fn init(&mut self, area: Size) -> color_eyre::Result<()> {
-        self.nft.init(area)?;
-        Ok(())
+    fn init(&mut self) -> color_eyre::Result<()> {
+        self.nft.init()
     }
 
     fn register_action_handler(
         &mut self,
         action_tx: tokio::sync::mpsc::UnboundedSender<Action>,
     ) -> color_eyre::Result<()> {
-        self.action_tx = Some(action_tx.clone());
-        self.nft.register_action_handler(action_tx.clone())?;
-        self.objects.register_action_handler(action_tx.clone())?;
-        self.pay.register_action_handler(action_tx.clone())?;
-        self.escrow.register_action_handler(action_tx)?;
-        Ok(())
-    }
-
-    fn register_config_handler(&mut self, config: Arc<Config>) -> color_eyre::Result<()> {
-        self.nft.register_config_handler(Arc::clone(&config))?;
-        self.objects.register_config_handler(Arc::clone(&config))?;
-        self.pay.register_config_handler(Arc::clone(&config))?;
-        self.escrow.register_config_handler(config)?;
+        self.action_tx = Some(action_tx);
         Ok(())
     }
 
     fn update(&mut self, action: &Action) -> color_eyre::Result<Option<Action>> {
-        match action {
-            Action::FocusNext => {
-                self.focus_index = (self.focus_index + 1) % 4;
-                self.update_focus();
-            }
-            Action::FocusPrev => {
-                self.focus_index = (self.focus_index + 3) % 4;
-                self.update_focus();
-            }
-            Action::FocusAt(x, y) => {
-                if let Some(i) = crate::components::area_at(&self.areas, *x, *y) {
-                    self.focus_index = i;
-                    self.update_focus();
-                }
-            }
-            _ => {}
+        if crate::components::cycle_focus(action, &mut self.focus_index, 4, &self.areas) {
+            self.update_focus();
         }
 
         let tx = self.action_tx.as_ref();

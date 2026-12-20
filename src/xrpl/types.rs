@@ -29,36 +29,13 @@ pub(crate) fn unix_now_secs() -> u64 {
 /// TxHistory panel and TxDetail overlay). **NEVER mutate** shared `ArcValue` via
 /// `Arc::make_mut` — clone the inner value first if modification is needed.
 /// Invariant I-10 (`docs/security.md`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 pub struct ArcValue(pub Arc<serde_json::Value>);
 
 impl ArcValue {
     pub fn new(v: serde_json::Value) -> Self {
         Self(Arc::new(v))
-    }
-}
-
-impl Default for ArcValue {
-    fn default() -> Self {
-        Self(Arc::new(serde_json::Value::Null))
-    }
-}
-
-impl serde::Serialize for ArcValue {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        self.0.serialize(serializer)
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for ArcValue {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        serde_json::Value::deserialize(deserializer).map(|v| Self(Arc::new(v)))
     }
 }
 
@@ -210,8 +187,6 @@ pub struct SimulateResult {
     pub engine_result_message: String,
     /// Ledger index used for the simulation.
     pub ledger_index: u32,
-    /// Transaction metadata (present for tesSUCCESS and some tec codes).
-    pub meta: Option<serde_json::Value>,
 }
 
 /// Display row for Path-Find panel (built from `ripple_path_find` alternatives).
@@ -245,12 +220,8 @@ pub struct PathAlternative {
 pub struct RipplePathFindResult {
     /// All available path alternatives.
     pub alternatives: Vec<PathAlternative>,
-    /// The destination account (echoed from request).
-    pub destination_account: String,
     /// The destination amount object (echoed from request).
     pub destination_amount: serde_json::Value,
-    /// The source account that would send the payment.
-    pub source_account: String,
 }
 
 /// Key generation result (local via `signing::generate_wallet_keys_local`).
@@ -383,7 +354,7 @@ pub fn asset_display_name(asset: &str) -> String {
     }
 }
 
-/// Price statistics subset (entire_set or trimmed_set).
+/// Price statistics (`entire_set`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PriceStats {
     pub mean: String,
@@ -395,7 +366,6 @@ pub struct PriceStats {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AggregatePrice {
     pub entire_set: PriceStats,
-    pub trimmed_set: Option<PriceStats>,
     #[serde(rename = "time")]
     pub time_unix_secs: u64,
     pub base_asset: String,

@@ -1,30 +1,8 @@
 //! Display formatters: digit grouping, XRP formatting, text truncation, and local timestamps.
 
-/// Thousands-separated decimal for an unsigned integer (single `String` allocation).
-pub fn group_digits_u64(mut n: u64) -> String {
-    if n == 0 {
-        return String::from("0");
-    }
-    let mut buf = [0u8; 32];
-    let mut i = buf.len();
-    let mut group = 0u8;
-    loop {
-        if group == 3 {
-            i -= 1;
-            buf[i] = b',';
-            group = 0;
-        }
-        i -= 1;
-        buf[i] = b'0' + (n % 10) as u8;
-        n /= 10;
-        group += 1;
-        if n == 0 {
-            break;
-        }
-    }
-    std::str::from_utf8(&buf[i..])
-        .expect("ledger/digits ASCII")
-        .to_string()
+/// Thousands-separated decimal for an unsigned integer.
+pub fn group_digits_u64(n: u64) -> String {
+    group_digits(&n.to_string())
 }
 
 /// Insert thousands separators into the integer part of a numeric string.

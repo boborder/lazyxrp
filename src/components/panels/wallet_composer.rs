@@ -673,36 +673,54 @@ impl WalletPanel {
             _ => (String::new(), String::new()),
         };
         let Some(info) = &self.fxrp_direct_mint else {
-            return Action::FxrpDirectMintPaymentSubmitErr("Core Vault not loaded yet".into());
+            return Action::SubmitErr {
+                label: "FXRP Mint",
+                msg: "Core Vault not loaded yet".into(),
+            };
         };
         if snapshot_stale(self.fxrp_direct_mint_at) {
-            return Action::FxrpDirectMintPaymentSubmitErr(SNAPSHOT_STALE.into());
+            return Action::SubmitErr {
+                label: "FXRP Mint",
+                msg: SNAPSHOT_STALE.into(),
+            };
         }
         if info.minting_paused == Some(true) || info.emergency_pause_level.is_some_and(|l| l > 0) {
-            return Action::FxrpDirectMintPaymentSubmitErr(
-                "FXRP minting is paused on Flare (mintingPaused / emergency pause); not sending XRP to the Core Vault".into(),
-            );
+            return Action::SubmitErr { label: "FXRP Mint", msg: "FXRP minting is paused on Flare (mintingPaused / emergency pause); not sending XRP to the Core Vault".into() };
         }
         if amount_xrp.trim().is_empty() {
-            return Action::FxrpDirectMintPaymentSubmitErr("amount required".into());
+            return Action::SubmitErr {
+                label: "FXRP Mint",
+                msg: "amount required".into(),
+            };
         }
         let drops = match crate::xrpl::xrp_to_drops(amount_xrp.trim()) {
             Ok(d) => d,
-            Err(e) => return Action::FxrpDirectMintPaymentSubmitErr(format!("amount: {e}")),
+            Err(e) => {
+                return Action::SubmitErr {
+                    label: "FXRP Mint",
+                    msg: format!("amount: {e}"),
+                };
+            }
         };
         if let Some(limits) = &info.limits
             && crate::flare::classify_mint(u128::from(drops), limits)
                 == crate::flare::MintClass::CapExceeded
         {
-            return Action::FxrpDirectMintPaymentSubmitErr(format!(
-                "{}; the XRP would sit in the Core Vault until the cap has room",
-                crate::flare::MintClass::CapExceeded
-            ));
+            return Action::SubmitErr {
+                label: "FXRP Mint",
+                msg: format!(
+                    "{}; the XRP would sit in the Core Vault until the cap has room",
+                    crate::flare::MintClass::CapExceeded
+                ),
+            };
         }
         if let Err(e) =
             crate::signing::normalize_evm_address_hex("Flare recipient", &flare_recipient)
         {
-            return Action::FxrpDirectMintPaymentSubmitErr(format!("{e}"));
+            return Action::SubmitErr {
+                label: "FXRP Mint",
+                msg: format!("{e}"),
+            };
         }
         Action::FxrpDirectMintPaymentSubmit(FxrpDirectMintPaymentParams {
             core_vault_xrpl: info.core_vault_xrpl.clone(),
@@ -730,7 +748,10 @@ impl WalletPanel {
             _ => String::new(),
         };
         if proof_json.trim().is_empty() {
-            return Action::FxrpExecuteDirectMintSubmitErr("proof_json required".into());
+            return Action::SubmitErr {
+                label: "FXRP Execute",
+                msg: "proof_json required".into(),
+            };
         }
         Action::FxrpExecuteDirectMintSubmit(FxrpExecuteDirectMintParams {
             proof_json,
@@ -756,9 +777,12 @@ impl WalletPanel {
     }
 
     /// Validate the Smart Account form against the last read and queue the instruction Payment.
-    /// Failures come back as `SmartAccountInstructionSubmitErr` (flash), never as a Payment.
+    /// Failures come back as `SubmitErr` ("Smart Account") (flash), never as a Payment.
     pub(super) fn queue_submit_smart_account(&self) -> Action {
-        let err = Action::SmartAccountInstructionSubmitErr;
+        let err = |msg| Action::SubmitErr {
+            label: "Smart Account",
+            msg,
+        };
         let Some(ComposerPhase::SmartAccount {
             redeem,
             recipient,

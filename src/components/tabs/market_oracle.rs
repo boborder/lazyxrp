@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -14,7 +12,7 @@ use crate::{
             path_find::PathFindPanel, trust_lines::TrustLinesPanel,
         },
     },
-    config::{Config, FlareDisplay},
+    config::FlareDisplay,
 };
 
 pub struct MarketOracleTab {
@@ -79,43 +77,14 @@ impl Component for MarketOracleTab {
         &mut self,
         action_tx: tokio::sync::mpsc::UnboundedSender<Action>,
     ) -> color_eyre::Result<()> {
-        self.action_tx = Some(action_tx.clone());
-        self.book.register_action_handler(action_tx.clone())?;
-        self.path.register_action_handler(action_tx.clone())?;
-        self.amm.register_action_handler(action_tx.clone())?;
-        self.trust.register_action_handler(action_tx.clone())?;
-        self.ftso.register_action_handler(action_tx.clone())?;
-        self.oracle.register_action_handler(action_tx)?;
-        Ok(())
-    }
-
-    fn register_config_handler(&mut self, config: Arc<Config>) -> color_eyre::Result<()> {
-        self.book.register_config_handler(Arc::clone(&config))?;
-        self.path.register_config_handler(Arc::clone(&config))?;
-        self.amm.register_config_handler(Arc::clone(&config))?;
-        self.trust.register_config_handler(Arc::clone(&config))?;
-        self.ftso.register_config_handler(Arc::clone(&config))?;
-        self.oracle.register_config_handler(config)?;
+        self.action_tx = Some(action_tx);
         Ok(())
     }
 
     fn update(&mut self, action: &Action) -> color_eyre::Result<Option<Action>> {
-        match action {
-            Action::FocusNext => {
-                self.focus_index = (self.focus_index + 1) % self.panel_count();
-                self.update_focus();
-            }
-            Action::FocusPrev => {
-                self.focus_index = (self.focus_index + self.panel_count() - 1) % self.panel_count();
-                self.update_focus();
-            }
-            Action::FocusAt(x, y) => {
-                if let Some(i) = crate::components::area_at(&self.areas, *x, *y) {
-                    self.focus_index = i;
-                    self.update_focus();
-                }
-            }
-            _ => {}
+        let n = self.panel_count();
+        if crate::components::cycle_focus(action, &mut self.focus_index, n, &self.areas) {
+            self.update_focus();
         }
 
         let tx = self.action_tx.as_ref();

@@ -188,7 +188,7 @@ fn smart_account_lines(smart: &SmartAccountInfo) -> Vec<Line<'static>> {
     ];
     for v in &smart.vaults {
         let kind = crate::cli::VaultProtocol::from_kind(v.kind)
-            .map_or_else(|| format!("type {}", v.kind), |p| p.name().to_string());
+            .map_or_else(|| format!("type {}", v.kind), |p| format!("{p:?}"));
         let held = v.assets.map_or_else(
             || format!("{} shares", v.shares),
             |a| format!("{} FXRP", format_token_units(a, smart.fxrp_decimals)),

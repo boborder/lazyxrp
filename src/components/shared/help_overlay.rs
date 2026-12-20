@@ -5,8 +5,7 @@ use ratatui::{
     widgets::{Clear, Paragraph, Row, Table},
 };
 
-use crate::action::Action;
-use crate::components::{Component, shared::theme};
+use crate::components::shared::theme;
 
 const BINDINGS: &[(&str, &str)] = &[
     ("q / Ctrl-c / Ctrl-d", "Quit"),
@@ -37,56 +36,47 @@ const BINDINGS: &[(&str, &str)] = &[
     ("?", "Toggle this help"),
 ];
 
-pub struct HelpOverlay;
+/// Centered keybinding table drawn over `area`.
+pub fn draw_help(frame: &mut Frame, area: Rect) {
+    let popup_w = 86u16.min(area.width.saturating_sub(4));
+    let popup_h = (BINDINGS.len() as u16 + 4).min(area.height.saturating_sub(2));
+    let popup_x = area.x + (area.width.saturating_sub(popup_w)) / 2;
+    let popup_y = area.y + (area.height.saturating_sub(popup_h)) / 2;
+    let popup_area = Rect::new(popup_x, popup_y, popup_w, popup_h);
 
-impl Component for HelpOverlay {
-    fn update(&mut self, _action: &Action) -> color_eyre::Result<Option<Action>> {
-        Ok(None)
-    }
+    frame.render_widget(Clear, popup_area);
 
-    fn draw(&mut self, frame: &mut Frame, area: Rect) -> color_eyre::Result<()> {
-        let popup_w = 86u16.min(area.width.saturating_sub(4));
-        let popup_h = (BINDINGS.len() as u16 + 4).min(area.height.saturating_sub(2));
-        let popup_x = area.x + (area.width.saturating_sub(popup_w)) / 2;
-        let popup_y = area.y + (area.height.saturating_sub(popup_h)) / 2;
-        let popup_area = Rect::new(popup_x, popup_y, popup_w, popup_h);
+    let block = theme::panel_block("Keybindings", true);
+    let inner = block.inner(popup_area);
+    frame.render_widget(block, popup_area);
 
-        frame.render_widget(Clear, popup_area);
+    let [header_area, table_area, footer_area] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(0),
+        Constraint::Length(1),
+    ])
+    .areas(inner);
 
-        let block = theme::panel_block("Keybindings", true);
-        let inner = block.inner(popup_area);
-        frame.render_widget(block, popup_area);
+    let header = Paragraph::new(Line::from(vec![
+        Span::styled("Key", theme::header_row_style()),
+        Span::raw("                      "),
+        Span::styled("Action", theme::header_row_style()),
+    ]));
+    frame.render_widget(header, header_area);
 
-        let [header_area, table_area, footer_area] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Min(0),
-            Constraint::Length(1),
+    let rows = BINDINGS.iter().map(|(k, v)| {
+        Row::new(vec![
+            Span::styled(*k, theme::accent_style().bold()),
+            Span::raw(*v),
         ])
-        .areas(inner);
+    });
+    let table = Table::new(rows, [Constraint::Length(24), Constraint::Min(0)]);
+    frame.render_widget(table, table_area);
 
-        let header = Paragraph::new(Line::from(vec![
-            Span::styled("Key", theme::header_row_style()),
-            Span::raw("                      "),
-            Span::styled("Action", theme::header_row_style()),
-        ]));
-        frame.render_widget(header, header_area);
-
-        let rows = BINDINGS.iter().map(|(k, v)| {
-            Row::new(vec![
-                Span::styled(*k, theme::accent_style().bold()),
-                Span::raw(*v),
-            ])
-        });
-        let table = Table::new(rows, [Constraint::Length(24), Constraint::Min(0)]);
-        frame.render_widget(table, table_area);
-
-        let footer = Paragraph::new("press ? or Esc to close")
-            .alignment(Alignment::Center)
-            .style(theme::dim_style().dim());
-        frame.render_widget(footer, footer_area);
-
-        Ok(())
-    }
+    let footer = Paragraph::new("press ? or Esc to close")
+        .alignment(Alignment::Center)
+        .style(theme::dim_style().dim());
+    frame.render_widget(footer, footer_area);
 }
 
 #[cfg(test)]
@@ -95,9 +85,7 @@ mod tests {
 
     #[test]
     fn help_overlay_renders_all_bindings_without_truncation_on_90_cols() {
-        let mut overlay = HelpOverlay;
-        let out =
-            crate::test_support::render_to_string(90, 24, |f| overlay.draw(f, f.area()).unwrap());
+        let out = crate::test_support::render_to_string(90, 24, |f| draw_help(f, f.area()));
         for (key, desc) in BINDINGS {
             assert!(out.contains(key), "missing key `{key}` in:\n{out}");
             assert!(out.contains(desc), "missing action `{desc}` in:\n{out}");

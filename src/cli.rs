@@ -431,14 +431,6 @@ impl VaultProtocol {
         }
     }
 
-    #[must_use]
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Firelight => "Firelight",
-            Self::Upshift => "Upshift",
-        }
-    }
-
     /// Smart Account instruction id: type nibble (`kind()`) + command nibble
     /// (`1` deposit, `2` redeem, `3` claim).
     #[must_use]

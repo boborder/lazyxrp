@@ -80,14 +80,11 @@ pub(crate) fn parse_simulate_result(value: &Value) -> color_eyre::Result<Simulat
     if tx_json.get("LastLedgerSequence").is_none() && ledger_index > 0 {
         tx_json["LastLedgerSequence"] = Value::from(ledger_index.saturating_add(20));
     }
-    let meta = result.get("meta").cloned();
-
     Ok(SimulateResult {
         tx_json,
         engine_result,
         engine_result_message,
         ledger_index,
-        meta,
     })
 }
 
@@ -136,18 +133,14 @@ pub(crate) fn parse_ripple_path_find(value: &Value) -> color_eyre::Result<Ripple
         })
         .unwrap_or_default();
 
-    let destination_account = json_str(value, &["result", "destination_account"]).to_string();
     let destination_amount = result
         .get("destination_amount")
         .cloned()
         .unwrap_or(Value::Null);
-    let source_account = json_str(value, &["result", "source_account"]).to_string();
 
     Ok(RipplePathFindResult {
         alternatives,
-        destination_account,
         destination_amount,
-        source_account,
     })
 }
 
@@ -158,12 +151,10 @@ pub(crate) fn parse_aggregate_price_value(value: &Value) -> color_eyre::Result<A
         .get("entire_set")
         .ok_or_else(|| color_eyre::eyre::eyre!("get_aggregate_price: missing entire_set"))?;
     let entire = parse_price_stats(entire_set);
-    let trimmed_set = result.get("trimmed_set").map(parse_price_stats);
     let time = result.get("time").and_then(Value::as_u64).unwrap_or(0);
 
     Ok(AggregatePrice {
         entire_set: entire,
-        trimmed_set,
         time_unix_secs: time,
         base_asset: String::new(),
         quote_asset: String::new(),
@@ -1294,10 +1285,6 @@ mod tests {
         let sim = parse_simulate_result(&value).expect("simulate should parse");
         assert_eq!(sim.engine_result, "tesSUCCESS");
         assert_eq!(sim.ledger_index, 3);
-        assert_eq!(
-            sim.meta.as_ref().and_then(|m| m.get("TransactionResult")),
-            Some(&json!("tesSUCCESS"))
-        );
         assert_eq!(sim.tx_json["Fee"], "10");
         assert_eq!(sim.tx_json["Sequence"], 360);
 
@@ -1313,7 +1300,6 @@ mod tests {
         let sim = parse_simulate_result(&no_meta).expect("ter result should still parse");
         assert_eq!(sim.engine_result, "terNO_LINE");
         assert_eq!(sim.ledger_index, 5);
-        assert!(sim.meta.is_none());
 
         let missing = json!({"result": {"engine_result": "tesSUCCESS"}});
         let err = parse_simulate_result(&missing).expect_err("missing tx_json should fail");
@@ -1494,14 +1480,6 @@ mod tests {
         });
         let paths = parse_ripple_path_find(&value).expect("path find should parse");
         assert_eq!(paths.alternatives.len(), 1);
-        assert_eq!(
-            paths.destination_account,
-            "rDest11111111111111111111111111111111"
-        );
-        assert_eq!(
-            paths.source_account,
-            "rSrc111111111111111111111111111111111"
-        );
         let alt = &paths.alternatives[0];
         assert_eq!(alt.source_amount["value"], "105.5");
 
@@ -1557,8 +1535,6 @@ mod tests {
         assert_eq!(price.entire_set.mean, "0.5234");
         assert_eq!(price.entire_set.size, 3);
         assert_eq!(price.entire_set.standard_deviation, "0.0012");
-        assert_eq!(price.trimmed_set.as_ref().unwrap().mean, "0.5233");
-        assert_eq!(price.trimmed_set.as_ref().unwrap().size, 2);
         assert_eq!(price.time_unix_secs, 1715779200);
 
         let no_trim = json!({
@@ -1573,7 +1549,6 @@ mod tests {
         });
         let price = parse_aggregate_price_value(&no_trim).expect("should parse without trim");
         assert_eq!(price.entire_set.mean, "1.0");
-        assert!(price.trimmed_set.is_none());
         assert_eq!(price.time_unix_secs, 0);
     }
 }

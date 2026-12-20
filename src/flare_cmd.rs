@@ -559,9 +559,8 @@ pub async fn ensure_vault_registered(
     match found {
         None => color_eyre::eyre::bail!("vault {vault_id} is not registered"),
         Some(((_, _), t)) if *t != protocol.kind() => color_eyre::eyre::bail!(
-            "vault {vault_id} is type {t}, not {} ({})",
+            "vault {vault_id} is type {t}, not {} ({protocol:?})",
             protocol.kind(),
-            protocol.name()
         ),
         Some(((_, addr), _)) => Ok(*addr),
     }

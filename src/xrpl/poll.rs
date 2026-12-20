@@ -43,41 +43,6 @@ pub(crate) const TAB_ACCOUNT: usize = 1;
 pub(crate) const TAB_MARKET: usize = 2;
 pub(crate) const TAB_ASSETS: usize = 3;
 
-#[must_use]
-pub(crate) fn should_poll_market_book(active_tab: usize) -> bool {
-    active_tab == TAB_MARKET
-}
-
-#[must_use]
-pub(crate) fn should_poll_asset_panels(active_tab: usize) -> bool {
-    active_tab == TAB_ASSETS
-}
-
-/// The Trust Lines panel lives on the Market tab.
-#[must_use]
-pub(crate) fn should_poll_trust_lines(active_tab: usize) -> bool {
-    active_tab == TAB_MARKET
-}
-
-#[must_use]
-pub(crate) fn should_poll_account_panels(active_tab: usize) -> bool {
-    active_tab == TAB_ACCOUNT
-}
-
-pub(crate) fn drain_poll_trigger_burst(rx: &mut UnboundedReceiver<()>) {
-    while rx.try_recv().is_ok() {}
-}
-
-pub(crate) fn should_skip_poll_trigger(last_poll: Option<Instant>) -> bool {
-    last_poll.is_some_and(|last| last.elapsed() < MIN_POLL_INTERVAL)
-}
-
-/// True while a failed-poll backoff window is still open.
-/// Kept outside `select!` arms so cancel / PollCommand stay responsive (unlike sleeping in-arm).
-pub(crate) fn is_backoff_active(backoff_until: Option<Instant>) -> bool {
-    backoff_until.is_some_and(|until| Instant::now() < until)
-}
-
 /// Failed-poll backoff: the escalating delay and the instant its window closes.
 /// The XRPL poll and the Flare batch each keep their own, on the same schedule.
 #[derive(Default)]
@@ -99,8 +64,12 @@ impl Backoff {
     }
 
     fn is_active(&self) -> bool {
-        is_backoff_active(self.until)
+        self.until.is_some_and(|until| Instant::now() < until)
     }
+}
+
+fn drain_poll_trigger_burst(rx: &mut UnboundedReceiver<()>) {
+    while rx.try_recv().is_ok() {}
 }
 
 pub(crate) fn action_from_account_tx_result(
@@ -219,10 +188,10 @@ async fn poll_xrpl(inputs: &PollBatchInputs<'_>, action_tx: &UnboundedSender<Act
         active_tab,
         ..
     } = *inputs;
-    let skip_market = !should_poll_market_book(active_tab);
-    let skip_account_tx = skip_account_tx || !should_poll_account_panels(active_tab);
-    let skip_assets = !should_poll_asset_panels(active_tab);
-    let skip_lines = !should_poll_trust_lines(active_tab);
+    let skip_market = active_tab != TAB_MARKET;
+    let skip_account_tx = skip_account_tx || active_tab != TAB_ACCOUNT;
+    let skip_assets = active_tab != TAB_ASSETS;
+    let skip_lines = active_tab != TAB_MARKET;
     let dest_amount = (!skip_market).then(|| book_pair.path_find_destination_amount_preview());
     let (
         server_info_result,
@@ -605,7 +574,7 @@ async fn execute_scheduled_poll(
     let include_tx_history = seed_address == Some(inputs.watch_address);
     let wallet_fut = async {
         match seed_address {
-            Some(addr) if should_poll_account_panels(active_tab) => {
+            Some(addr) if active_tab == TAB_ACCOUNT => {
                 poll_wallet_overview(rpc, addr, include_tx_history, action_tx).await
             }
             _ => false,
@@ -622,27 +591,64 @@ async fn execute_scheduled_poll(
 /// different network than the user saw: refuse it with the command's own error (nothing signed).
 fn stale_write_refusal(cmd: &PollCommand, active: Network) -> Option<Action> {
     let (composed, err): (Network, fn(String) -> Action) = match cmd {
-        PollCommand::AccountSetSubmit(p) => (p.network, Action::AccountSetSubmitErr),
-        PollCommand::PaymentSubmit(p) => (p.network, Action::PaymentSubmitErr),
-        PollCommand::FxrpDirectMintPayment(p) => {
-            (p.network, Action::FxrpDirectMintPaymentSubmitErr)
+        PollCommand::AccountSetSubmit(p) => (p.network, |msg| Action::SubmitErr {
+            label: "AccountSet",
+            msg,
+        }),
+        PollCommand::PaymentSubmit(p) => (p.network, |msg| Action::SubmitErr {
+            label: "Payment",
+            msg,
+        }),
+        PollCommand::FxrpDirectMintPayment(p) => (p.network, |msg| Action::SubmitErr {
+            label: "FXRP Mint",
+            msg,
+        }),
+        PollCommand::FxrpExecuteDirectMint(p) => (p.network, |msg| Action::SubmitErr {
+            label: "FXRP Execute",
+            msg,
+        }),
+        PollCommand::SmartAccountInstruction(p) => (p.network, |msg| Action::SubmitErr {
+            label: "Smart Account",
+            msg,
+        }),
+        PollCommand::SetRegularKeySubmit(p) => (p.network, |msg| Action::SubmitErr {
+            label: "SetRegularKey",
+            msg,
+        }),
+        PollCommand::EscrowCreateSubmit(p) => (p.network, |msg| Action::SubmitErr {
+            label: "EscrowCreate",
+            msg,
+        }),
+        PollCommand::EscrowCloseSubmit(p) => (p.network, |msg| Action::SubmitErr {
+            label: "Escrow",
+            msg,
+        }),
+        PollCommand::AmmDepositSubmit(p) => {
+            (p.network, |msg| Action::SubmitErr { label: "AMM", msg })
         }
-        PollCommand::FxrpExecuteDirectMint(p) => {
-            (p.network, Action::FxrpExecuteDirectMintSubmitErr)
+        PollCommand::AmmWithdrawSubmit(p) => {
+            (p.network, |msg| Action::SubmitErr { label: "AMM", msg })
         }
-        PollCommand::SmartAccountInstruction(p) => {
-            (p.network, Action::SmartAccountInstructionSubmitErr)
-        }
-        PollCommand::SetRegularKeySubmit(p) => (p.network, Action::SetRegularKeySubmitErr),
-        PollCommand::EscrowCreateSubmit(p) => (p.network, Action::EscrowCreateSubmitErr),
-        PollCommand::EscrowCloseSubmit(p) => (p.network, Action::EscrowCloseSubmitErr),
-        PollCommand::AmmDepositSubmit(p) => (p.network, Action::AmmSubmitErr),
-        PollCommand::AmmWithdrawSubmit(p) => (p.network, Action::AmmSubmitErr),
-        PollCommand::AccountDeleteSubmit(p) => (p.network, Action::AccountDeleteSubmitErr),
-        PollCommand::GenericTx(p) => (p.network, Action::GenericTxSubmitErr),
-        PollCommand::OfferCreateSubmit(p) => (p.network, Action::OfferCreateSubmitErr),
-        PollCommand::OfferCancelSubmit(p) => (p.network, Action::OfferCancelSubmitErr),
-        PollCommand::TrustSetSubmit(p) => (p.network, Action::TrustSetSubmitErr),
+        PollCommand::AccountDeleteSubmit(p) => (p.network, |msg| Action::SubmitErr {
+            label: "AccountDelete",
+            msg,
+        }),
+        PollCommand::GenericTx(p) => (p.network, |msg| Action::SubmitErr {
+            label: "Transaction",
+            msg,
+        }),
+        PollCommand::OfferCreateSubmit(p) => (p.network, |msg| Action::SubmitErr {
+            label: "OfferCreate",
+            msg,
+        }),
+        PollCommand::OfferCancelSubmit(p) => (p.network, |msg| Action::SubmitErr {
+            label: "OfferCancel",
+            msg,
+        }),
+        PollCommand::TrustSetSubmit(p) => (p.network, |msg| Action::SubmitErr {
+            label: "TrustSet",
+            msg,
+        }),
         _ => return None,
     };
     (composed != active).then(|| {
@@ -876,7 +882,7 @@ async fn drive_poll_loop(
             }
             Some(()) = poll_trigger_rx.recv() => {
                 drain_poll_trigger_burst(&mut poll_trigger_rx);
-                if backoff.is_active() || should_skip_poll_trigger(last_poll) {
+                if backoff.is_active() || last_poll.is_some_and(|last| last.elapsed() < MIN_POLL_INTERVAL) {
                     continue;
                 }
                 scheduled_poll!();
@@ -1012,7 +1018,10 @@ async fn run_command(
         PollCommand::GenerateWalletKeys => {
             let action = match crate::signing::generate_wallet_keys_local() {
                 Ok(result) => Action::GenerateWalletKeysOk(result),
-                Err(e) => Action::GenerateWalletKeysErr(format!("{e}")),
+                Err(e) => Action::SubmitErr {
+                    label: "Keygen",
+                    msg: format!("{e}"),
+                },
             };
             send_action(action_tx, action);
         }
@@ -1100,7 +1109,13 @@ async fn run_fxrp_direct_mint_payment(
     };
     match fresh {
         Err(e) => {
-            send_action(action_tx, Action::FxrpDirectMintPaymentSubmitErr(e));
+            send_action(
+                action_tx,
+                Action::SubmitErr {
+                    label: "FXRP Mint",
+                    msg: e,
+                },
+            );
         }
         Ok(()) => {
             submit_fxrp_direct_mint_payment(
@@ -1145,7 +1160,13 @@ async fn poll_smart_account_instruction(
     };
     match fresh {
         Err(e) => {
-            send_action(action_tx, Action::SmartAccountInstructionSubmitErr(e));
+            send_action(
+                action_tx,
+                Action::SubmitErr {
+                    label: "Smart Account",
+                    msg: e,
+                },
+            );
         }
         Ok(()) => {
             submit_smart_account_instruction(
@@ -1170,6 +1191,18 @@ mod tests {
 
     use super::*;
 
+    /// TC-087: poll trigger burst drain
+    #[test]
+    fn drain_poll_trigger_burst_coalesces_pending_triggers() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        for _ in 0..3 {
+            tx.send(()).expect("send trigger");
+        }
+        assert!(rx.try_recv().is_ok());
+        drain_poll_trigger_burst(&mut rx);
+        assert!(rx.try_recv().is_err());
+    }
+
     /// TC-350: stale write refused after network switch. A write composed on one network is
     /// refused (nothing signed) when another is active at dequeue; the refusal is the command's
     /// own error action. Reads pass.
@@ -1186,7 +1219,7 @@ mod tests {
         assert!(stale_write_refusal(&cancel(Network::Testnet), Network::Testnet).is_none());
         assert!(matches!(
             stale_write_refusal(&cancel(Network::Testnet), Network::Mainnet),
-            Some(Action::OfferCancelSubmitErr(m)) if m.contains("TESTNET") && m.contains("MAINNET")
+            Some(Action::SubmitErr { label: "OfferCancel", msg: m }) if m.contains("TESTNET") && m.contains("MAINNET")
         ));
         let execute = PollCommand::FxrpExecuteDirectMint(FxrpExecuteDirectMintParams {
             proof_json: "{}".into(),
@@ -1195,7 +1228,10 @@ mod tests {
         });
         assert!(matches!(
             stale_write_refusal(&execute, Network::Testnet),
-            Some(Action::FxrpExecuteDirectMintSubmitErr(_))
+            Some(Action::SubmitErr {
+                label: "FXRP Execute",
+                msg: _
+            })
         ));
         assert!(stale_write_refusal(&PollCommand::Account, Network::Testnet).is_none());
     }
@@ -1296,93 +1332,6 @@ mod tests {
             Ok(true),
             "queued command starved by slow scheduled polls"
         );
-    }
-
-    /// TC-173: tab gates
-    /// Poll gates are tab-scoped: each predicate polls only on its own tab.
-    #[test]
-    fn should_poll_tab_gates() {
-        let cases = [
-            (
-                "account panels poll only on the account tab",
-                should_poll_account_panels as fn(usize) -> bool,
-                TAB_ACCOUNT,
-            ),
-            (
-                "market book polls only on the market tab",
-                should_poll_market_book as _,
-                TAB_MARKET,
-            ),
-            (
-                "asset panels poll only on the assets tab",
-                should_poll_asset_panels as _,
-                TAB_ASSETS,
-            ),
-            (
-                "trust lines poll on the market tab, where their panel is",
-                should_poll_trust_lines as _,
-                TAB_MARKET,
-            ),
-        ];
-        for (name, poll, on_tab) in cases {
-            for tab in [0, TAB_ACCOUNT, TAB_MARKET, TAB_ASSETS] {
-                assert_eq!(poll(tab), tab == on_tab, "{name}: tab {tab}");
-            }
-        }
-    }
-
-    /// TC-087: poll trigger burst drain
-    #[test]
-    fn drain_poll_trigger_burst_coalesces_pending_triggers() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        for _ in 0..3 {
-            tx.send(()).expect("send trigger");
-        }
-        assert!(rx.try_recv().is_ok());
-        drain_poll_trigger_burst(&mut rx);
-        assert!(rx.try_recv().is_err());
-    }
-
-    #[test]
-    fn should_skip_poll_trigger_after_min_interval() {
-        let cases: [(&str, Option<Instant>, bool); 3] = [
-            (
-                "recent poll within the min interval is skipped",
-                Some(Instant::now()),
-                true,
-            ),
-            ("no previous poll is never skipped", None, false),
-            (
-                "poll older than the min interval is allowed",
-                Some(Instant::now() - MIN_POLL_INTERVAL - Duration::from_millis(1)),
-                false,
-            ),
-        ];
-        for (name, last, expected) in cases {
-            assert_eq!(should_skip_poll_trigger(last), expected, "{name}");
-        }
-    }
-
-    /// deadline matrix: no window is inactive, a future deadline is active, a
-    /// past deadline has already expired.
-    #[test]
-    fn is_backoff_active_deadline_matrix() {
-        let cases: [(&str, Option<Instant>, bool); 3] = [
-            ("absent window is inactive", None, false),
-            (
-                "future deadline is active",
-                Some(Instant::now() + Duration::from_secs(30)),
-                true,
-            ),
-            (
-                "past deadline is expired",
-                Some(Instant::now() - Duration::from_millis(1)),
-                false,
-            ),
-        ];
-        for (name, deadline, expected) in cases {
-            assert_eq!(is_backoff_active(deadline), expected, "{name}");
-        }
     }
 
     /// Connectivity errors use typed variants; unrelated RPC failures stay generic.

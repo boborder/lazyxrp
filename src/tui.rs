@@ -24,7 +24,6 @@ use tracing::error;
 
 #[derive(Debug)]
 pub enum Event {
-    Error,
     Tick,
     Key(KeyEvent),
     Paste(String),
@@ -44,7 +43,7 @@ pub struct Tui {
 }
 
 impl Tui {
-    pub fn new() -> color_eyre::Result<Self> {
+    pub fn new(tick_rate: f64, mouse: bool) -> color_eyre::Result<Self> {
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         Ok(Self {
             terminal: ratatui::Terminal::new(Backend::new(stdout()))?,
@@ -52,19 +51,9 @@ impl Tui {
             cancellation_token: CancellationToken::new(),
             event_rx,
             event_tx,
-            tick_rate: 4.0,
-            mouse: false,
+            tick_rate,
+            mouse,
         })
-    }
-
-    pub fn tick_rate(mut self, tick_rate: f64) -> Self {
-        self.tick_rate = tick_rate;
-        self
-    }
-
-    pub fn mouse(mut self, mouse: bool) -> Self {
-        self.mouse = mouse;
-        self
     }
 
     pub fn start(&mut self) {
@@ -113,10 +102,9 @@ impl Tui {
                         _ => continue,
                     }
                     Some(Err(e)) => {
-                        // The variant carries no payload, so log the cause here; the app just
-                        // keeps running on the next event.
+                        // Log and keep running on the next event.
                         error!(?e, "terminal event stream error");
-                        Event::Error
+                        continue;
                     }
                     None => break,
                 },
@@ -129,20 +117,8 @@ impl Tui {
     }
 
     pub fn stop(&self) -> color_eyre::Result<()> {
-        self.cancel();
-        if self.task.is_finished() {
-            return Ok(());
-        }
-        // Avoid blocking an async runtime worker thread with a sleep loop.
-        // If we're outside tokio, it's safe to sleep briefly and wait.
-        if tokio::runtime::Handle::try_current().is_err() {
-            for _ in 0..50 {
-                if self.task.is_finished() {
-                    return Ok(());
-                }
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        }
+        // `Tui::new` spawns on tokio, so this always runs inside the runtime: abort, never sleep.
+        self.cancellation_token.cancel();
         if !self.task.is_finished() {
             self.task.abort();
         }
@@ -180,10 +156,6 @@ impl Tui {
             crossterm::terminal::disable_raw_mode()?;
         }
         Ok(())
-    }
-
-    pub fn cancel(&self) {
-        self.cancellation_token.cancel();
     }
 
     pub fn suspend(&mut self) -> color_eyre::Result<()> {

@@ -189,7 +189,6 @@ mod tests {
                     size: 3,
                     standard_deviation: "0.01".into(),
                 },
-                trimmed_set: None,
                 time_unix_secs: 1_700_000_000,
             }]))
             .unwrap();

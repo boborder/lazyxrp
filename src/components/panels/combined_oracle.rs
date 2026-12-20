@@ -91,10 +91,7 @@ impl Component for CombinedOraclePanel {
         &mut self,
         action_tx: tokio::sync::mpsc::UnboundedSender<Action>,
     ) -> color_eyre::Result<()> {
-        self.action_tx = Some(action_tx.clone());
-        self.oracle.register_action_handler(action_tx.clone())?;
-        self.ftso.register_action_handler(action_tx.clone())?;
-        self.fxrp.register_action_handler(action_tx)?;
+        self.action_tx = Some(action_tx);
         Ok(())
     }
 

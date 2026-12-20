@@ -1491,7 +1491,7 @@ mod tests {
         .await;
         assert!(matches!(
             rx.try_recv(),
-            Ok(Action::GenericTxSubmitErr(e)) if e.contains("must differ")
+            Ok(Action::SubmitErr { label: "Transaction", msg: e }) if e.contains("must differ")
         ));
 
         submit_generic_transaction(

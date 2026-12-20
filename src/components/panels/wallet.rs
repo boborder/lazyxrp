@@ -483,24 +483,10 @@ fn submit_shortcut(key: &KeyEvent, is_form_editing: bool) -> bool {
 }
 
 fn submit_err(action: &Action) -> Option<(&'static str, &String)> {
-    Some(match action {
-        Action::AccountSetSubmitErr(m) => ("AccountSet", m),
-        Action::PaymentSubmitErr(m) => ("Payment", m),
-        Action::SetRegularKeySubmitErr(m) => ("SetRegularKey", m),
-        Action::AccountDeleteSubmitErr(m) => ("AccountDelete", m),
-        Action::GenericTxSubmitErr(m) => ("Transaction", m),
-        Action::OfferCreateSubmitErr(m) => ("OfferCreate", m),
-        Action::OfferCancelSubmitErr(m) => ("OfferCancel", m),
-        Action::EscrowCreateSubmitErr(m) => ("EscrowCreate", m),
-        Action::EscrowCloseSubmitErr(m) => ("Escrow", m),
-        Action::AmmSubmitErr(m) => ("AMM", m),
-        Action::TrustSetSubmitErr(m) => ("TrustSet", m),
-        Action::FxrpDirectMintPaymentSubmitErr(m) => ("FXRP Mint", m),
-        Action::FxrpExecuteDirectMintSubmitErr(m) => ("FXRP Execute", m),
-        Action::SmartAccountInstructionSubmitErr(m) => ("Smart Account", m),
-        Action::GenerateWalletKeysErr(m) => ("Keygen", m),
-        _ => return None,
-    })
+    match action {
+        Action::SubmitErr { label, msg } => Some((label, msg)),
+        _ => None,
+    }
 }
 
 impl Component for WalletPanel {
@@ -520,7 +506,14 @@ impl Component for WalletPanel {
         let success = submit_success(action);
         let err = submit_err(action);
         if success.is_some()
-            || (err.is_some() && !matches!(action, Action::GenerateWalletKeysErr(_)))
+            || (err.is_some()
+                && !matches!(
+                    action,
+                    Action::SubmitErr {
+                        label: "Keygen",
+                        msg: _
+                    }
+                ))
         {
             self.pending_submit = None;
         }
@@ -1838,7 +1831,10 @@ mod tests {
             Some(SubmitFlash::Error(m)) if m.contains("already submitted")
         ));
         panel
-            .update(&Action::PaymentSubmitErr("tecX".into()))
+            .update(&Action::SubmitErr {
+                label: "Payment",
+                msg: "tecX".into(),
+            })
             .expect("result");
         assert!(matches!(
             panel.on_key_event(key('s')).expect("retry"),
@@ -2061,7 +2057,10 @@ mod tests {
             "different params also refused while pending"
         );
         panel
-            .update(&Action::AmmSubmitErr("tecX".into()))
+            .update(&Action::SubmitErr {
+                label: "AMM",
+                msg: "tecX".into(),
+            })
             .expect("result");
         assert!(
             matches!(submit(&mut panel), Some(Action::AmmDepositSubmit(_))),
@@ -2116,7 +2115,7 @@ mod tests {
         panel.smart_account_at = Instant::now().checked_sub(Duration::from_secs(3600));
         assert!(matches!(
             smart_account_submit(&mut panel, false, TO, "1"),
-            Action::SmartAccountInstructionSubmitErr(m) if m.contains("stale")
+            Action::SubmitErr { label: "Smart Account", msg: m } if m.contains("stale")
         ));
         panel
             .update(&Action::NetworkChange(Network::Testnet))
@@ -2124,7 +2123,10 @@ mod tests {
         assert!(panel.smart_account.is_none() && panel.fxrp_direct_mint.is_none());
         assert!(matches!(
             smart_account_submit(&mut panel, false, TO, "1"),
-            Action::SmartAccountInstructionSubmitErr(_)
+            Action::SubmitErr {
+                label: "Smart Account",
+                msg: _
+            }
         ));
     }
 
@@ -2379,9 +2381,10 @@ mod tests {
             Some(SubmitFlash::Error(m)) if m.contains("already submitted")
         ));
         panel
-            .update(&Action::GenericTxSubmitErr(
-                "simulate tecNO_PERMISSION".into(),
-            ))
+            .update(&Action::SubmitErr {
+                label: "Transaction",
+                msg: "simulate tecNO_PERMISSION".into(),
+            })
             .expect("err");
         assert!(matches!(
             &panel.submit_flash,
@@ -2790,7 +2793,10 @@ mod tests {
         const TO: &str = "0xf5488132432118596fa13800b68df4c0ff25131d";
         let mut panel = smart_account_panel();
         let err = |a: Action| match a {
-            Action::SmartAccountInstructionSubmitErr(m) => m,
+            Action::SubmitErr {
+                label: "Smart Account",
+                msg: m,
+            } => m,
             other => panic!("expected refusal, got {other:?}"),
         };
 
@@ -2915,7 +2921,10 @@ mod tests {
                 crate::xrpl::SmartAccountOp::Transfer { units, .. } => Ok(units),
                 other => panic!("expected transfer, got {other:?}"),
             },
-            Action::SmartAccountInstructionSubmitErr(m) => Err(m),
+            Action::SubmitErr {
+                label: "Smart Account",
+                msg: m,
+            } => Err(m),
             other => panic!("unexpected {other:?}"),
         };
 
@@ -3008,7 +3017,7 @@ mod tests {
             assert!(
                 matches!(
                     panel.queue_submit_fxrp_direct_mint(),
-                    Action::FxrpDirectMintPaymentSubmitErr(m) if m.contains("paused")
+                    Action::SubmitErr { label: "FXRP Mint", msg: m } if m.contains("paused")
                 ),
                 "{paused:?}/{level:?}"
             );
@@ -3056,13 +3065,13 @@ mod tests {
         set_amount(&mut panel, "10.000001");
         assert!(matches!(
             panel.queue_submit_fxrp_direct_mint(),
-            Action::FxrpDirectMintPaymentSubmitErr(m) if m.contains("cap")
+            Action::SubmitErr { label: "FXRP Mint", msg: m } if m.contains("cap")
         ));
         // Unparsable amount must not slip past the cap check to the poll task.
         set_amount(&mut panel, "1e9");
         assert!(matches!(
             panel.queue_submit_fxrp_direct_mint(),
-            Action::FxrpDirectMintPaymentSubmitErr(m) if m.starts_with("amount")
+            Action::SubmitErr { label: "FXRP Mint", msg: m } if m.starts_with("amount")
         ));
 
         // prefills own personal account only

@@ -18,8 +18,8 @@ use crate::{
     components::{
         Component,
         shared::{
-            fps::FpsCounter, help_overlay::HelpOverlay, splash::SplashScreen,
-            status_bar::StatusBar, theme,
+            fps::FpsCounter, help_overlay::draw_help, splash::SplashScreen, status_bar::StatusBar,
+            theme,
         },
         tabs::{
             account_wallet::AccountWalletTab, assets::AssetsTab, market_oracle::MarketOracleTab,
@@ -129,15 +129,10 @@ pub struct App {
     fps: FpsCounter,
     active_tab: usize,
     splash: Box<dyn Component>,
-    help: HelpOverlay,
     startup_done: bool,
     show_help: bool,
-    last_refresh_account: Option<Instant>,
-    last_refresh_book: Option<Instant>,
-    last_refresh_ledger_objects: Option<Instant>,
-    last_refresh_nfts: Option<Instant>,
-    last_refresh_lines: Option<Instant>,
-    last_refresh_tx_history: Option<Instant>,
+    /// Last debounced send per refresh kind (slot order: see `send_debounced_poll` callers).
+    last_refresh: [Option<Instant>; 6],
     should_quit: bool,
     should_suspend: bool,
     /// Tab bar and panel area as last drawn, for mouse hit-testing.
@@ -302,15 +297,9 @@ impl App {
             fps: FpsCounter::default(),
             active_tab: 0,
             splash: Box::new(SplashScreen::new(rpc_server.clone())),
-            help: HelpOverlay,
             startup_done: false,
             show_help: false,
-            last_refresh_account: None,
-            last_refresh_book: None,
-            last_refresh_ledger_objects: None,
-            last_refresh_nfts: None,
-            last_refresh_lines: None,
-            last_refresh_tx_history: None,
+            last_refresh: [None; 6],
             should_quit: false,
             should_suspend: false,
             tabs_area: Rect::default(),
@@ -338,23 +327,15 @@ impl App {
     }
 
     pub async fn run(&mut self) -> color_eyre::Result<()> {
-        let mut tui = Tui::new()?
-            .tick_rate(self.tick_rate)
-            .mouse(self.config.mouse);
+        let mut tui = Tui::new(self.tick_rate, self.config.mouse)?;
         tui.enter()?;
 
         let action_tx = self.action_tx.clone();
         for panel in self.panels.iter_mut() {
             panel.register_action_handler(action_tx.clone())?;
             panel.register_config_handler(Arc::clone(&self.config))?;
-            panel.init(tui.terminal.size()?)?;
+            panel.init()?;
         }
-        self.status_bar.register_action_handler(action_tx.clone())?;
-        self.status_bar
-            .register_config_handler(Arc::clone(&self.config))?;
-        self.status_bar.init(tui.terminal.size()?)?;
-        self.splash.register_action_handler(action_tx.clone())?;
-        self.splash.init(tui.terminal.size()?)?;
         tui.start();
 
         let (poll_tx, poll_rx) = mpsc::unbounded_channel();
@@ -600,18 +581,13 @@ impl App {
     }
 
     /// Send a poll command only if at least 500 ms have passed since the last one.
-    fn send_debounced_poll(
-        last: &mut Option<Instant>,
-        tx: &mpsc::UnboundedSender<PollCommand>,
-        cmd: PollCommand,
-    ) {
+    fn send_debounced_poll(&mut self, slot: usize, cmd: PollCommand) {
         const MIN: Duration = Duration::from_millis(500);
         let now = Instant::now();
+        let last = &mut self.last_refresh[slot];
         if last.is_none_or(|t| now - t >= MIN) {
             *last = Some(now);
-            if let Err(err) = tx.send(cmd) {
-                warn!(?err, "poll command channel closed");
-            }
+            self.send_poll(cmd);
         }
     }
 
@@ -637,7 +613,7 @@ impl App {
     }
 
     /// Dirty policy: keys/resize/data/UI => always; Tick => splash only here; FPS label refresh
-    /// marks dirty after fps.note_action. `run()` draws once per loop iteration when dirty
+    /// marks dirty after fps.note_tick. `run()` draws once per loop iteration when dirty
     /// (`draw_frame`), coalescing queued actions. The FPS frame counter is fed directly by
     /// `draw_frame`.
     fn mark_dirty(&mut self, action: &Action) {
@@ -700,50 +676,24 @@ impl App {
             Action::NftImageLoaded { nft_id, .. } | Action::NftImageError { nft_id, .. } => {
                 self.nft_images_inflight.remove(nft_id);
             }
-            Action::RefreshAccount => {
-                Self::send_debounced_poll(
-                    &mut self.last_refresh_account,
-                    &self.poll_tx,
-                    PollCommand::Account,
-                );
-            }
-            Action::RefreshBook => {
-                Self::send_debounced_poll(
-                    &mut self.last_refresh_book,
-                    &self.poll_tx,
-                    PollCommand::Book,
-                );
-            }
-            Action::RefreshNfts => {
-                Self::send_debounced_poll(
-                    &mut self.last_refresh_nfts,
-                    &self.poll_tx,
-                    PollCommand::Nfts,
-                );
-            }
-            Action::RefreshLines => {
-                Self::send_debounced_poll(
-                    &mut self.last_refresh_lines,
-                    &self.poll_tx,
-                    PollCommand::Lines,
-                );
-            }
-            Action::RefreshTxHistory => {
-                Self::send_debounced_poll(
-                    &mut self.last_refresh_tx_history,
-                    &self.poll_tx,
-                    PollCommand::TxHistory,
-                );
+            Action::RefreshAccount
+            | Action::RefreshBook
+            | Action::RefreshNfts
+            | Action::RefreshLines
+            | Action::RefreshTxHistory
+            | Action::RefreshLedgerObjects => {
+                let (slot, cmd) = match action {
+                    Action::RefreshAccount => (0, PollCommand::Account),
+                    Action::RefreshBook => (1, PollCommand::Book),
+                    Action::RefreshNfts => (2, PollCommand::Nfts),
+                    Action::RefreshLines => (3, PollCommand::Lines),
+                    Action::RefreshTxHistory => (4, PollCommand::TxHistory),
+                    _ => (5, PollCommand::LedgerObjects),
+                };
+                self.send_debounced_poll(slot, cmd);
             }
             Action::RefreshTxHistoryMore(marker) => {
                 self.send_poll(PollCommand::TxHistoryMore(marker.clone()));
-            }
-            Action::RefreshLedgerObjects => {
-                Self::send_debounced_poll(
-                    &mut self.last_refresh_ledger_objects,
-                    &self.poll_tx,
-                    PollCommand::LedgerObjects,
-                );
             }
             Action::SetKeymapSuppression(on) => {
                 self.keymap_suppressed = *on;
@@ -851,7 +801,7 @@ impl App {
             self.action_tx.send(a)?;
         }
         // FPS tick-rate label: dirty at most once/sec when the text changes.
-        if matches!(action, Action::Tick) && self.fps.note_action(action) {
+        if matches!(action, Action::Tick) && self.fps.note_tick() {
             self.needs_draw = true;
         }
         if !self.startup_done {
@@ -887,10 +837,9 @@ impl App {
 
         let show_help = self.show_help;
         let active_tab = self.active_tab;
-        let help = &mut self.help;
         let panels = &mut self.panels;
         let status_bar = &mut self.status_bar;
-        let fps = &mut self.fps;
+        let fps = &self.fps;
         let (tabs_rect, main_rect) = (&mut self.tabs_area, &mut self.main_area);
 
         tui.terminal.draw(|frame| {
@@ -923,16 +872,14 @@ impl App {
                 fps_w,
                 1,
             );
-            if let Err(err) = fps.draw(frame, fps_area) {
-                error!(?err, "failed to draw fps");
-            }
+            fps.draw(frame, fps_area);
 
             if let Err(err) = status_bar.draw(frame, status_area) {
                 error!(?err, "failed to draw status");
             }
 
-            if show_help && let Err(err) = help.draw(frame, frame.area()) {
-                error!(?err, "failed to draw help");
+            if show_help {
+                draw_help(frame, frame.area());
             }
         })?;
         Ok(())
@@ -1070,7 +1017,7 @@ mod tests {
         Ok(())
     }
 
-    /// TC-065 (HelpOverlay visibility is driven by `show_help` + `Action::Help`);
+    /// TC-065 (help overlay visibility is driven by `show_help` + `Action::Help`);
     /// `?` opens and Esc closes via the config keymap.
     #[tokio::test]
     async fn help_overlay_opens_and_closes_via_keys_and_actions() -> color_eyre::Result<()> {

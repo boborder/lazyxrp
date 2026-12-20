@@ -1541,7 +1541,7 @@ mod tests {
         .await;
         assert!(matches!(
             rx.try_recv(),
-            Ok(Action::GenericTxSubmitErr(m)) if m.contains("Amount")
+            Ok(Action::SubmitErr { label: "Transaction", msg: m }) if m.contains("Amount")
         ));
 
         let mut create = create_fields();

@@ -611,17 +611,12 @@ pub struct PaymentSpec<'a> {
     pub memo_data: Option<&'a str>,
 }
 
-/// Create, sign, and encode a Payment transaction as a submit-ready blob.
-pub fn create_and_sign_payment(
-    wallet: &xrpl::wallet::Wallet,
+fn payment_tx<'a>(
     account: &str,
     spec: &PaymentSpec<'_>,
-    fill: SimulatedFill,
-) -> color_eyre::Result<String> {
-    use xrpl::models::XRPAmount;
-    use xrpl::models::transactions::payment::Payment;
-    use xrpl::models::transactions::{CommonFields, TransactionType};
-
+    sequence: u32,
+    fee_lls: Option<(u32, u32)>,
+) -> color_eyre::Result<xrpl::models::transactions::payment::Payment<'a>> {
     let PaymentSpec {
         destination,
         amount_spec,
@@ -632,25 +627,30 @@ pub fn create_and_sign_payment(
     } = *spec;
 
     let amount = payment_amount(amount_spec, iou)?;
-    let mut common = CommonFields::from_account(account.to_string())
-        .with_transaction_type(TransactionType::Payment)
-        .with_sequence(fill.sequence)
-        .with_fee(XRPAmount::from(fill.fee_drops.to_string()))
-        .with_last_ledger_sequence(fill.last_ledger_sequence);
+    let mut common = crate::xrpl::txspec::common_fields!(account, Payment, sequence, fee_lls);
     if let Some(memos) = payment_memos_from_memo_data(memo_data) {
         common = common.with_memos(memos);
     }
     let send_max = payment_send_max(&amount, send_max_spec)?;
-    let mut payment = Payment {
+    Ok(xrpl::models::transactions::payment::Payment {
         common_fields: common,
         amount,
         destination: destination.to_string().into(),
         destination_tag,
         send_max,
         ..Default::default()
-    };
+    })
+}
 
-    sign_blob!(payment, wallet)
+/// Create, sign, and encode a Payment transaction as a submit-ready blob.
+pub fn create_and_sign_payment(
+    wallet: &xrpl::wallet::Wallet,
+    account: &str,
+    spec: &PaymentSpec<'_>,
+    fill: SimulatedFill,
+) -> color_eyre::Result<String> {
+    let mut tx = payment_tx(account, spec, fill.sequence, fill.fee_lls())?;
+    sign_blob!(tx, wallet)
 }
 
 /// Unsigned Payment JSON for `simulate` (XRP or IOU; `send_max_spec` → cross-currency via default paths).
@@ -659,36 +659,8 @@ pub fn build_payment_tx_json_for_simulate(
     spec: &PaymentSpec<'_>,
     sequence: u32,
 ) -> color_eyre::Result<Value> {
-    use xrpl::models::transactions::payment::Payment;
-    use xrpl::models::transactions::{CommonFields, TransactionType};
-
-    let PaymentSpec {
-        destination,
-        amount_spec,
-        iou,
-        send_max_spec,
-        destination_tag,
-        memo_data,
-    } = *spec;
-
-    let amount = payment_amount(amount_spec, iou)?;
-    let mut common = CommonFields::from_account(account.to_string())
-        .with_transaction_type(TransactionType::Payment)
-        .with_sequence(sequence);
-    if let Some(memos) = payment_memos_from_memo_data(memo_data) {
-        common = common.with_memos(memos);
-    }
-    let send_max = payment_send_max(&amount, send_max_spec)?;
-    let payment = Payment {
-        common_fields: common,
-        amount,
-        destination: destination.to_string().into(),
-        destination_tag,
-        send_max,
-        ..Default::default()
-    };
-
-    serde_json::to_value(&payment).map_err(|e| color_eyre::eyre::eyre!("payment tx_json: {e}"))
+    let tx = payment_tx(account, spec, sequence, None)?;
+    serde_json::to_value(&tx).map_err(|e| color_eyre::eyre::eyre!("payment tx_json: {e}"))
 }
 
 /// The AccountSet fields to change; `None` leaves a field untouched.
@@ -708,9 +680,8 @@ fn account_set_tx<'a>(
     fee_lls: Option<(u32, u32)>,
 ) -> color_eyre::Result<xrpl::models::transactions::account_set::AccountSet<'a>> {
     use std::borrow::Cow;
+    use xrpl::models::Model;
     use xrpl::models::transactions::account_set::AccountSet;
-    use xrpl::models::transactions::{CommonFields, TransactionType};
-    use xrpl::models::{Model, XRPAmount};
 
     let AccountSetChanges {
         set_flag,
@@ -720,17 +691,8 @@ fn account_set_tx<'a>(
         transfer_rate,
     } = *changes;
 
-    let mut common = CommonFields::from_account(account.to_string())
-        .with_transaction_type(TransactionType::AccountSet)
-        .with_sequence(sequence);
-    if let Some((fee, lls)) = fee_lls {
-        common = common
-            .with_fee(XRPAmount::from(fee.to_string()))
-            .with_last_ledger_sequence(lls);
-    }
-
     let tx = AccountSet {
-        common_fields: common,
+        common_fields: crate::xrpl::txspec::common_fields!(account, AccountSet, sequence, fee_lls),
         set_flag,
         clear_flag,
         domain: domain_hex.map(|s| Cow::Owned(s.to_string())),
@@ -768,6 +730,11 @@ pub struct SimulatedFill {
 }
 
 impl SimulatedFill {
+    /// `(Fee, LastLedgerSequence)` for the signed form of a `*_tx` builder.
+    fn fee_lls(&self) -> Option<(u32, u32)> {
+        Some((self.fee_drops, self.last_ledger_sequence))
+    }
+
     /// Invariants required at the signing boundary, not just on the usual simulate parsing path.
     pub(crate) fn validate(&self) -> color_eyre::Result<()> {
         if self.fee_drops > MAX_NODE_FEE_DROPS {
@@ -820,6 +787,29 @@ pub fn tx_hash_from_blob(signed_tx_blob: &str) -> color_eyre::Result<String> {
     ))
 }
 
+/// An irreversible authority handoff must not be built with an unvalidated (or
+/// whitespace-only) key; `None` / empty clears the existing regular key.
+fn set_regular_key_tx<'a>(
+    account: &str,
+    regular_key: Option<&str>,
+    sequence: u32,
+    fee_lls: Option<(u32, u32)>,
+) -> color_eyre::Result<xrpl::models::transactions::set_regular_key::SetRegularKey<'a>> {
+    let key = regular_key.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(k) = key {
+        require_classic_address_shape("regular_key", k)?;
+    }
+    Ok(xrpl::models::transactions::set_regular_key::SetRegularKey {
+        common_fields: crate::xrpl::txspec::common_fields!(
+            account,
+            SetRegularKey,
+            sequence,
+            fee_lls
+        ),
+        regular_key: key.map(|k| k.to_string().into()),
+    })
+}
+
 /// Unsigned SetRegularKey JSON for `simulate`.
 /// Pass `regular_key` as `None` (or empty) to clear the existing regular key.
 pub fn build_set_regular_key_tx_json_for_simulate(
@@ -827,21 +817,7 @@ pub fn build_set_regular_key_tx_json_for_simulate(
     regular_key: Option<&str>,
     sequence: u32,
 ) -> color_eyre::Result<Value> {
-    use xrpl::models::transactions::set_regular_key::SetRegularKey;
-    use xrpl::models::transactions::{CommonFields, TransactionType};
-
-    let key = regular_key.map(str::trim).filter(|s| !s.is_empty());
-    if let Some(k) = key {
-        require_classic_address_shape("regular_key", k)?;
-    }
-
-    let tx = SetRegularKey {
-        common_fields: CommonFields::from_account(account.to_string())
-            .with_transaction_type(TransactionType::SetRegularKey)
-            .with_sequence(sequence),
-        regular_key: key.map(|k| k.to_string().into()),
-    };
-
+    let tx = set_regular_key_tx(account, regular_key, sequence, None)?;
     serde_json::to_value(&tx).map_err(|e| color_eyre::eyre::eyre!("set_regular_key tx_json: {e}"))
 }
 
@@ -854,26 +830,7 @@ pub fn create_and_sign_set_regular_key(
     regular_key: Option<&str>,
     fill: SimulatedFill,
 ) -> color_eyre::Result<String> {
-    use xrpl::models::XRPAmount;
-    use xrpl::models::transactions::set_regular_key::SetRegularKey;
-    use xrpl::models::transactions::{CommonFields, TransactionType};
-
-    // Same rule as the simulate twin: an irreversible authority handoff must not be signed
-    // with an unvalidated (or whitespace-only) key.
-    let key = regular_key.map(str::trim).filter(|s| !s.is_empty());
-    if let Some(k) = key {
-        require_classic_address_shape("regular_key", k)?;
-    }
-
-    let mut tx = SetRegularKey {
-        common_fields: CommonFields::from_account(account.to_string())
-            .with_transaction_type(TransactionType::SetRegularKey)
-            .with_sequence(fill.sequence)
-            .with_fee(XRPAmount::from(fill.fee_drops.to_string()))
-            .with_last_ledger_sequence(fill.last_ledger_sequence),
-        regular_key: key.map(|k| k.to_string().into()),
-    };
-
+    let mut tx = set_regular_key_tx(account, regular_key, fill.sequence, fill.fee_lls())?;
     sign_blob!(tx, wallet)
 }
 
@@ -1003,6 +960,21 @@ pub(crate) fn parse_offer_amount(spec: &str) -> color_eyre::Result<xrpl::models:
     }
 }
 
+fn offer_create_tx<'a>(
+    account: &str,
+    taker_gets_spec: &str,
+    taker_pays_spec: &str,
+    sequence: u32,
+    fee_lls: Option<(u32, u32)>,
+) -> color_eyre::Result<xrpl::models::transactions::offer_create::OfferCreate<'a>> {
+    Ok(xrpl::models::transactions::offer_create::OfferCreate {
+        common_fields: crate::xrpl::txspec::common_fields!(account, OfferCreate, sequence, fee_lls),
+        taker_gets: parse_offer_amount(taker_gets_spec)?,
+        taker_pays: parse_offer_amount(taker_pays_spec)?,
+        ..Default::default()
+    })
+}
+
 /// Unsigned OfferCreate JSON for `simulate`.
 /// `taker_gets` / `taker_pays` use compact specs: `XRP:drops` or `CUR:issuer:value`.
 pub fn build_offer_create_tx_json_for_simulate(
@@ -1011,21 +983,7 @@ pub fn build_offer_create_tx_json_for_simulate(
     taker_pays_spec: &str,
     sequence: u32,
 ) -> color_eyre::Result<Value> {
-    use xrpl::models::transactions::offer_create::OfferCreate;
-    use xrpl::models::transactions::{CommonFields, TransactionType};
-
-    let taker_gets = parse_offer_amount(taker_gets_spec)?;
-    let taker_pays = parse_offer_amount(taker_pays_spec)?;
-
-    let tx = OfferCreate {
-        common_fields: CommonFields::from_account(account.to_string())
-            .with_transaction_type(TransactionType::OfferCreate)
-            .with_sequence(sequence),
-        taker_gets,
-        taker_pays,
-        ..Default::default()
-    };
-
+    let tx = offer_create_tx(account, taker_gets_spec, taker_pays_spec, sequence, None)?;
     serde_json::to_value(&tx).map_err(|e| color_eyre::eyre::eyre!("offer_create tx_json: {e}"))
 }
 
@@ -1037,26 +995,26 @@ pub fn create_and_sign_offer_create(
     taker_pays_spec: &str,
     fill: SimulatedFill,
 ) -> color_eyre::Result<String> {
-    use xrpl::models::XRPAmount;
-    use xrpl::models::transactions::offer_create::OfferCreate;
-    use xrpl::models::transactions::{CommonFields, TransactionType};
-
-    let taker_gets = parse_offer_amount(taker_gets_spec)?;
-
-    let taker_pays = parse_offer_amount(taker_pays_spec)?;
-
-    let mut tx = OfferCreate {
-        common_fields: CommonFields::from_account(account.to_string())
-            .with_transaction_type(TransactionType::OfferCreate)
-            .with_sequence(fill.sequence)
-            .with_fee(XRPAmount::from(fill.fee_drops.to_string()))
-            .with_last_ledger_sequence(fill.last_ledger_sequence),
-        taker_gets,
-        taker_pays,
-        ..Default::default()
-    };
-
+    let mut tx = offer_create_tx(
+        account,
+        taker_gets_spec,
+        taker_pays_spec,
+        fill.sequence,
+        fill.fee_lls(),
+    )?;
     sign_blob!(tx, wallet)
+}
+
+fn offer_cancel_tx<'a>(
+    account: &str,
+    offer_sequence: u32,
+    sequence: u32,
+    fee_lls: Option<(u32, u32)>,
+) -> xrpl::models::transactions::offer_cancel::OfferCancel<'a> {
+    xrpl::models::transactions::offer_cancel::OfferCancel {
+        common_fields: crate::xrpl::txspec::common_fields!(account, OfferCancel, sequence, fee_lls),
+        offer_sequence,
+    }
 }
 
 /// Unsigned OfferCancel JSON for `simulate`.
@@ -1065,16 +1023,7 @@ pub fn build_offer_cancel_tx_json_for_simulate(
     offer_sequence: u32,
     sequence: u32,
 ) -> color_eyre::Result<Value> {
-    use xrpl::models::transactions::offer_cancel::OfferCancel;
-    use xrpl::models::transactions::{CommonFields, TransactionType};
-
-    let tx = OfferCancel {
-        common_fields: CommonFields::from_account(account.to_string())
-            .with_transaction_type(TransactionType::OfferCancel)
-            .with_sequence(sequence),
-        offer_sequence,
-    };
-
+    let tx = offer_cancel_tx(account, offer_sequence, sequence, None);
     serde_json::to_value(&tx).map_err(|e| color_eyre::eyre::eyre!("offer_cancel tx_json: {e}"))
 }
 
@@ -1085,19 +1034,7 @@ pub fn create_and_sign_offer_cancel(
     offer_sequence: u32,
     fill: SimulatedFill,
 ) -> color_eyre::Result<String> {
-    use xrpl::models::XRPAmount;
-    use xrpl::models::transactions::offer_cancel::OfferCancel;
-    use xrpl::models::transactions::{CommonFields, TransactionType};
-
-    let mut tx = OfferCancel {
-        common_fields: CommonFields::from_account(account.to_string())
-            .with_transaction_type(TransactionType::OfferCancel)
-            .with_sequence(fill.sequence)
-            .with_fee(XRPAmount::from(fill.fee_drops.to_string()))
-            .with_last_ledger_sequence(fill.last_ledger_sequence),
-        offer_sequence,
-    };
-
+    let mut tx = offer_cancel_tx(account, offer_sequence, fill.sequence, fill.fee_lls());
     sign_blob!(tx, wallet)
 }
 
@@ -1155,18 +1092,14 @@ fn escrow_create_tx<'a>(
 ) -> xrpl::models::transactions::escrow_create::EscrowCreate<'a> {
     use xrpl::models::XRPAmount;
     use xrpl::models::transactions::escrow_create::EscrowCreate;
-    use xrpl::models::transactions::{CommonFields, TransactionType};
 
-    let mut common = CommonFields::from_account(account.to_string())
-        .with_transaction_type(TransactionType::EscrowCreate)
-        .with_sequence(sequence);
-    if let Some((fee, lls)) = fee_lls {
-        common = common
-            .with_fee(XRPAmount::from(fee.to_string()))
-            .with_last_ledger_sequence(lls);
-    }
     EscrowCreate {
-        common_fields: common,
+        common_fields: crate::xrpl::txspec::common_fields!(
+            account,
+            EscrowCreate,
+            sequence,
+            fee_lls
+        ),
         amount: XRPAmount::from(amount_drops.to_string()),
         destination: destination.to_string().into(),
         destination_tag: None,
@@ -1213,7 +1146,7 @@ pub fn create_and_sign_escrow_create(
         finish_after,
         cancel_after,
         fill.sequence,
-        Some((fill.fee_drops, fill.last_ledger_sequence)),
+        fill.fee_lls(),
     );
     sign_blob!(tx, wallet)
 }
@@ -1224,22 +1157,10 @@ fn escrow_close_common<'a>(
     sequence: u32,
     fee_lls: Option<(u32, u32)>,
 ) -> xrpl::models::transactions::CommonFields<'a, xrpl::models::NoFlags> {
-    use xrpl::models::XRPAmount;
-    use xrpl::models::transactions::{CommonFields, TransactionType};
-
-    let ty = if cancel {
-        TransactionType::EscrowCancel
+    if cancel {
+        crate::xrpl::txspec::common_fields!(account, EscrowCancel, sequence, fee_lls)
     } else {
-        TransactionType::EscrowFinish
-    };
-    let common = CommonFields::from_account(account.to_string())
-        .with_transaction_type(ty)
-        .with_sequence(sequence);
-    match fee_lls {
-        Some((fee, lls)) => common
-            .with_fee(XRPAmount::from(fee.to_string()))
-            .with_last_ledger_sequence(lls),
-        None => common,
+        crate::xrpl::txspec::common_fields!(account, EscrowFinish, sequence, fee_lls)
     }
 }
 
@@ -1286,12 +1207,7 @@ pub fn create_and_sign_escrow_close(
     use xrpl::models::transactions::escrow_cancel::EscrowCancel;
     use xrpl::models::transactions::escrow_finish::EscrowFinish;
 
-    let common_fields = escrow_close_common(
-        account,
-        cancel,
-        fill.sequence,
-        Some((fill.fee_drops, fill.last_ledger_sequence)),
-    );
+    let common_fields = escrow_close_common(account, cancel, fill.sequence, fill.fee_lls());
     let owner = owner.to_string().into();
     if cancel {
         let mut tx = EscrowCancel {
@@ -1391,22 +1307,12 @@ fn amm_deposit_tx<'a>(
     sequence: u32,
     fee_lls: Option<(u32, u32)>,
 ) -> color_eyre::Result<xrpl::models::transactions::amm_deposit::AMMDeposit<'a>> {
-    use xrpl::models::XRPAmount;
     use xrpl::models::transactions::amm_deposit::{AMMDeposit, AMMDepositFlag};
-    use xrpl::models::transactions::{CommonFields, TransactionType};
 
     validate_amm_deposit_specs(amount, amount2)?;
-    let mut common = CommonFields::from_account(account.to_string())
-        .with_transaction_type(TransactionType::AMMDeposit)
-        .with_flags(vec![AMMDepositFlag::TfTwoAsset])
-        .with_sequence(sequence);
-    if let Some((fee, lls)) = fee_lls {
-        common = common
-            .with_fee(XRPAmount::from(fee.to_string()))
-            .with_last_ledger_sequence(lls);
-    }
     Ok(AMMDeposit {
-        common_fields: common,
+        common_fields: crate::xrpl::txspec::common_fields!(account, AMMDeposit, sequence, fee_lls)
+            .with_flags(vec![AMMDepositFlag::TfTwoAsset]),
         asset: amm_currency(amm_asset_of_amount(amount)?),
         asset2: amm_currency(amm_asset_of_amount(amount2)?),
         amount: Some(parse_offer_amount(amount.trim())?),
@@ -1434,13 +1340,7 @@ pub fn create_and_sign_amm_deposit(
     amount2: &str,
     fill: SimulatedFill,
 ) -> color_eyre::Result<String> {
-    let mut tx = amm_deposit_tx(
-        account,
-        amount,
-        amount2,
-        fill.sequence,
-        Some((fill.fee_drops, fill.last_ledger_sequence)),
-    )?;
+    let mut tx = amm_deposit_tx(account, amount, amount2, fill.sequence, fill.fee_lls())?;
     sign_blob!(tx, wallet)
 }
 
@@ -1455,9 +1355,8 @@ fn amm_withdraw_tx<'a>(
     sequence: u32,
     fee_lls: Option<(u32, u32)>,
 ) -> color_eyre::Result<xrpl::models::transactions::amm_withdraw::AMMWithdraw<'a>> {
+    use xrpl::models::IssuedCurrencyAmount;
     use xrpl::models::transactions::amm_withdraw::{AMMWithdraw, AMMWithdrawFlag};
-    use xrpl::models::transactions::{CommonFields, TransactionType};
-    use xrpl::models::{IssuedCurrencyAmount, XRPAmount};
 
     validate_amm_withdraw_input(asset, asset2, lp_token_in.map_or("", |(_, _, v)| v))?;
     let lp_token_in = lp_token_in
@@ -1477,17 +1376,9 @@ fn amm_withdraw_tx<'a>(
     } else {
         AMMWithdrawFlag::TfWithdrawAll
     };
-    let mut common = CommonFields::from_account(account.to_string())
-        .with_transaction_type(TransactionType::AMMWithdraw)
-        .with_flags(vec![flag])
-        .with_sequence(sequence);
-    if let Some((fee, lls)) = fee_lls {
-        common = common
-            .with_fee(XRPAmount::from(fee.to_string()))
-            .with_last_ledger_sequence(lls);
-    }
     Ok(AMMWithdraw {
-        common_fields: common,
+        common_fields: crate::xrpl::txspec::common_fields!(account, AMMWithdraw, sequence, fee_lls)
+            .with_flags(vec![flag]),
         asset: amm_currency(parse_amm_asset(asset)?),
         asset2: amm_currency(parse_amm_asset(asset2)?),
         amount: None,
@@ -1523,7 +1414,7 @@ pub fn create_and_sign_amm_withdraw(
         asset2,
         lp_token_in,
         fill.sequence,
-        Some((fill.fee_drops, fill.last_ledger_sequence)),
+        fill.fee_lls(),
     )?;
     sign_blob!(tx, wallet)
 }
@@ -1535,20 +1426,13 @@ fn account_delete_tx<'a>(
     sequence: u32,
     fee_lls: Option<(u32, u32)>,
 ) -> xrpl::models::transactions::account_delete::AccountDelete<'a> {
-    use xrpl::models::XRPAmount;
-    use xrpl::models::transactions::account_delete::AccountDelete;
-    use xrpl::models::transactions::{CommonFields, TransactionType};
-
-    let mut common = CommonFields::from_account(account.to_string())
-        .with_transaction_type(TransactionType::AccountDelete)
-        .with_sequence(sequence);
-    if let Some((fee, lls)) = fee_lls {
-        common = common
-            .with_fee(XRPAmount::from(fee.to_string()))
-            .with_last_ledger_sequence(lls);
-    }
-    AccountDelete {
-        common_fields: common,
+    xrpl::models::transactions::account_delete::AccountDelete {
+        common_fields: crate::xrpl::txspec::common_fields!(
+            account,
+            AccountDelete,
+            sequence,
+            fee_lls
+        ),
         destination: destination.to_string().into(),
         destination_tag,
         credential_ids: None,
@@ -1578,9 +1462,31 @@ pub fn create_and_sign_account_delete(
         destination,
         destination_tag,
         fill.sequence,
-        Some((fill.fee_drops, fill.last_ledger_sequence)),
+        fill.fee_lls(),
     );
     sign_blob!(tx, wallet)
+}
+
+fn trust_set_tx<'a>(
+    account: &str,
+    currency: &str,
+    issuer: &str,
+    limit: &str,
+    sequence: u32,
+    fee_lls: Option<(u32, u32)>,
+) -> color_eyre::Result<xrpl::models::transactions::trust_set::TrustSet<'a>> {
+    let currency = require_trust_set_currency(currency)?;
+    let issuer = require_classic_address_shape("issuer", issuer)?;
+    let limit = require_trust_set_limit(limit)?;
+    Ok(xrpl::models::transactions::trust_set::TrustSet {
+        common_fields: crate::xrpl::txspec::common_fields!(account, TrustSet, sequence, fee_lls),
+        limit_amount: xrpl::models::IssuedCurrencyAmount {
+            currency: currency.to_string().into(),
+            issuer: issuer.to_string().into(),
+            value: limit.to_string().into(),
+        },
+        ..Default::default()
+    })
 }
 
 /// Create and sign a TrustSet transaction, returning the tx_blob hex (v1: limit only).
@@ -1592,30 +1498,14 @@ pub fn create_and_sign_trust_set(
     limit: &str,
     fill: SimulatedFill,
 ) -> color_eyre::Result<String> {
-    use xrpl::models::IssuedCurrencyAmount;
-    use xrpl::models::XRPAmount;
-    use xrpl::models::transactions::trust_set::TrustSet;
-    use xrpl::models::transactions::{CommonFields, TransactionType};
-
-    let currency = require_trust_set_currency(currency)?;
-
-    let issuer = require_classic_address_shape("issuer", issuer)?;
-    let limit = require_trust_set_limit(limit)?;
-
-    let mut tx = TrustSet {
-        common_fields: CommonFields::from_account(account.to_string())
-            .with_transaction_type(TransactionType::TrustSet)
-            .with_sequence(fill.sequence)
-            .with_fee(XRPAmount::from(fill.fee_drops.to_string()))
-            .with_last_ledger_sequence(fill.last_ledger_sequence),
-        limit_amount: IssuedCurrencyAmount {
-            currency: currency.to_string().into(),
-            issuer: issuer.to_string().into(),
-            value: limit.to_string().into(),
-        },
-        ..Default::default()
-    };
-
+    let mut tx = trust_set_tx(
+        account,
+        currency,
+        issuer,
+        limit,
+        fill.sequence,
+        fill.fee_lls(),
+    )?;
     sign_blob!(tx, wallet)
 }
 
@@ -1627,26 +1517,7 @@ pub fn build_trust_set_tx_json_for_simulate(
     limit: &str,
     sequence: u32,
 ) -> color_eyre::Result<Value> {
-    use xrpl::models::IssuedCurrencyAmount;
-    use xrpl::models::transactions::trust_set::TrustSet;
-    use xrpl::models::transactions::{CommonFields, TransactionType};
-
-    let currency = require_trust_set_currency(currency)?;
-    let issuer = require_classic_address_shape("issuer", issuer)?;
-    let limit = require_trust_set_limit(limit)?;
-
-    let tx = TrustSet {
-        common_fields: CommonFields::from_account(account.to_string())
-            .with_transaction_type(TransactionType::TrustSet)
-            .with_sequence(sequence),
-        limit_amount: IssuedCurrencyAmount {
-            currency: currency.to_string().into(),
-            issuer: issuer.to_string().into(),
-            value: limit.to_string().into(),
-        },
-        ..Default::default()
-    };
-
+    let tx = trust_set_tx(account, currency, issuer, limit, sequence, None)?;
     serde_json::to_value(&tx).map_err(|e| color_eyre::eyre::eyre!("trust_set tx_json: {e}"))
 }
 
@@ -1725,12 +1596,7 @@ pub fn create_and_sign_account_set(
     fill: SimulatedFill,
     changes: &AccountSetChanges<'_>,
 ) -> color_eyre::Result<String> {
-    let mut tx = account_set_tx(
-        account,
-        changes,
-        fill.sequence,
-        Some((fill.fee_drops, fill.last_ledger_sequence)),
-    )?;
+    let mut tx = account_set_tx(account, changes, fill.sequence, fill.fee_lls())?;
     sign_blob!(tx, wallet)
 }
 

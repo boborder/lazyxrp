@@ -1,10 +1,7 @@
 use std::sync::Arc;
 
 use crossterm::event::KeyEvent;
-use ratatui::{
-    Frame,
-    layout::{Rect, Size},
-};
+use ratatui::{Frame, layout::Rect};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{action::Action, config::Config, tui::Event};
@@ -13,59 +10,19 @@ pub mod panels;
 pub mod shared;
 pub mod tabs;
 
-/// `Component` is a trait that represents a visual and interactive element of the user interface.
-///
-/// Implementors of this trait can be registered with the main application loop and will be able to
-/// receive events, update state, and be rendered on the screen.
+/// A visual, interactive element driven by the main loop: receives events, updates state, renders.
 pub trait Component {
-    /// Register an action handler that can send actions for processing if necessary.
-    ///
-    /// # Arguments
-    ///
-    /// * `tx` - An unbounded sender that can send actions.
-    ///
-    /// # Returns
-    ///
-    /// * [`color_eyre::Result<()>`] - An Ok result or an error.
-    fn register_action_handler(&mut self, tx: UnboundedSender<Action>) -> color_eyre::Result<()> {
-        let _ = tx; // silence rustc unused-variable in the default impl
+    fn register_action_handler(&mut self, _tx: UnboundedSender<Action>) -> color_eyre::Result<()> {
         Ok(())
     }
-    /// Register a configuration handler that provides configuration settings if necessary.
-    ///
-    /// # Arguments
-    ///
-    /// * `config` - Configuration settings.
-    ///
-    /// # Returns
-    ///
-    /// * [`color_eyre::Result<()>`] - An Ok result or an error.
-    fn register_config_handler(&mut self, config: Arc<Config>) -> color_eyre::Result<()> {
-        let _ = config; // silence rustc unused-variable in the default impl
+    fn register_config_handler(&mut self, _config: Arc<Config>) -> color_eyre::Result<()> {
         Ok(())
     }
-    /// Initialize the component with a specified area if necessary.
-    ///
-    /// # Arguments
-    ///
-    /// * `area` - Rectangular area to initialize the component within.
-    ///
-    /// # Returns
-    ///
-    /// * [`color_eyre::Result<()>`] - An Ok result or an error.
-    fn init(&mut self, area: Size) -> color_eyre::Result<()> {
-        let _ = area; // silence rustc unused-variable in the default impl
+    /// One-time setup after handlers are registered.
+    fn init(&mut self) -> color_eyre::Result<()> {
         Ok(())
     }
-    /// Handle incoming events and produce actions if necessary.
-    ///
-    /// # Arguments
-    ///
-    /// * `event` - An optional event to be processed.
-    ///
-    /// # Returns
-    ///
-    /// * [`color_eyre::Result<Option<Action>>`] - An action to be processed or none.
+    /// Map an event to an action; the default forwards key events to [`Self::on_key_event`].
     fn on_event(&mut self, event: Option<&Event>) -> color_eyre::Result<Option<Action>> {
         let action = match event {
             Some(Event::Key(key_event)) => self.on_key_event(*key_event)?,
@@ -73,42 +30,12 @@ pub trait Component {
         };
         Ok(action)
     }
-    /// Handle key events and produce actions if necessary.
-    ///
-    /// # Arguments
-    ///
-    /// * `key` - A key event to be processed.
-    ///
-    /// # Returns
-    ///
-    /// * [`color_eyre::Result<Option<Action>>`] - An action to be processed or none.
-    fn on_key_event(&mut self, key: KeyEvent) -> color_eyre::Result<Option<Action>> {
-        let _ = key; // silence rustc unused-variable in the default impl
+    fn on_key_event(&mut self, _key: KeyEvent) -> color_eyre::Result<Option<Action>> {
         Ok(None)
     }
-    /// Update the state of the component based on a received action.
-    ///
-    /// # Arguments
-    ///
-    /// * `action` - An action that may modify the state of the component.
-    ///
-    /// # Returns
-    ///
-    /// * [`color_eyre::Result<Option<Action>>`] - An action to be processed or none.
-    fn update(&mut self, action: &Action) -> color_eyre::Result<Option<Action>> {
-        let _ = action; // silence rustc unused-variable in the default impl
+    fn update(&mut self, _action: &Action) -> color_eyre::Result<Option<Action>> {
         Ok(None)
     }
-    /// Render the component on the screen. (REQUIRED)
-    ///
-    /// # Arguments
-    ///
-    /// * `frame` - A frame used for rendering.
-    /// * `area` - The area in which the component should be drawn.
-    ///
-    /// # Returns
-    ///
-    /// * [`color_eyre::Result<()>`] - An Ok result or an error.
     fn draw(&mut self, frame: &mut Frame, area: Rect) -> color_eyre::Result<()>;
 }
 
@@ -117,6 +44,20 @@ pub(crate) fn area_at(areas: &[Rect], column: u16, row: u16) -> Option<usize> {
     areas
         .iter()
         .position(|a| a.contains(ratatui::layout::Position::new(column, row)))
+}
+
+/// Apply `FocusNext`/`FocusPrev` (over `n` slots) or a hit `FocusAt` to `focus`; true when changed.
+pub(crate) fn cycle_focus(action: &Action, focus: &mut usize, n: usize, areas: &[Rect]) -> bool {
+    match action {
+        Action::FocusNext => *focus = (*focus + 1) % n,
+        Action::FocusPrev => *focus = (*focus + n - 1) % n,
+        Action::FocusAt(x, y) => match area_at(areas, *x, *y) {
+            Some(i) => *focus = i,
+            None => return false,
+        },
+        _ => return false,
+    }
+    true
 }
 
 /// Fan `action` out to every child. The first emitted action is returned; further ones go out

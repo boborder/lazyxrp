@@ -576,9 +576,7 @@ mod tests {
                 paths_computed: json!([]),
                 source_amount: json!("1000000"),
             }],
-            destination_account: "rDest".into(),
             destination_amount: json!({"currency": "USD", "value": "1"}),
-            source_account: "rSrc".into(),
         };
         let rows = path_find_rows_from(&direct);
         assert_eq!(rows.len(), 1);
@@ -596,9 +594,7 @@ mod tests {
                     source_amount: json!("1000000"),
                 },
             ],
-            destination_account: "rDest".into(),
             destination_amount: json!("1000000"),
-            source_account: "rSrc".into(),
         };
         let rows = path_find_rows_from(&multi);
         assert_eq!(rows.len(), 2);
@@ -630,9 +626,7 @@ mod tests {
                 alt(json!({"currency": "EUR", "issuer": "rA", "value": "3"}), 0),
                 alt(json!({"currency": "USD", "issuer": "rA", "value": "2"}), 0),
             ],
-            destination_account: "rDest".into(),
             destination_amount: json!({"currency": "USD", "value": "1"}),
-            source_account: "rSrc".into(),
         };
         let rows = path_find_rows_from(&result);
         let summary: Vec<(&str, &str)> = rows
@@ -694,9 +688,7 @@ mod tests {
                     source_amount,
                 })
                 .collect(),
-            destination_account: "rDest".into(),
             destination_amount: json!("1"),
-            source_account: "rSrc".into(),
         };
         let xrp_req = json!({"currency": "XRP"});
         let usd_req = json!({"currency": "USD", "issuer": "rI"});

@@ -2,7 +2,6 @@
 
 use base64::Engine as _;
 use serde_json::Value;
-use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -78,40 +77,11 @@ pub(crate) struct ValidatorManifestMeta {
     master_public_key: Option<String>,
 }
 
-/// Decoded manifests memoized by raw base64 (dUNL entries rarely change between polls).
-fn manifest_decode_cache() -> &'static Mutex<HashMap<String, Option<ValidatorManifestMeta>>> {
-    static MANIFEST_DECODE_CACHE: OnceLock<Mutex<HashMap<String, Option<ValidatorManifestMeta>>>> =
-        OnceLock::new();
-    MANIFEST_DECODE_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-#[cfg(test)]
-fn manifest_decode_cache_clear() {
-    if let Ok(mut guard) = manifest_decode_cache().lock() {
-        guard.clear();
-    }
-}
-
 /// Decode an XRPL validator manifest (base64) for domain / sequence / master key.
 pub fn parse_validator_manifest_b64(b64: &str) -> Option<ValidatorManifestMeta> {
-    if let Ok(guard) = manifest_decode_cache().lock()
-        && let Some(hit) = guard.get(b64)
-    {
-        return hit.clone();
-    }
-
-    let meta = base64_decode(b64)
+    base64_decode(b64)
         .ok()
-        .and_then(|bytes| parse_validator_manifest_bytes(&bytes));
-
-    if let Ok(mut guard) = manifest_decode_cache().lock() {
-        // Bound memory if publisher churns keys; rare in practice.
-        if guard.len() >= 512 {
-            guard.clear();
-        }
-        guard.insert(b64.to_string(), meta.clone());
-    }
-    meta
+        .and_then(|bytes| parse_validator_manifest_bytes(&bytes))
 }
 
 /// STObject end marker (`ObjectEndMarker`).
@@ -151,7 +121,7 @@ fn parse_validator_manifest_bytes(data: &[u8]) -> Option<ValidatorManifestMeta> 
                 let (blob, next) = read_st_vl(data, byte_offset)?;
                 byte_offset = next;
                 match field_code {
-                    SF_PUBLIC_KEY => master_public_key = Some(validator_key_bytes_to_hex(&blob)),
+                    SF_PUBLIC_KEY => master_public_key = Some(hex::encode_upper(&blob)),
                     SF_DOMAIN => {
                         let text = std::str::from_utf8(&blob).ok()?;
                         let clean = sanitize_text(text, 256);
@@ -205,10 +175,6 @@ fn read_st_vl(data: &[u8], off: usize) -> Option<(Vec<u8>, usize)> {
     };
     let blob = data.get(pos..pos.checked_add(len)?)?.to_vec();
     Some((blob, pos + len))
-}
-
-fn validator_key_bytes_to_hex(blob: &[u8]) -> String {
-    hex::encode_upper(blob)
 }
 
 pub(crate) fn parse_xrplf_dunl_json(text: &str) -> color_eyre::Result<DunlSummary> {
@@ -321,14 +287,6 @@ mod tests {
         assert!(dunl_cache_get().is_none(), "expired cooldown must miss");
     }
 
-    /// Drops with the test: clears the shared manifest decode cache even if an assert panics.
-    struct ManifestDecodeCacheGuard;
-    impl Drop for ManifestDecodeCacheGuard {
-        fn drop(&mut self) {
-            manifest_decode_cache_clear();
-        }
-    }
-
     /// Drops with the test: clears the shared dUNL summary cache even if an assert panics.
     struct DunlSummaryCacheGuard;
 
@@ -416,7 +374,6 @@ mod tests {
 
     #[test]
     fn parse_validator_manifest_extracts_domain_and_seq() {
-        let _guard = ManifestDecodeCacheGuard;
         let meta = parse_validator_manifest_b64(MANIFEST_B64).expect("manifest");
         assert_eq!(meta.domain.as_deref(), Some("xrp.vet"));
         assert_eq!(meta.sequence, Some(1));

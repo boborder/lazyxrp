@@ -1184,7 +1184,7 @@ mod tests {
             .await;
         assert!(matches!(
             rx.try_recv(),
-            Ok(Action::GenericTxSubmitErr(e)) if e.contains("at least one")
+            Ok(Action::SubmitErr { label: "Transaction", msg: e }) if e.contains("at least one")
         ));
 
         submit_generic_transaction(

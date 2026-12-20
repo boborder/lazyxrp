@@ -70,10 +70,7 @@ impl Component for OverviewTab {
         &mut self,
         action_tx: tokio::sync::mpsc::UnboundedSender<Action>,
     ) -> color_eyre::Result<()> {
-        self.action_tx = Some(action_tx.clone());
-        self.server.register_action_handler(action_tx.clone())?;
-        self.combined.register_action_handler(action_tx.clone())?;
-        self.flare_wallet.register_action_handler(action_tx)?;
+        self.action_tx = Some(action_tx);
         Ok(())
     }
 

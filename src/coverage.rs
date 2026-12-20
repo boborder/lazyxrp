@@ -19,17 +19,6 @@ pub(crate) enum Status {
     Unsupported,
 }
 
-impl Status {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Existing => "Existing",
-            Self::Spec => "Spec",
-            Self::Planned => "Planned",
-            Self::Unsupported => "Unsupported",
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Row {
     pub tx_type: &'static str,
@@ -222,12 +211,12 @@ pub(crate) fn markdown_table() -> String {
     );
     for r in rows() {
         out.push_str(&format!(
-            "| {} | {} | {} | {} | {} | {} |\n",
+            "| {} | {} | {} | {} | {:?} | {} |\n",
             r.tx_type,
             mark(r.read),
             mark(r.write_tui),
             mark(r.write_cli),
-            r.status.label(),
+            r.status,
             r.note
         ));
     }

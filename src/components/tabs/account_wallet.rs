@@ -41,10 +41,6 @@ impl AccountWalletTab {
         tab
     }
 
-    fn focus_len(&self) -> usize {
-        2
-    }
-
     fn update_focus(&mut self) {
         // Two fixed panes: wallet (or account when there is no wallet) on top, tx below.
         self.tx.is_focused = self.focus_index == 1;
@@ -63,43 +59,24 @@ impl Component for AccountWalletTab {
         &mut self,
         action_tx: tokio::sync::mpsc::UnboundedSender<Action>,
     ) -> color_eyre::Result<()> {
-        self.action_tx = Some(action_tx.clone());
-        self.wallet.register_action_handler(action_tx.clone())?;
-        self.account.register_action_handler(action_tx.clone())?;
-        self.tx.register_action_handler(action_tx)?;
+        self.action_tx = Some(action_tx);
         Ok(())
     }
 
     fn register_config_handler(&mut self, config: Arc<Config>) -> color_eyre::Result<()> {
         self.wallet.register_config_handler(Arc::clone(&config))?;
-        self.account.register_config_handler(Arc::clone(&config))?;
-        self.tx.register_config_handler(config)?;
+        self.account.register_config_handler(config)?;
         self.focus_index = 0;
         self.update_focus();
         Ok(())
     }
 
     fn update(&mut self, action: &Action) -> color_eyre::Result<Option<Action>> {
-        match action {
-            Action::FocusNext => {
-                self.focus_index = (self.focus_index + 1) % self.focus_len();
-                self.update_focus();
-            }
-            Action::FocusPrev => {
-                self.focus_index = (self.focus_index + self.focus_len() - 1) % self.focus_len();
-                self.update_focus();
-            }
-            Action::TxComposerOpen { .. } => {
-                self.focus_index = 0;
-                self.update_focus();
-            }
-            Action::FocusAt(x, y) => {
-                if let Some(i) = crate::components::area_at(&self.areas, *x, *y) {
-                    self.focus_index = i;
-                    self.update_focus();
-                }
-            }
-            _ => {}
+        if matches!(action, Action::TxComposerOpen { .. }) {
+            self.focus_index = 0;
+            self.update_focus();
+        } else if crate::components::cycle_focus(action, &mut self.focus_index, 2, &self.areas) {
+            self.update_focus();
         }
 
         let tx = self.action_tx.as_ref();
