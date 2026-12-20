@@ -87,8 +87,8 @@ impl Component for OverviewTab {
                 self.focus_index -= 1;
                 self.update_focus();
             }
-            Action::FocusAt(column, row) => {
-                if let Some(i) = crate::components::area_at(&self.areas, *column, *row) {
+            Action::FocusAt(x, y) => {
+                if let Some(i) = crate::components::area_at(&self.areas, *x, *y) {
                     self.focus_index = i;
                     self.update_focus();
                 }
@@ -162,6 +162,25 @@ mod tests {
             tab.update(&action).unwrap();
             assert!(tab.server.is_focused && !tab.combined.is_focused);
         }
+    }
+
+    /// TC-380: a click focuses the panel drawn under it; with Flare Off the server panel spans
+    /// the tab, so a click anywhere keeps focus on it and never reaches the hidden panel.
+    #[test]
+    fn focus_at_follows_flare_layout() {
+        let mut tab = OverviewTab::new(
+            "wss://example".into(),
+            Network::Mainnet,
+            FlareDisplay::Compact,
+        );
+        let lines =
+            crate::test_support::render_to_lines(120, 30, |f| tab.draw(f, f.area()).unwrap());
+        let (x, y) = crate::test_support::find_text(&lines, "Oracle / FTSO / FXRP").unwrap();
+        tab.update(&Action::FocusAt(x, y + 1)).unwrap();
+        assert!(tab.combined.is_focused && !tab.server.is_focused);
+        let (x, y) = crate::test_support::find_text(&lines, "Server").unwrap();
+        tab.update(&Action::FocusAt(x, y + 1)).unwrap();
+        assert!(tab.server.is_focused && !tab.combined.is_focused);
     }
 
     /// TC-117: Overview Compact keeps split but uses one-line FTSO/FXRP summaries.

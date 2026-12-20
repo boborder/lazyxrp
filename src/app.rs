@@ -1292,34 +1292,137 @@ mod tests {
         let area = Rect::new(0, 0, 120, 40);
         app.main_area = area;
         let draw = |app: &mut App| {
-            let mut terminal =
-                ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
-            terminal
-                .draw(|f| app.panels[TAB_ACCOUNT].draw(f, area).unwrap())
-                .unwrap();
-            let buf = terminal.backend().buffer();
-            (0..40u16)
-                .map(|y| {
-                    (0..120u16)
-                        .map(|x| buf[(x, y)].symbol())
-                        .collect::<String>()
-                })
-                .collect::<Vec<_>>()
+            crate::test_support::render_to_lines(120, 40, |f| {
+                app.panels[TAB_ACCOUNT].draw(f, area).unwrap()
+            })
         };
         let screen = draw(&mut app);
-        let y = screen.iter().position(|l| l.contains("[3]")).unwrap();
-        let x = screen[y][..screen[y].find("[3]").unwrap()].chars().count();
+        let (x, y) = crate::test_support::find_text(&screen, "[3]").unwrap();
 
         app.route_event(&Event::Mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
-            column: x as u16,
-            row: y as u16,
+            column: x,
+            row: y,
             modifiers: KeyModifiers::empty(),
         }))?;
         app.drain_and_dispatch_actions(None)?;
         let screen = draw(&mut app);
-        assert!(screen[y].contains("⟩ [3]"), "{}", screen.join("\n"));
+        assert!(
+            screen[usize::from(y)].contains("⟩ [3]"),
+            "{}",
+            screen.join("\n")
+        );
         assert!(app.keymap_suppressed, "the picker is still open");
+        Ok(())
+    }
+
+    const TAB_MARKET: usize = 2;
+
+    /// The Market tab with three trust lines (USD, EUR, JPY) drawn on a 120x40 main area;
+    /// returns the screen cell of the Trust Lines panel's first data row.
+    async fn market_app_with_trust_lines() -> color_eyre::Result<(App, u16, u16)> {
+        let mut app = seeded_app().await?;
+        let row = |currency: &str| crate::xrpl::TrustLineRow {
+            currency: currency.into(),
+            account: "rIssuer".into(),
+            balance: "1".into(),
+            limit: "100".into(),
+            raw_json: Default::default(),
+        };
+        app.action_tx.send(Action::XrplTrustLines(vec![
+            row("USD"),
+            row("EUR"),
+            row("JPY"),
+        ]))?;
+        app.drain_and_dispatch_actions(None)?;
+        app.active_tab = TAB_MARKET;
+        app.main_area = Rect::new(0, 0, 120, 40);
+        let screen = market_screen(&mut app);
+        let (x, header) = crate::test_support::find_text(&screen, "Trust Lines").unwrap();
+        let y = (header as usize + 1..screen.len())
+            .find(|&r| {
+                screen[r]
+                    .chars()
+                    .skip(x as usize)
+                    .collect::<String>()
+                    .contains("USD")
+            })
+            .unwrap();
+        Ok((app, x, y as u16))
+    }
+
+    fn market_screen(app: &mut App) -> Vec<String> {
+        crate::test_support::render_to_lines(120, 40, |f| {
+            app.panels[TAB_MARKET].draw(f, f.area()).unwrap()
+        })
+    }
+
+    /// Currency of the Trust Lines row drawn with the selection marker.
+    fn market_trust_selected(app: &mut App) -> String {
+        let screen = market_screen(app);
+        ["USD", "EUR", "JPY"]
+            .into_iter()
+            .find(|c| screen.iter().any(|l| l.contains(&format!("▶ {c}"))))
+            .unwrap_or("none")
+            .to_string()
+    }
+
+    fn mouse(app: &mut App, kind: MouseEventKind, column: u16, row: u16) -> color_eyre::Result<()> {
+        app.route_event(&Event::Mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::empty(),
+        }))?;
+        app.drain_and_dispatch_actions(None)
+    }
+
+    /// TC-381: the wheel over a Market panel focuses it and moves its selection; while a modal
+    /// owns input, or while the Market tab is not the visible one, the wheel changes nothing.
+    #[tokio::test]
+    async fn wheel_focuses_panel_and_moves_selection() -> color_eyre::Result<()> {
+        let (mut app, x, y) = market_app_with_trust_lines().await?;
+        assert_eq!(market_trust_selected(&mut app), "USD");
+
+        mouse(&mut app, MouseEventKind::ScrollDown, x, y)?;
+        assert_eq!(market_trust_selected(&mut app), "EUR");
+        mouse(&mut app, MouseEventKind::ScrollUp, x, y)?;
+        mouse(&mut app, MouseEventKind::ScrollDown, x, y)?;
+        mouse(&mut app, MouseEventKind::ScrollDown, x, y)?;
+        assert_eq!(market_trust_selected(&mut app), "JPY");
+        mouse(&mut app, MouseEventKind::ScrollUp, x, y)?;
+        assert_eq!(market_trust_selected(&mut app), "EUR");
+
+        app.keymap_suppressed = true;
+        mouse(&mut app, MouseEventKind::ScrollDown, x, y)?;
+        app.keymap_suppressed = false;
+        assert_eq!(market_trust_selected(&mut app), "EUR", "modal owns input");
+
+        app.active_tab = 0;
+        mouse(&mut app, MouseEventKind::ScrollDown, x, y)?;
+        app.active_tab = TAB_MARKET;
+        assert_eq!(
+            market_trust_selected(&mut app),
+            "EUR",
+            "Market tab not visible"
+        );
+        Ok(())
+    }
+
+    /// TC-381: a click reaches only the visible tab: with Overview shown, a click where the
+    /// Market tab drew a trust line neither focuses nor selects it.
+    #[tokio::test]
+    async fn click_reaches_only_visible_tab() -> color_eyre::Result<()> {
+        let (mut app, x, y) = market_app_with_trust_lines().await?;
+        let down = MouseEventKind::Down(MouseButton::Left);
+
+        app.active_tab = 0;
+        mouse(&mut app, down, x, y + 2)?;
+        app.active_tab = TAB_MARKET;
+        assert_eq!(market_trust_selected(&mut app), "USD", "Overview shown");
+
+        mouse(&mut app, down, x, y + 2)?;
+        assert_eq!(market_trust_selected(&mut app), "JPY", "positive control");
         Ok(())
     }
 

@@ -109,8 +109,8 @@ impl Component for MarketOracleTab {
                 self.focus_index = (self.focus_index + self.panel_count() - 1) % self.panel_count();
                 self.update_focus();
             }
-            Action::FocusAt(column, row) => {
-                if let Some(i) = crate::components::area_at(&self.areas, *column, *row) {
+            Action::FocusAt(x, y) => {
+                if let Some(i) = crate::components::area_at(&self.areas, *x, *y) {
                     self.focus_index = i;
                     self.update_focus();
                 }
@@ -229,15 +229,17 @@ mod tests {
     #[test]
     fn focus_at_focuses_panel_under_cell() {
         let mut tab = MarketOracleTab::new(FlareDisplay::Off);
-        render_tab(&mut tab);
+        let lines =
+            crate::test_support::render_to_lines(120, 40, |f| tab.draw(f, f.area()).unwrap());
+        let at = |needle| crate::test_support::find_text(&lines, needle).expect(needle);
 
-        // 120x40: trust lines is the lowest of the right-hand column in the top 70%.
-        tab.update(&Action::FocusAt(100, 24)).unwrap();
+        let (x, y) = at("Trust Lines");
+        tab.update(&Action::FocusAt(x, y + 1)).unwrap();
         assert!(tab.trust.is_focused);
         assert!(!tab.book.is_focused);
 
-        // With Flare Off the oracle spans the bottom 30%.
-        tab.update(&Action::FocusAt(10, 35)).unwrap();
+        let (x, y) = at("Oracle");
+        tab.update(&Action::FocusAt(x, y + 1)).unwrap();
         assert!(tab.oracle.is_focused);
         assert!(!tab.trust.is_focused);
     }

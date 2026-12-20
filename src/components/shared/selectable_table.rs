@@ -62,9 +62,7 @@ impl SelectableTableState {
     /// Handle `SelectNext` / `SelectPrev` / `SelectAt` for a focused non-empty table.
     pub fn handle_row_select(&mut self, action: &Action, is_focused: bool, len: usize) -> bool {
         match action {
-            Action::SelectAt(column, row) if is_focused && len > 0 => {
-                self.select_at(*column, *row, len)
-            }
+            Action::SelectAt(x, y) if is_focused && len > 0 => self.select_at(*x, *y, len),
             Action::SelectNext if is_focused && len > 0 => {
                 self.select_next(len);
                 true
@@ -79,12 +77,12 @@ impl SelectableTableState {
 
     /// The area's first line is the header: every table drawn here has a one-line header and
     /// no block. A taller header would shift every click by its extra lines.
-    fn select_at(&mut self, column: u16, row: u16, len: usize) -> bool {
+    fn select_at(&mut self, x: u16, y: u16, len: usize) -> bool {
         let area = self.area;
-        if !area.contains(Position::new(column, row)) || row == area.y {
+        if !area.contains(Position::new(x, y)) || y == area.y {
             return false;
         }
-        let index = self.table.offset() + usize::from(row - area.y - 1);
+        let index = self.table.offset() + usize::from(y - area.y - 1);
         if index >= len {
             return false;
         }
@@ -204,5 +202,30 @@ mod tests {
             "unfocused"
         );
         assert_eq!(st.selected(), Some(1));
+    }
+
+    /// TC-379: on a table scrolled past its first rows a click selects the row drawn under it,
+    /// not the row at that position from the top.
+    #[test]
+    fn click_on_scrolled_table_adds_offset() {
+        use ratatui::widgets::Row;
+        let len = 20;
+        let mut st = SelectableTableState::default();
+        st.reset_len(len);
+        for _ in 0..len {
+            st.select_next(len);
+        }
+        let table = Table::new(
+            (0..len).map(|i| Row::new([format!("r{i}")])),
+            [Constraint::Fill(1)],
+        )
+        .header(Row::new(["H"]));
+        let lines = crate::test_support::render_to_lines(20, 6, |f| {
+            render_selectable_table(f, f.area(), table, &mut st, true);
+        });
+        let (x, y) = crate::test_support::find_text(&lines, "r17").expect("r17 drawn");
+
+        assert!(st.handle_row_select(&Action::SelectAt(x, y), true, len));
+        assert_eq!(st.selected(), Some(17));
     }
 }
