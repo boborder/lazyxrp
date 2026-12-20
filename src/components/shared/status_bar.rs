@@ -73,18 +73,11 @@ pub struct StatusBar {
     flare_down: bool,
     last_any_update_wall: Option<SystemTime>,
     server_connectivity_error: bool,
-    cached_wall_time: Option<String>,
-    cached_wall_for: Option<SystemTime>,
     cached_error_display: Option<String>,
     refreshing_account: bool,
     refreshing_book: bool,
     tick: usize,
     cached_price_spans: Vec<Span<'static>>,
-    // freshness caches: (last_elapsed_secs, formatted_string)
-    freshness_srv: Option<(u64, String)>,
-    freshness_acc: Option<(u64, String)>,
-    freshness_book: Option<(u64, String)>,
-    freshness_flr: Option<(u64, String)>,
     /// `SystemTime` of the dUNL manifest data itself (from `DunlSummary`), so
     /// the age label stays truthful while stale-on-error re-serves the cache.
     dunl_data_wall: Option<SystemTime>,
@@ -104,54 +97,14 @@ impl StatusBar {
             last_flare_update: None,
             flare_down: false,
             flare_enabled,
-            freshness_flr: None,
             dunl_data_wall: None,
             last_any_update_wall: None,
             server_connectivity_error: false,
-            cached_wall_time: None,
-            cached_wall_for: None,
             cached_error_display: None,
             refreshing_account: false,
             refreshing_book: false,
             tick: 0,
             cached_price_spans: Vec::new(),
-            freshness_srv: None,
-            freshness_acc: None,
-            freshness_book: None,
-        }
-    }
-
-    fn cached_freshness_label(cache: &mut Option<(u64, String)>, latest: Option<Instant>) -> &str {
-        match latest {
-            Some(t) => {
-                let secs = t.elapsed().as_secs();
-                if cache
-                    .as_ref()
-                    .is_none_or(|(cached_secs, _)| *cached_secs != secs)
-                {
-                    *cache = Some((secs, freshness_label(secs)));
-                }
-                cache
-                    .as_ref()
-                    .expect("freshness cache populated")
-                    .1
-                    .as_str()
-            }
-            None => {
-                *cache = None;
-                "-"
-            }
-        }
-    }
-
-    fn refresh_cached_labels(&mut self) {
-        let _ = Self::cached_freshness_label(&mut self.freshness_srv, self.last_server_update);
-        let _ = Self::cached_freshness_label(&mut self.freshness_acc, self.last_account_update);
-        let _ = Self::cached_freshness_label(&mut self.freshness_book, self.last_book_update);
-        let _ = Self::cached_freshness_label(&mut self.freshness_flr, self.last_flare_update);
-        if self.cached_wall_for != self.last_any_update_wall {
-            self.cached_wall_for = self.last_any_update_wall;
-            self.cached_wall_time = self.last_any_update_wall.map(fmt::fmt_local_hms);
         }
     }
 
@@ -265,7 +218,6 @@ impl Component for StatusBar {
             Action::RefreshBook => self.refreshing_book = true,
             _ => {}
         }
-        self.refresh_cached_labels();
         Ok(None)
     }
 
@@ -281,25 +233,13 @@ impl Component for StatusBar {
             Span::styled(self.account_short.as_str(), theme::accent_style()),
             Span::raw("  "),
             Span::styled("srv:", label_style),
-            Span::raw(
-                self.freshness_srv
-                    .as_ref()
-                    .map_or("-", |(_, label)| label.as_str()),
-            ),
+            Span::raw(age(self.last_server_update)),
             Span::raw("  "),
             Span::styled("acc:", label_style),
-            Span::raw(
-                self.freshness_acc
-                    .as_ref()
-                    .map_or("-", |(_, label)| label.as_str()),
-            ),
+            Span::raw(age(self.last_account_update)),
             Span::raw("  "),
             Span::styled("bk:", label_style),
-            Span::raw(
-                self.freshness_book
-                    .as_ref()
-                    .map_or("-", |(_, label)| label.as_str()),
-            ),
+            Span::raw(age(self.last_book_update)),
         ];
         if let Some(flr_state) = flr_state {
             spans.push(Span::raw("  "));
@@ -309,11 +249,7 @@ impl Component for StatusBar {
                 Style::new().fg(flr_state.color()),
             ));
             spans.push(Span::raw(" "));
-            spans.push(Span::raw(
-                self.freshness_flr
-                    .as_ref()
-                    .map_or("-", |(_, label)| label.as_str()),
-            ));
+            spans.push(Span::raw(age(self.last_flare_update)));
         }
         if let Some(data_wall) = self.dunl_data_wall {
             // dUNL data age: the manifest itself, not the last receive (the
@@ -338,11 +274,13 @@ impl Component for StatusBar {
                 style,
             ));
         }
-        if self.last_any_update_wall.is_some() {
+        if let Some(wall) = self.last_any_update_wall {
             spans.push(Span::raw("  "));
             spans.push(Span::styled("@", label_style));
-            let wall_str = self.cached_wall_time.as_deref().expect("wall time cached");
-            spans.push(Span::styled(wall_str, theme::accent_style()));
+            spans.push(Span::styled(
+                fmt::fmt_local_hms(wall),
+                theme::accent_style(),
+            ));
         }
         if !self.cached_price_spans.is_empty() {
             spans.extend(self.cached_price_spans.clone());
@@ -380,6 +318,11 @@ impl Component for StatusBar {
     }
 }
 
+/// Freshness label for the last update, `-` when there was none.
+fn age(latest: Option<Instant>) -> String {
+    latest.map_or_else(|| "-".into(), |t| freshness_label(t.elapsed().as_secs()))
+}
+
 /// "59s" / "1m" / "59m" / "1h" freshness bucket for an elapsed-secs value.
 /// The `None` (never updated) case renders `-` in the caller, not here.
 fn freshness_label(secs: u64) -> String {
@@ -400,7 +343,7 @@ mod tests {
     ///
     /// TC-136: freshness_label bucket boundaries — 59s/1m/59m/1h.
     ///
-    /// TC-136: cached_freshness_label keeps the `-` path when no update was seen.
+    /// TC-136: `age` keeps the `-` path when no update was seen.
     #[test]
     fn freshness_label_contract() {
         // freshness label boundaries
@@ -411,9 +354,7 @@ mod tests {
         assert_eq!(freshness_label(3600), "1h");
 
         // cached freshness label none uses dash
-        let mut cache = None;
-        assert_eq!(StatusBar::cached_freshness_label(&mut cache, None), "-");
-        assert!(cache.is_none());
+        assert_eq!(age(None), "-");
     }
 
     /// Connection and Flare states go stale on schedule and recover.
@@ -497,29 +438,13 @@ mod tests {
     }
 
     #[test]
-    fn tick_ages_freshness_and_draw_does_not_mutate_caches() {
+    fn draw_shows_server_freshness() {
         let mut bar = StatusBar::new("acct".into(), Network::Testnet, false);
         bar.last_server_update = Some(Instant::now() - Duration::from_secs(2));
-        bar.update(&Action::Tick).expect("tick");
-        assert_eq!(bar.freshness_srv.as_ref().unwrap().1, "2s");
-        let cached = bar.freshness_srv.clone();
-        let tick = bar.tick;
-        let wall_cache = bar.cached_wall_time.clone();
-
-        crate::test_support::render_to_string(120, 1, |frame| {
+        let rendered = crate::test_support::render_to_string(120, 1, |frame| {
             bar.draw(frame, frame.area()).expect("draw");
         });
-        assert_eq!(bar.freshness_srv, cached);
-        assert_eq!(bar.cached_wall_time, wall_cache);
-        assert_eq!(bar.tick, tick);
-
-        bar.last_server_update = Some(Instant::now() - Duration::from_secs(3));
-        crate::test_support::render_to_string(120, 1, |frame| {
-            bar.draw(frame, frame.area()).expect("draw");
-        });
-        assert_eq!(bar.freshness_srv, cached, "draw must not age the cache");
-        bar.update(&Action::Tick).expect("next tick");
-        assert_eq!(bar.freshness_srv.as_ref().unwrap().1, "3s");
+        assert!(rendered.contains("srv:2s"), "{rendered}");
     }
 
     /// TC-174: draw renders the flare dot and dUNL data-age marker when fed
