@@ -85,8 +85,8 @@ impl Component for AssetsTab {
                 self.focus_index = (self.focus_index + 3) % 4;
                 self.update_focus();
             }
-            Action::FocusAt(column, row) => {
-                if let Some(i) = crate::components::area_at(&self.areas, *column, *row) {
+            Action::FocusAt(x, y) => {
+                if let Some(i) = crate::components::area_at(&self.areas, *x, *y) {
                     self.focus_index = i;
                     self.update_focus();
                 }

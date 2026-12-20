@@ -1083,16 +1083,16 @@ impl WalletPanel {
     /// A click inside the open composer moves its row or list selection onto the clicked line.
     /// It never edits, opens, confirms or submits: Enter / `e` / `s` stay on the keyboard, and
     /// `DangerConfirm` has neither rows nor a list.
-    pub(super) fn click_composer(&mut self, column: u16, row: u16) {
+    pub(super) fn click_composer(&mut self, x: u16, y: u16) {
         let hits = &self.composer_hits;
-        if !hits.area.contains(Position::new(column, row)) {
+        if !hits.area.contains(Position::new(x, y)) {
             return;
         }
-        let field = hits.fields.iter().position(|&y| y == row);
+        let field = hits.fields.iter().position(|&line| line == y);
         let item = hits
             .items
             .iter()
-            .position(|&y| y == row)
+            .position(|&line| line == y)
             .zip(hits.first_item);
         match (&mut self.composer, field, item) {
             (Some(ComposerPhase::AccountSet), Some(k), _) => self.field_row = k,
@@ -1214,16 +1214,9 @@ impl WalletPanel {
             ComposerPhase::Tx { spec, row, values } => self.tx_body(spec, *row, values),
         };
         frame.render_widget(body, inner);
-        let mut hits = ComposerHits::scan(frame.buffer_mut(), inner);
         // Pin the list offset to this frame's selection, not the one at click time.
-        hits.first_item = self
-            .composer
-            .as_mut()
-            .and_then(ComposerPhase::selected_mut)
-            .map(|s| *s)
-            .zip(hits.selected_item)
-            .map(|(s, sel)| s - sel);
-        self.composer_hits = hits;
+        let selected = self.composer.as_ref().and_then(ComposerPhase::selected);
+        self.composer_hits = ComposerHits::scan(frame.buffer_mut(), inner, selected);
     }
 
     // One body per composer phase; `render_composer` only sizes the popup and dispatches.
@@ -1943,12 +1936,13 @@ pub(super) struct ComposerHits {
     /// Picker / list entries: `⟩ ` for the selected one, a two-space indent otherwise.
     items: Vec<u16>,
     selected_item: Option<usize>,
-    /// List index of the first drawn entry, set by `render_composer`.
+    /// List index of the first drawn entry.
     first_item: Option<usize>,
 }
 
 impl ComposerHits {
-    fn scan(buf: &Buffer, inner: Rect) -> Self {
+    /// `selected` is the phase's list selection this frame, which pins `first_item`.
+    fn scan(buf: &Buffer, inner: Rect, selected: Option<usize>) -> Self {
         let mut hits = Self {
             area: inner,
             ..Self::default()
@@ -1970,6 +1964,9 @@ impl ComposerHits {
                 hits.items.push(y);
             }
         }
+        hits.first_item = selected
+            .zip(hits.selected_item)
+            .and_then(|(s, sel)| s.checked_sub(sel));
         hits
     }
 }

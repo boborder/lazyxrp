@@ -111,6 +111,30 @@ pub(crate) fn render_to_string(
         .collect()
 }
 
+/// Renders a draw closure into one `String` per screen line, so a cell's screen x is the char
+/// index of its symbol (every symbol drawn in tests is one column wide).
+pub(crate) fn render_to_lines(
+    width: u16,
+    height: u16,
+    draw: impl FnOnce(&mut ratatui::Frame),
+) -> Vec<String> {
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))
+        .expect("test backend");
+    terminal.draw(draw).expect("draw to test backend");
+    let buf = terminal.backend().buffer();
+    (0..height)
+        .map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect())
+        .collect()
+}
+
+/// Screen `(x, y)` of the first cell of `needle` in `render_to_lines` output.
+pub(crate) fn find_text(lines: &[String], needle: &str) -> Option<(u16, u16)> {
+    lines.iter().enumerate().find_map(|(y, line)| {
+        let i = line.find(needle)?;
+        Some((line[..i].chars().count() as u16, y as u16))
+    })
+}
+
 /// Deterministic local JSON-RPC server for write/read path tests (no public network).
 pub(crate) mod rpc_mock {
     use std::time::Duration;

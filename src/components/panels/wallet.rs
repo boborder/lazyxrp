@@ -312,6 +312,16 @@ impl ComposerPhase {
     }
 
     /// The selected entry of a picker or list.
+    fn selected(&self) -> Option<usize> {
+        match self {
+            Self::PickKind { selected }
+            | Self::TxPick { selected }
+            | Self::OfferCancel { selected, .. }
+            | Self::Escrows { selected, .. } => Some(*selected),
+            _ => None,
+        }
+    }
+
     fn selected_mut(&mut self) -> Option<&mut usize> {
         match self {
             Self::PickKind { selected }
@@ -501,9 +511,9 @@ impl Component for WalletPanel {
     }
 
     fn update(&mut self, action: &Action) -> color_eyre::Result<Option<Action>> {
-        if let Action::SelectAt(column, row) = action {
+        if let Action::SelectAt(x, y) = action {
             if self.is_focused {
-                self.click_composer(*column, *row);
+                self.click_composer(*x, *y);
             }
             return Ok(None);
         }
@@ -3114,31 +3124,38 @@ mod tests {
         panel
     }
 
-    /// The drawn composer as `[row][column]` cell symbols.
-    fn drawn_composer(panel: &mut WalletPanel) -> Vec<Vec<String>> {
-        let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 50)).unwrap();
-        terminal
-            .draw(|f| panel.render_composer(f, f.area()))
-            .unwrap();
-        let buf = terminal.backend().buffer();
-        (0..50)
-            .map(|y| (0..100).map(|x| buf[(x, y)].symbol().to_string()).collect())
-            .collect()
+    /// The drawn composer, one `String` per screen line.
+    fn drawn_composer(panel: &mut WalletPanel) -> Vec<String> {
+        crate::test_support::render_to_lines(100, 50, |f| panel.render_composer(f, f.area()))
     }
 
     /// TC-378: every form's drawn rows are found, one per editable row and none in pickers or
-    /// lists, so a click lands on the row drawn under it.
+    /// lists, so a click on a drawn row focuses exactly that row.
     #[test]
     fn composer_hits_find_every_form_row() {
         fn assert_rows(panel: &mut WalletPanel, what: &str) {
-            drawn_composer(panel);
+            let screen = drawn_composer(panel);
             let want = match &panel.composer {
                 Some(ComposerPhase::AccountSet) => ACCOUNT_SET_ROWS,
                 Some(phase) => phase.row_count(),
                 None => panic!("{what}: composer did not open"),
             };
-            assert_eq!(panel.composer_hits.fields.len(), want, "{what}");
+            let rows: Vec<u16> = (0..50u16)
+                .filter(|&y| {
+                    let l = &screen[usize::from(y)];
+                    l.contains("[ ] ") || l.contains("[*] ")
+                })
+                .collect();
+            let mut clicked = 0;
+            for y in rows {
+                let line = &screen[usize::from(y)];
+                let x = line[..line.find('[').unwrap()].chars().count() as u16;
+                panel.click_composer(x, y);
+                if drawn_composer(panel)[usize::from(y)].contains("[*] ") {
+                    clicked += 1;
+                }
+            }
+            assert_eq!(clicked, want, "{what}");
         }
         let mut panel = smart_account_panel();
         panel.fxrp_direct_mint = Some(crate::xrpl::FxrpDirectMintInfo {
@@ -3186,18 +3203,12 @@ mod tests {
             selected: 12,
         });
         let screen = drawn_composer(&mut panel);
-        let (y, line) = screen
-            .iter()
-            .map(|row| row.concat())
-            .enumerate()
-            .find(|(_, l)| l.contains("#3  "))
-            .expect("first drawn offer");
-        let x = line.chars().position(|c| c == '#').unwrap();
+        let (x, y) = crate::test_support::find_text(&screen, "#3  ").expect("first drawn offer");
 
         if let Some(ComposerPhase::OfferCancel { selected, .. }) = &mut panel.composer {
             *selected = 0;
         }
-        panel.click_composer(x as u16, y as u16);
+        panel.click_composer(x, y);
 
         assert!(matches!(
             panel.composer,
@@ -3205,25 +3216,19 @@ mod tests {
         ));
     }
 
-    fn line_with(screen: &[Vec<String>], needle: &str) -> String {
+    fn line_with(screen: &[String], needle: &str) -> String {
         screen
             .iter()
-            .map(|row| row.concat())
             .find(|l| l.contains(needle))
             .expect(needle)
+            .clone()
     }
 
     /// Clicks the first cell of `needle` on the drawn composer; returns the redrawn screen.
-    fn click_text(panel: &mut WalletPanel, needle: &str) -> Vec<Vec<String>> {
+    fn click_text(panel: &mut WalletPanel, needle: &str) -> Vec<String> {
         let screen = drawn_composer(panel);
-        let (x, y) = (0..50)
-            .flat_map(|y| (0..100).map(move |x| (x, y)))
-            .find(|&(x, y)| screen[y][x..].concat().starts_with(needle))
-            .expect(needle);
-        assert_eq!(
-            panel.update(&Action::SelectAt(x as u16, y as u16)).unwrap(),
-            None
-        );
+        let (x, y) = crate::test_support::find_text(&screen, needle).expect(needle);
+        assert_eq!(panel.update(&Action::SelectAt(x, y)).unwrap(), None);
         drawn_composer(panel)
     }
 
