@@ -259,16 +259,6 @@ ensure_downloader() {
     die "curl or wget is required. Please install one of them first."
 }
 
-# Prefer curl; fall back to wget (CodeRabbit-style).
-fetch() {
-    local url="$1"
-    if has curl; then
-        curl -fsSL "${CURL_RETRY[@]}" -H "User-Agent: ${UA}" "$url"
-    else
-        wget -q --https-only --tries=3 --timeout=15 --user-agent="${UA}" -O - "$url"
-    fi
-}
-
 fetch_soft() {
     local url="$1"
     if has curl; then

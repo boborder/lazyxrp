@@ -4,9 +4,8 @@
 [tools]
 rust = "stable"
 hyperfine = "latest"
-# CI security-advisories parity (`.github/workflows/ci.yml`): cargo-audit and cargo-deny (ignores in deny.toml and .cargo/audit.toml).
-# Pinned to the versions ci.yml installs; bump both together.
-"cargo:cargo-audit" = "0.23.0"
+# CI security-advisories parity (`.github/workflows/ci.yml`): cargo-deny (ignores in deny.toml).
+# Pinned to the version ci.yml installs; bump both together.
 "cargo:cargo-deny" = "0.22.3"
 # benchmark.sh runs cargo bloat in every mode; without it that step SKIPs (FAILs with --ci).
 "cargo:cargo-bloat" = "latest"
@@ -17,10 +16,6 @@ vhs = "latest"
 [tasks.install]
 description = "Source ./install.sh from repo root (same as curl installer; INSTALL_DIR / --method / see install.sh --help)"
 run = ". ./install.sh -q"
-
-[tasks.tags]
-description = "List local git tags"
-run = "git tag -l"
 
 # --- Development loop (mirrors CI gates; see AGENTS.md execution contract) ---
 
@@ -54,8 +49,8 @@ env = { RUSTDOCFLAGS = "-D warnings" }
 run = "cargo doc --locked --no-deps --document-private-items --all-features --workspace"
 
 [tasks.audit]
-description = "CI Security Advisories gate: cargo-audit + cargo-deny (ignores in deny.toml and .cargo/audit.toml)"
-run = "cargo audit && cargo deny check"
+description = "CI Security Advisories gate: cargo-deny (RustSec advisories, licenses, bans, sources; ignores in deny.toml)"
+run = "cargo deny check"
 
 [tasks.update]
 description = "Update Cargo.lock within semver, then rebuild-check + advisory rescan + stale-cache sweep (replaced dependency versions leave their old builds behind)"
