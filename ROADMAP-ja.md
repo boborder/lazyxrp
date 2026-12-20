@@ -77,7 +77,7 @@ Unsupported の種別（署名不可）を理由別にまとめる:
 
 ### 出荷済み
 
-出荷済みのパネル・composer（Account、FXRP、FTSO、Payment / Offer / Escrow / AMM / AccountDelete / Transaction / Smart Account の wallet composer、Watch ビュー）は [`DESIGN.md`](DESIGN.md) に記述。キーとレイアウトは同ファイル、挙動は `docs/architecture-ja.md`。ここで出荷した表示関連: Watch / Operate 分離（`--watch`、0.6.0）、AMM no-pool 表示（0.6.1）、FTSO の `Age` staleness 列（F2-d、2026-10-20）、FXRP パネルの `Max now` / `Cap used` / 停止 badge / vault ポジション（F1-c、F1-d、F2-c）、C2 composer の personal account prefill（F4-b、2026-10-24）、レビュー修正バッチの UI 修正（2026-10-21）— [出荷履歴](#出荷履歴)参照。
+出荷済みのパネル・composer（Account、FXRP、FTSO、Payment / Offer / Escrow / AMM / AccountDelete / Transaction / Smart Account の wallet composer、Watch ビュー）は [`DESIGN.md`](DESIGN.md) に記述。キーとレイアウトは同ファイル、挙動は `docs/architecture-ja.md`。ここで出荷した表示関連: Watch / Operate 分離（`--watch`、0.6.0）、AMM no-pool 表示（0.6.1）、FTSO の `Age` staleness 列（F2-d、2026-10-20）、FXRP パネルの `Max now` / `Cap used` / 停止 badge / vault ポジション（F1-c、F1-d、F2-c）、C2 composer の personal account prefill（F4-b、2026-10-24）、レビュー修正バッチの UI 修正（2026-10-21）、オプトインのマウス操作（ルートの `mouse = true`: タブ・パネル・行のクリックとホイール、composer のフォーム行とピッカーのクリック。未リリース、TC-377、TC-378）— [出荷履歴](#出荷履歴)参照。
 
 ### 未着手・計画
 

@@ -153,6 +153,8 @@ Defaults: [`config.default.toml`](config.default.toml) `keybindings.Splash`. Use
 | `?` | Help overlay; `Esc` or `?` closes |
 | `1`–`4` | Jump tab |
 
+**Mouse** (root `mouse = true` in `config.toml`; off by default because capture disables the terminal's text selection, which then needs Shift / Option). Click a tab to jump to it; click a panel to focus it and select the table row under the pointer; the wheel focuses the panel under the pointer and moves its row selection like `j` / `k`. Inside an open composer a click focuses the form row under the pointer or selects the picker / list entry under it (same as moving there with `Tab` / `j` / `k`); it never edits, opens, submits or confirms (`e` / `Enter` / `s` stay on the keyboard), and a type-to-confirm prompt ignores clicks. While a modal owns input, clicks cannot switch tab or panel and the wheel does nothing; the help overlay ignores the mouse entirely.
+
 ### Panel-local (focus / modal)
 
 **Wallet + composer** (`wallet.rs`, `wallet_composer.rs`)

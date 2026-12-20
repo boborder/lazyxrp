@@ -4,6 +4,10 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 
+### Added
+
+- Mouse support in the TUI, opt-in with root `mouse = true` in `config.toml`: click a tab to switch, click a panel to focus it and select the row under the pointer, scroll the wheel to move the selection in the panel under the pointer. Off by default because capture disables the terminal's own text selection (Shift / Option still selects). Inside an open composer a click focuses the form row or selects the picker / list entry under the pointer; it never edits, opens, submits or confirms, and a type-to-confirm prompt ignores clicks. The help overlay ignores the mouse.
+
 ## [0.12.1] - 2026-12-15
 
 ### Fixed

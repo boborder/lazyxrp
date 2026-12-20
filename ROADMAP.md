@@ -77,7 +77,7 @@ Pseudo-transactions (`EnableAmendment` / `SetFee` / `UNLModify`) are out of scop
 
 ### Shipped
 
-Shipped panels and composers (Account, FXRP, FTSO, wallet composers for Payment / Offer / Escrow / AMM / AccountDelete / Transaction / Smart Account, the Watch view) are described in [`DESIGN.md`](DESIGN.md); keys and layout live there, behavior in `docs/architecture.md`. Display work shipped here: Watch / Operate split (`--watch`, 0.6.0), AMM no-pool display (0.6.1), FTSO `Age` staleness column (F2-d, 2026-10-20), FXRP panel `Max now` / `Cap used` / pause badge / vault positions (F1-c, F1-d, F2-c), personal-account prefill in the C2 composer (F4-b, 2026-10-24), review-batch UI fixes (2026-10-21); see [Shipped history](#shipped-history).
+Shipped panels and composers (Account, FXRP, FTSO, wallet composers for Payment / Offer / Escrow / AMM / AccountDelete / Transaction / Smart Account, the Watch view) are described in [`DESIGN.md`](DESIGN.md); keys and layout live there, behavior in `docs/architecture.md`. Display work shipped here: Watch / Operate split (`--watch`, 0.6.0), AMM no-pool display (0.6.1), FTSO `Age` staleness column (F2-d, 2026-10-20), FXRP panel `Max now` / `Cap used` / pause badge / vault positions (F1-c, F1-d, F2-c), personal-account prefill in the C2 composer (F4-b, 2026-10-24), review-batch UI fixes (2026-10-21), opt-in mouse (root `mouse = true`: tab / panel / row click, wheel, form row and picker clicks in the composer; Unreleased, TC-377, TC-378); see [Shipped history](#shipped-history).
 
 ### Open / planned
 
