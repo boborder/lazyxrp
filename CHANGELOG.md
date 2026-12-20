@@ -4,6 +4,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-20
+
 ### Added
 
 - Mouse support in the TUI, opt-in with root `mouse = true` in `config.toml`: click a tab to switch, click a panel to focus it and select the row under the pointer, scroll the wheel to move the selection in the panel under the pointer. Off by default because capture disables the terminal's own text selection (Shift / Option still selects). Inside an open composer a click focuses the form row or selects the picker / list entry under the pointer; it never edits, opens, submits or confirms, and a type-to-confirm prompt ignores clicks. The help overlay ignores the mouse.
@@ -365,7 +367,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 See [GitHub Releases](https://github.com/boborder/lazyxrp/releases) for 0.2.11 and older.
 
-[Unreleased]: https://github.com/boborder/lazyxrp/compare/v0.12.1...HEAD
+[Unreleased]: https://github.com/boborder/lazyxrp/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/boborder/lazyxrp/compare/v0.12.1...v0.13.0
 [0.12.1]: https://github.com/boborder/lazyxrp/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/boborder/lazyxrp/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/boborder/lazyxrp/compare/v0.10.2...v0.11.0
