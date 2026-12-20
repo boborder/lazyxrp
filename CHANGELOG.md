@@ -4,6 +4,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-21
+
 ### Changed
 
 - Internal cleanup (no CLI/TUI behavior change except the status bar ages below): duplicated signing builders, the tx detail parsers, the Payment submit paths and the per-transaction submit error actions are consolidated; single-caller wrappers, unused fields and test-only state are removed.
@@ -374,7 +376,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 See [GitHub Releases](https://github.com/boborder/lazyxrp/releases) for 0.2.11 and older.
 
-[Unreleased]: https://github.com/boborder/lazyxrp/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/boborder/lazyxrp/compare/v0.13.1...HEAD
+[0.13.1]: https://github.com/boborder/lazyxrp/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/boborder/lazyxrp/compare/v0.12.1...v0.13.0
 [0.12.1]: https://github.com/boborder/lazyxrp/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/boborder/lazyxrp/compare/v0.11.0...v0.12.0

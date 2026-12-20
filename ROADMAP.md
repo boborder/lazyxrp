@@ -6,8 +6,8 @@
 
 **Planning view.** Requirements → [`requirements.md`](docs/requirements.md) · System behavior → [`architecture.md`](docs/architecture.md) · UI/UX → [`DESIGN.md`](DESIGN.md) · Pivot log → [`roadmap-log.md`](docs/roadmap-log.md).
 
-**Current version:** `Cargo.toml` → 0.13.0 (2026-12-20)
-**Last updated:** 2026-12-20
+**Current version:** `Cargo.toml` → 0.13.1 (2026-12-21)
+**Last updated:** 2026-12-21
 
 **Priority:** P0 = release blocker · P1 = main goal of the next milestone · P2 = planned · P3 = spare capacity / demand-driven · "Later" = unscheduled. Within a horizon, work from the top.
 
@@ -333,6 +333,7 @@ Chronological. Mid-term (0.4.0), short-term and shipped items are merged here; t
 | 2026-12-15 | 0.12.0 | Full-read review: fixes | **Done**. Flare EVM fee cap applies to the fee actually sent; status-bar bid/ask labels corrected; tx detail shows every field once (partial-payment Flags, SendMax); `sa-*` print the bare hash and wait for validation; Flare RPC timeout; paged account lists; one pending wallet write; production prompt decline exits non-zero |
 | 2026-12-15 | 0.12.1 | Full-read review: fixes | **Done**. Benchmark toolchain restored; TUI polls fetch only the first page (CLI pages fully) and stream results per group; tx history keeps loaded pages without duplicates; panels clear on network switch; unactivated accounts show "account not activated"; AccountSet refuses invalid TickSize/TransferRate pastes whole; secrets kept out of config errors; `<Ctrl-A>` stays Ctrl+a; CD manual runs from a branch stop before publish; install.sh stops on Ctrl-C |
 | 2026-12-20 | 0.13.0 | Mouse support | **Done**. Opt-in root `mouse = true`: click a tab to switch, click a panel to focus it and select the row under the pointer, the wheel moves the selection; in an open composer a click focuses a form row or picks an entry but never edits, submits or confirms |
+| 2026-12-21 | 0.13.1 | Internal cleanup | **Done**. Duplicated signing builders, tx detail parsers and submit paths consolidated (no CLI/TUI behavior change); status bar ages computed at draw time; CI security gate is `cargo deny check` alone |
 
 Long-term items shipped: F-01 AccountDelete (0.5.0, 2026-10-11) with composer `x` + `-x account-delete`, TC-232–233; Watch / Operate split (0.6.0, 2026-10-11), TC-234–235.
 

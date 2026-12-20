@@ -6,8 +6,8 @@
 
 **計画ビュー。** 要件 → [`requirements-ja.md`](docs/requirements-ja.md) · システム挙動 → [`architecture-ja.md`](docs/architecture-ja.md) · UI/UX → [`DESIGN.md`](DESIGN.md) · 進路変更記録 → [`roadmap-log-ja.md`](docs/roadmap-log-ja.md)。
 
-**現行バージョン:** `Cargo.toml` → 0.13.0（2026-12-20）
-**最終更新:** 2026-12-20
+**現行バージョン:** `Cargo.toml` → 0.13.1（2026-12-21）
+**最終更新:** 2026-12-21
 
 **優先度:** P0 = リリースブロッカー · P1 = 次マイルストーンの主目標 · P2 = 計画済み · P3 = 余力・需要次第 · 「Later」= 未スケジュール。各 horizon 内は上から着手。
 
@@ -253,6 +253,7 @@ Unsupported / Planned の種別の理由別グルーピングは [A](#a-xrpl-ト
 | 2026-12-15 | 0.12.0 | 全体レビュー（通読）: 修正 | **済**。Flare EVM の手数料上限を実際の送信値に適用。ステータスバーの bid/ask 表示を修正。TX 詳細で全欄を 1 回ずつ表示（partial payment の Flags・SendMax）。`sa-*` はハッシュだけを出力し validated を待つ。Flare RPC にタイムアウト。アカウント一覧のページ送り。wallet の書き込みは同時に 1 件。本番の確認を断ると非 0 終了 |
 | 2026-12-15 | 0.12.1 | 全体レビュー（通読）: 修正 | **済**。Benchmark のツールチェーンを復旧。TUI の poll は 1 ページ目だけ取得し（CLI は全ページ）、グループごとに結果を表示。tx history の追加ページを重複なく保持。ネットワーク切り替えでパネルを消去。未有効化のアカウントに「account not activated」を表示。AccountSet の不正な TickSize/TransferRate の貼り付けは丸ごと拒否。config エラーに秘密を出さない。`<Ctrl-A>` は Ctrl+a のまま。ブランチからの CD 手動実行は公開前に停止。install.sh は Ctrl-C で停止 |
 | 2026-12-20 | 0.13.0 | マウス対応 | **済**。ルートの `mouse = true` で有効化。タブのクリックで切り替え、パネルのクリックでフォーカスとポインタ下の行の選択、ホイールで選択を移動。開いた composer ではクリックでフォームの行へのフォーカスや項目の選択だけを行い、編集・送信・確定はしない |
+| 2026-12-21 | 0.13.1 | 内部の整理 | **済**。署名の組み立て・tx 詳細のパーサ・送信経路の重複を統合（CLI/TUI の挙動は不変）。ステータスバーの経過時間は描画時に計算。CI のセキュリティゲートは `cargo deny check` のみ |
 
 長期項目の出荷: F-01 AccountDelete（0.5.0、2026-10-11）は composer `x` + `-x account-delete`、TC-232–233。Watch / Operate 分離（0.6.0、2026-10-11）、TC-234–235。
 
