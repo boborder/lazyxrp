@@ -21,6 +21,8 @@ pub struct AssetsTab {
     pay: LedgerObjectsPanel,
     escrow: LedgerObjectsPanel,
     focus_index: usize,
+    /// Drawn rect per focus slot (nft, objects, pay, escrow).
+    areas: [Rect; 4],
     action_tx: Option<tokio::sync::mpsc::UnboundedSender<Action>>,
 }
 
@@ -34,6 +36,7 @@ impl AssetsTab {
             pay: LedgerObjectsPanel::new("Pay channels", LedgerObjectFilter::PayChannelOnly),
             escrow: LedgerObjectsPanel::new("Escrows", LedgerObjectFilter::EscrowOnly),
             focus_index: 0,
+            areas: [Rect::default(); 4],
             action_tx: None,
         }
     }
@@ -82,6 +85,12 @@ impl Component for AssetsTab {
                 self.focus_index = (self.focus_index + 3) % 4;
                 self.update_focus();
             }
+            Action::FocusAt(column, row) => {
+                if let Some(i) = crate::components::area_at(&self.areas, *column, *row) {
+                    self.focus_index = i;
+                    self.update_focus();
+                }
+            }
             _ => {}
         }
 
@@ -106,6 +115,7 @@ impl Component for AssetsTab {
             Constraint::Percentage(20),
         ])
         .areas(area);
+        self.areas = [a, b, c, d];
 
         self.nft.draw(frame, a)?;
         self.objects.draw(frame, b)?;

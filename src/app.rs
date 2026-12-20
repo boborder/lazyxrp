@@ -2,9 +2,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
-    layout::{Constraint, Layout, Rect},
+    layout::{Constraint, Layout, Position, Rect},
     style::Style,
     text::{Line, Span},
     widgets::{Block, Paragraph, Tabs},
@@ -40,6 +40,39 @@ use crate::{
 const POLL_SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 /// Tab labels (index mirrors `panels` Vec order)
 pub(crate) const TAB_TITLES: &[&str] = &["󰖟 Overview", "󰀉 Account", "󰠿 Market", "󰒍 Assets"];
+const TAB_DIVIDER: &str = " │ ";
+
+fn tab_titles() -> impl Iterator<Item = Line<'static>> {
+    TAB_TITLES.iter().enumerate().map(|(i, t)| {
+        Line::from(vec![
+            Span::styled(format!("{} ", i + 1), theme::dim_style()),
+            Span::raw(*t),
+        ])
+    })
+}
+
+fn tab_bar(active_tab: usize) -> Tabs<'static> {
+    Tabs::new(tab_titles())
+        .select(active_tab)
+        .divider(Span::styled(TAB_DIVIDER, theme::dim_style()))
+        .highlight_style(Style::new().fg(theme::HIGHLIGHT_BG).bold().underlined())
+        .block(Block::default())
+}
+
+/// Tab under column `x` of the tab bar (0 = its left edge), mirroring `Tabs`: one space of padding
+/// on each side of a title, then the divider. Divider cells belong to no tab.
+fn tab_at(x: u16) -> Option<usize> {
+    let divider = Span::raw(TAB_DIVIDER).width();
+    let mut start = 0;
+    for (i, title) in tab_titles().enumerate() {
+        let end = start + title.width() + 2;
+        if (start..end).contains(&usize::from(x)) {
+            return Some(i);
+        }
+        start = end + divider;
+    }
+    None
+}
 
 fn footer_line(active_tab: usize) -> Line<'static> {
     let bold = Style::new().bold();
@@ -107,6 +140,9 @@ pub struct App {
     last_refresh_tx_history: Option<Instant>,
     should_quit: bool,
     should_suspend: bool,
+    /// Tab bar and panel area as last drawn, for mouse hit-testing.
+    tabs_area: Rect,
+    main_area: Rect,
     last_tick_key_events: Vec<KeyEvent>,
     action_tx: mpsc::UnboundedSender<Action>,
     action_rx: mpsc::UnboundedReceiver<Action>,
@@ -277,6 +313,8 @@ impl App {
             last_refresh_tx_history: None,
             should_quit: false,
             should_suspend: false,
+            tabs_area: Rect::default(),
+            main_area: Rect::default(),
             config: Arc::new(config),
             credential,
             flare_evm_key: secrets.flare_evm_key,
@@ -300,7 +338,9 @@ impl App {
     }
 
     pub async fn run(&mut self) -> color_eyre::Result<()> {
-        let mut tui = Tui::new()?.tick_rate(self.tick_rate);
+        let mut tui = Tui::new()?
+            .tick_rate(self.tick_rate)
+            .mouse(self.config.mouse);
         tui.enter()?;
 
         let action_tx = self.action_tx.clone();
@@ -426,6 +466,7 @@ impl App {
             Event::Tick => action_tx.send(Action::Tick)?,
             Event::Resize(x, y) => action_tx.send(Action::Resize(*x, *y))?,
             Event::Key(key) => self.on_key_event(*key)?,
+            Event::Mouse(mouse) => return self.on_mouse_event(*mouse),
             _ => {}
         }
         // The help overlay owns the keyboard while open.
@@ -437,6 +478,44 @@ impl App {
         {
             action_tx.send(action)?;
         }
+        Ok(())
+    }
+
+    /// The mouse only emits nav / selection actions. The help overlay ignores it; while a modal or
+    /// form owns input a click only reaches it as `SelectAt` (row or list pick inside it), so a
+    /// click can neither confirm a write, dismiss a confirmation, nor switch tab or panel.
+    fn on_mouse_event(&mut self, mouse: MouseEvent) -> color_eyre::Result<()> {
+        if self.show_help {
+            return Ok(());
+        }
+        let (column, row) = (mouse.column, mouse.row);
+        let at = Position::new(column, row);
+        if self.keymap_suppressed {
+            if mouse.kind == MouseEventKind::Down(MouseButton::Left) && self.main_area.contains(at)
+            {
+                self.action_tx.send(Action::SelectAt(column, row))?;
+            }
+            return Ok(());
+        }
+        if self.tabs_area.contains(at) {
+            if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                && let Some(tab) = tab_at(column - self.tabs_area.x)
+            {
+                self.action_tx.send(Action::TabJump(tab))?;
+            }
+            return Ok(());
+        }
+        if !self.main_area.contains(at) {
+            return Ok(());
+        }
+        let then = match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => Action::SelectAt(column, row),
+            MouseEventKind::ScrollDown => Action::SelectNext,
+            MouseEventKind::ScrollUp => Action::SelectPrev,
+            _ => return Ok(()),
+        };
+        self.action_tx.send(Action::FocusAt(column, row))?;
+        self.action_tx.send(then)?;
         Ok(())
     }
 
@@ -754,6 +833,8 @@ impl App {
                 | Action::FocusPrev
                 | Action::SelectNext
                 | Action::SelectPrev
+                | Action::FocusAt(..)
+                | Action::SelectAt(..)
                 | Action::TxDetailToggle
                 | Action::NftBurnStart
         ) {
@@ -810,6 +891,7 @@ impl App {
         let panels = &mut self.panels;
         let status_bar = &mut self.status_bar;
         let fps = &mut self.fps;
+        let (tabs_rect, main_rect) = (&mut self.tabs_area, &mut self.main_area);
 
         tui.terminal.draw(|frame| {
             let [tabs_area, main_area, hints_area, status_area] = Layout::vertical([
@@ -819,23 +901,10 @@ impl App {
                 Constraint::Length(1),
             ])
             .areas(frame.area());
+            *tabs_rect = tabs_area;
+            *main_rect = main_area;
 
-            let titles: Vec<Line<'_>> = TAB_TITLES
-                .iter()
-                .enumerate()
-                .map(|(i, t)| {
-                    Line::from(vec![
-                        Span::styled(format!("{} ", i + 1), theme::dim_style()),
-                        Span::raw(*t),
-                    ])
-                })
-                .collect();
-            let tabs = Tabs::new(titles)
-                .select(active_tab)
-                .divider(Span::styled(" │ ", theme::dim_style()))
-                .highlight_style(Style::new().fg(theme::HIGHLIGHT_BG).bold().underlined())
-                .block(Block::default());
-            frame.render_widget(tabs, tabs_area);
+            frame.render_widget(tab_bar(active_tab), tabs_area);
 
             let hints = footer_line(active_tab);
             frame.render_widget(Paragraph::new(hints).style(theme::dim_style()), hints_area);
@@ -1154,6 +1223,103 @@ mod tests {
         app.active_tab = TAB_ACCOUNT;
         press(&mut app, 't')?;
         assert!(app.keymap_suppressed, "composer opens on the Account tab");
+        Ok(())
+    }
+
+    /// TC-377: `tab_at` agrees with the drawn tab bar: a tab's digit and its left padding select
+    /// it, a divider cell selects none.
+    #[test]
+    fn tab_at_matches_rendered_tab_bar() {
+        let area = Rect::new(0, 0, 120, 1);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        ratatui::widgets::Widget::render(tab_bar(0), area, &mut buf);
+        let column_of = |s: &str| (0..120).find(|&x| buf[(x, 0)].symbol() == s).unwrap();
+
+        assert_eq!(tab_at(column_of("1")), Some(0));
+        let third = column_of("3");
+        assert_eq!(tab_at(third), Some(2));
+        assert_eq!(tab_at(third - 1), Some(2));
+        assert_eq!(buf[(third - 3, 0)].symbol(), "│");
+        assert_eq!(tab_at(third - 3), None);
+    }
+
+    /// TC-377: a tab click switches tabs; while the help overlay or a modal owns input the
+    /// mouse does nothing.
+    #[tokio::test]
+    async fn tab_click_switches_tabs_unless_input_is_owned() -> color_eyre::Result<()> {
+        let mut app = seeded_app().await?;
+        app.tabs_area = Rect::new(0, 0, 120, 1);
+        let click = |column| {
+            Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column,
+                row: 0,
+                modifiers: KeyModifiers::empty(),
+            })
+        };
+        let market = (0..120).find(|&x| tab_at(x) == Some(2)).unwrap();
+
+        app.route_event(&click(market))?;
+        app.drain_and_dispatch_actions(None)?;
+        assert_eq!(app.active_tab, 2);
+
+        app.show_help = true;
+        app.route_event(&click(0))?;
+        app.drain_and_dispatch_actions(None)?;
+        assert_eq!(app.active_tab, 2, "help overlay owns input");
+
+        app.show_help = false;
+        app.keymap_suppressed = true;
+        app.route_event(&click(0))?;
+        app.drain_and_dispatch_actions(None)?;
+        assert_eq!(app.active_tab, 2, "modal owns input");
+
+        app.keymap_suppressed = false;
+        app.route_event(&click(0))?;
+        app.drain_and_dispatch_actions(None)?;
+        assert_eq!(app.active_tab, 0);
+        Ok(())
+    }
+
+    /// TC-378: with the composer open (keymap suppressed) a click still reaches it and picks
+    /// the entry under the pointer; it does not open it.
+    #[tokio::test]
+    async fn click_reaches_open_composer() -> color_eyre::Result<()> {
+        let mut app = seeded_app().await?;
+        app.active_tab = TAB_ACCOUNT;
+        press(&mut app, 't')?;
+        assert!(app.keymap_suppressed);
+        let area = Rect::new(0, 0, 120, 40);
+        app.main_area = area;
+        let draw = |app: &mut App| {
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+            terminal
+                .draw(|f| app.panels[TAB_ACCOUNT].draw(f, area).unwrap())
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            (0..40u16)
+                .map(|y| {
+                    (0..120u16)
+                        .map(|x| buf[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+        };
+        let screen = draw(&mut app);
+        let y = screen.iter().position(|l| l.contains("[3]")).unwrap();
+        let x = screen[y][..screen[y].find("[3]").unwrap()].chars().count();
+
+        app.route_event(&Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: x as u16,
+            row: y as u16,
+            modifiers: KeyModifiers::empty(),
+        }))?;
+        app.drain_and_dispatch_actions(None)?;
+        let screen = draw(&mut app);
+        assert!(screen[y].contains("⟩ [3]"), "{}", screen.join("\n"));
+        assert!(app.keymap_suppressed, "the picker is still open");
         Ok(())
     }
 

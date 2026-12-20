@@ -24,6 +24,8 @@ pub struct OverviewTab {
     combined: CombinedOraclePanel,
     flare_wallet: FlareWalletPanel,
     focus_index: usize,
+    /// Drawn rect per focus slot (server, combined).
+    areas: [Rect; 2],
     flare_display: FlareDisplay,
     action_tx: Option<tokio::sync::mpsc::UnboundedSender<Action>>,
 }
@@ -38,6 +40,7 @@ impl OverviewTab {
             combined,
             flare_wallet: FlareWalletPanel::default(),
             focus_index: 0,
+            areas: [Rect::default(); 2],
             flare_display,
             action_tx: None,
         }
@@ -84,6 +87,12 @@ impl Component for OverviewTab {
                 self.focus_index -= 1;
                 self.update_focus();
             }
+            Action::FocusAt(column, row) => {
+                if let Some(i) = crate::components::area_at(&self.areas, *column, *row) {
+                    self.focus_index = i;
+                    self.update_focus();
+                }
+            }
             _ => {}
         }
 
@@ -97,6 +106,7 @@ impl Component for OverviewTab {
 
     fn draw(&mut self, frame: &mut Frame, area: Rect) -> color_eyre::Result<()> {
         if self.flare_display == FlareDisplay::Off {
+            self.areas = [area, Rect::default()];
             self.server.draw(frame, area)?;
             return Ok(());
         }
@@ -107,6 +117,7 @@ impl Component for OverviewTab {
         self.server.draw(frame, left)?;
         let [combined_area, wallet_area] =
             Layout::vertical([Constraint::Fill(1), Constraint::Length(7)]).areas(right);
+        self.areas = [left, combined_area];
         self.combined.draw(frame, combined_area)?;
         self.flare_wallet.draw(frame, wallet_area)?;
         Ok(())

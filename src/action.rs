@@ -120,6 +120,10 @@ pub enum Action {
     FocusPrev,
     SelectNext,
     SelectPrev,
+    /// Mouse: focus the visible tab's panel under this cell (column, row).
+    FocusAt(u16, u16),
+    /// Mouse click: select the table row under this cell in the focused panel.
+    SelectAt(u16, u16),
     NetworkChange(Network),
     /// Hotkey: cycle to the next XRPL network (mainnet→testnet→devnet→xahau→xahau-test→…).
     NetworkSwitchCycle,

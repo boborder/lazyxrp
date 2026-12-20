@@ -20,6 +20,8 @@ pub struct AccountWalletTab {
     account: AccountPanel,
     tx: TxHistoryPanel,
     focus_index: usize,
+    /// Drawn rect per focus slot (wallet or account, tx).
+    areas: [Rect; 2],
     action_tx: Option<tokio::sync::mpsc::UnboundedSender<Action>>,
 }
 
@@ -32,6 +34,7 @@ impl AccountWalletTab {
             account: AccountPanel::default(),
             tx: TxHistoryPanel::default(),
             focus_index: 0,
+            areas: [Rect::default(); 2],
             action_tx: None,
         };
         tab.update_focus();
@@ -90,6 +93,12 @@ impl Component for AccountWalletTab {
                 self.focus_index = 0;
                 self.update_focus();
             }
+            Action::FocusAt(column, row) => {
+                if let Some(i) = crate::components::area_at(&self.areas, *column, *row) {
+                    self.focus_index = i;
+                    self.update_focus();
+                }
+            }
             _ => {}
         }
 
@@ -108,6 +117,7 @@ impl Component for AccountWalletTab {
     fn draw(&mut self, frame: &mut Frame, area: Rect) -> color_eyre::Result<()> {
         let [top, bottom] =
             Layout::vertical([Constraint::Percentage(46), Constraint::Percentage(54)]).areas(area);
+        self.areas = [top, bottom];
 
         if self.wallet.has_wallet() {
             self.wallet.draw(frame, top)?;

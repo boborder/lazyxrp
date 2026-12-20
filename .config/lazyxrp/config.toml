@@ -2,6 +2,10 @@
 # data_dir = "~/.local/share/lazyxrp"
 # config_dir = "~/.config/lazyxrp"
 
+# Mouse in the TUI: click tabs / panels / rows, wheel scrolls. Off by default: while on, the
+# terminal's own text selection needs Shift (Option in iTerm2).
+# mouse = true
+
 [xrpl]
 # Network preset. Determines default RPC/WS endpoints.
 # Options: mainnet | testnet | devnet | xahau | xahau-test   Default: mainnet

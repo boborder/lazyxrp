@@ -25,6 +25,8 @@ pub struct MarketOracleTab {
     ftso: FlareFtsoPanel,
     oracle: OraclePanel,
     focus_index: usize,
+    /// Drawn rect per focus slot, in `focus_index` order (hidden FTSO skipped).
+    areas: [Rect; 6],
     flare_display: FlareDisplay,
     action_tx: Option<tokio::sync::mpsc::UnboundedSender<Action>>,
 }
@@ -41,6 +43,7 @@ impl MarketOracleTab {
             ftso: FlareFtsoPanel::default(),
             oracle: OraclePanel::default(),
             focus_index: 0,
+            areas: [Rect::default(); 6],
             flare_display,
             action_tx: None,
         }
@@ -106,6 +109,12 @@ impl Component for MarketOracleTab {
                 self.focus_index = (self.focus_index + self.panel_count() - 1) % self.panel_count();
                 self.update_focus();
             }
+            Action::FocusAt(column, row) => {
+                if let Some(i) = crate::components::area_at(&self.areas, *column, *row) {
+                    self.focus_index = i;
+                    self.update_focus();
+                }
+            }
             _ => {}
         }
 
@@ -136,6 +145,7 @@ impl Component for MarketOracleTab {
         ])
         .areas(top_right);
         if self.flare_display == FlareDisplay::Off {
+            self.areas = [top_left, path_a, amm_a, trust_a, bottom, Rect::default()];
             self.book.draw(frame, top_left)?;
             self.path.draw(frame, path_a)?;
             self.amm.draw(frame, amm_a)?;
@@ -146,6 +156,7 @@ impl Component for MarketOracleTab {
         let [ftso_a, oracle_a] =
             Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
                 .areas(bottom);
+        self.areas = [top_left, path_a, amm_a, trust_a, ftso_a, oracle_a];
 
         self.book.draw(frame, top_left)?;
         self.path.draw(frame, path_a)?;
@@ -212,6 +223,23 @@ mod tests {
             }
         }
         assert!(seen_oracle);
+    }
+
+    /// TC-377: a click focuses the panel drawn under it, with the hidden FTSO slot skipped.
+    #[test]
+    fn focus_at_focuses_panel_under_cell() {
+        let mut tab = MarketOracleTab::new(FlareDisplay::Off);
+        render_tab(&mut tab);
+
+        // 120x40: trust lines is the lowest of the right-hand column in the top 70%.
+        tab.update(&Action::FocusAt(100, 24)).unwrap();
+        assert!(tab.trust.is_focused);
+        assert!(!tab.book.is_focused);
+
+        // With Flare Off the oracle spans the bottom 30%.
+        tab.update(&Action::FocusAt(10, 35)).unwrap();
+        assert!(tab.oracle.is_focused);
+        assert!(!tab.trust.is_focused);
     }
 
     /// TC-119: Market Compact uses a one-line FTSO summary instead of the feed table.

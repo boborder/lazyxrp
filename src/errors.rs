@@ -20,6 +20,7 @@ pub fn init() -> color_eyre::Result<()> {
             let _ = crossterm::execute!(
                 std::io::stdout(),
                 crossterm::event::DisableBracketedPaste,
+                crossterm::event::DisableMouseCapture,
                 crossterm::terminal::LeaveAlternateScreen,
                 crossterm::cursor::Show
             );

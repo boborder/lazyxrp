@@ -1,6 +1,6 @@
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Rect},
+    layout::{Constraint, Layout, Position, Rect},
     widgets::{Scrollbar, ScrollbarOrientation, ScrollbarState, Table, TableState},
 };
 
@@ -12,6 +12,8 @@ use super::theme;
 pub struct SelectableTableState {
     table: TableState,
     scroll: ScrollbarState,
+    /// Table body as last drawn; `SelectAt` maps a click onto it.
+    area: Rect,
 }
 
 impl SelectableTableState {
@@ -57,9 +59,12 @@ impl SelectableTableState {
         (is_focused && len > 0).then(|| self.selected()).flatten()
     }
 
-    /// Handle `SelectNext` / `SelectPrev` for a focused non-empty table.
+    /// Handle `SelectNext` / `SelectPrev` / `SelectAt` for a focused non-empty table.
     pub fn handle_row_select(&mut self, action: &Action, is_focused: bool, len: usize) -> bool {
         match action {
+            Action::SelectAt(column, row) if is_focused && len > 0 => {
+                self.select_at(*column, *row, len)
+            }
             Action::SelectNext if is_focused && len > 0 => {
                 self.select_next(len);
                 true
@@ -70,6 +75,21 @@ impl SelectableTableState {
             }
             _ => false,
         }
+    }
+
+    /// The area's first line is the header: every table drawn here has a one-line header and
+    /// no block. A taller header would shift every click by its extra lines.
+    fn select_at(&mut self, column: u16, row: u16, len: usize) -> bool {
+        let area = self.area;
+        if !area.contains(Position::new(column, row)) || row == area.y {
+            return false;
+        }
+        let index = self.table.offset() + usize::from(row - area.y - 1);
+        if index >= len {
+            return false;
+        }
+        self.select(Some(index));
+        true
     }
 
     fn clamp(&mut self, len: usize) {
@@ -110,6 +130,7 @@ pub fn render_selectable_table<'a>(
 
     let [tbl_area, sb_area] =
         Layout::horizontal([Constraint::Fill(1), Constraint::Length(1)]).areas(area);
+    table_state.area = tbl_area;
 
     frame.render_stateful_widget(&table, tbl_area, table_state.table_mut());
     frame.render_stateful_widget(
@@ -150,5 +171,38 @@ mod tests {
         st.select_next(0);
         st.select_prev(0);
         assert_eq!(st.selected(), None);
+    }
+
+    /// TC-377: a click selects the row drawn under it; the header line, the empty space below
+    /// the rows and an unfocused table ignore it.
+    #[test]
+    fn click_selects_row_under_cell() {
+        use ratatui::widgets::Row;
+        let mut st = SelectableTableState::default();
+        st.reset_len(3);
+        let table = Table::new(
+            [Row::new(["a"]), Row::new(["b"]), Row::new(["c"])],
+            [Constraint::Fill(1)],
+        )
+        .header(Row::new(["H"]));
+        crate::test_support::render_to_string(20, 6, |f| {
+            render_selectable_table(f, f.area(), table, &mut st, true);
+        });
+
+        assert!(st.handle_row_select(&Action::SelectAt(2, 2), true, 3));
+        assert_eq!(st.selected(), Some(1), "line 2 draws row b");
+        assert!(
+            !st.handle_row_select(&Action::SelectAt(2, 0), true, 3),
+            "header"
+        );
+        assert!(
+            !st.handle_row_select(&Action::SelectAt(2, 4), true, 3),
+            "below the rows"
+        );
+        assert!(
+            !st.handle_row_select(&Action::SelectAt(2, 3), false, 3),
+            "unfocused"
+        );
+        assert_eq!(st.selected(), Some(1));
     }
 }

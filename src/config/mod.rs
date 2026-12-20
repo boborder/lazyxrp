@@ -182,6 +182,10 @@ pub struct Config {
     pub xrpl: LedgerConfig,
     #[serde(default)]
     pub flare: FlareConfig,
+    /// Root `mouse`: capture clicks and the wheel in the TUI. Off by default because capture
+    /// disables the terminal's own text selection (copying addresses then needs Shift/Option).
+    #[serde(default)]
+    pub mouse: bool,
     /// Flare executor key taken from `[flare.fassets] evm_key_env` by `Config::new()`; the env
     /// var is removed at startup so no later `remove_var` runs while async tasks read the env.
     /// `run()` moves it out with [`Config::take_secrets`] before the config is shared.
@@ -382,7 +386,14 @@ fn layer_credentials(low: Credentials, high: Credentials) -> Credentials {
 /// instead so new or misspelled keys remain forward-compatible but are visible to the operator.
 fn allowed_config_keys(path: &str) -> Option<&'static [&'static str]> {
     Some(match path {
-        "" => &["data_dir", "config_dir", "keybindings", "xrpl", "flare"],
+        "" => &[
+            "data_dir",
+            "config_dir",
+            "mouse",
+            "keybindings",
+            "xrpl",
+            "flare",
+        ],
         "xrpl" => &[
             "account",
             "issuer",
@@ -924,6 +935,7 @@ mod tests {
             r#"
 data_dir = "~/data"
 config_dir = "~/config"
+mouse = true
 [keybindings.Splash]
 "<q>" = "Quit"
 [xrpl]

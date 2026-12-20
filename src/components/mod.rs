@@ -112,6 +112,13 @@ pub trait Component {
     fn draw(&mut self, frame: &mut Frame, area: Rect) -> color_eyre::Result<()>;
 }
 
+/// Index of the area holding the cell: tab containers map a mouse `FocusAt` to a focus slot.
+pub(crate) fn area_at(areas: &[Rect], column: u16, row: u16) -> Option<usize> {
+    areas
+        .iter()
+        .position(|a| a.contains(ratatui::layout::Position::new(column, row)))
+}
+
 /// Fan `action` out to every child. The first emitted action is returned; further ones go out
 /// on `tx`, so no sibling is skipped (or its output dropped) because an earlier one answered.
 pub(crate) fn update_children(

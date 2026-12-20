@@ -6,8 +6,9 @@ use std::{
 use crossterm::{
     cursor,
     event::{
-        DisableBracketedPaste, EnableBracketedPaste, Event as CrosstermEvent, EventStream,
-        KeyEvent, KeyEventKind,
+        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        Event as CrosstermEvent, EventStream, KeyEvent, KeyEventKind, MouseButton, MouseEvent,
+        MouseEventKind,
     },
     terminal::{EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -28,6 +29,8 @@ pub enum Event {
     Key(KeyEvent),
     Paste(String),
     Resize(u16, u16),
+    /// Left click or wheel only, and only with `mouse = true`.
+    Mouse(MouseEvent),
 }
 
 pub struct Tui {
@@ -37,6 +40,7 @@ pub struct Tui {
     pub event_rx: UnboundedReceiver<Event>,
     pub event_tx: UnboundedSender<Event>,
     pub tick_rate: f64,
+    pub mouse: bool,
 }
 
 impl Tui {
@@ -49,11 +53,17 @@ impl Tui {
             event_rx,
             event_tx,
             tick_rate: 4.0,
+            mouse: false,
         })
     }
 
     pub fn tick_rate(mut self, tick_rate: f64) -> Self {
         self.tick_rate = tick_rate;
+        self
+    }
+
+    pub fn mouse(mut self, mouse: bool) -> Self {
+        self.mouse = mouse;
         self
     }
 
@@ -89,6 +99,17 @@ impl Tui {
                         CrosstermEvent::Key(key) if key.kind == KeyEventKind::Press => Event::Key(key),
                         CrosstermEvent::Paste(text) => Event::Paste(text),
                         CrosstermEvent::Resize(x, y) => Event::Resize(x, y),
+                        // Capture reports every pointer move; forwarding them would redraw on each one.
+                        CrosstermEvent::Mouse(m)
+                            if matches!(
+                                m.kind,
+                                MouseEventKind::Down(MouseButton::Left)
+                                    | MouseEventKind::ScrollUp
+                                    | MouseEventKind::ScrollDown
+                            ) =>
+                        {
+                            Event::Mouse(m)
+                        }
                         _ => continue,
                     }
                     Some(Err(e)) => {
@@ -139,6 +160,9 @@ impl Tui {
             EnableBracketedPaste,
             cursor::Hide
         )?;
+        if self.mouse {
+            crossterm::execute!(stdout(), EnableMouseCapture)?;
+        }
         Ok(())
     }
 
@@ -149,6 +173,7 @@ impl Tui {
             crossterm::execute!(
                 stdout(),
                 DisableBracketedPaste,
+                DisableMouseCapture,
                 LeaveAlternateScreen,
                 cursor::Show
             )?;

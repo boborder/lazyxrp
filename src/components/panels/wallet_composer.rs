@@ -1,7 +1,8 @@
 //! Composer open/validate/preview/submit + modal rendering for [`super::WalletPanel`].
 use ratatui::{
     Frame,
-    layout::Rect,
+    buffer::Buffer,
+    layout::{Position, Rect},
     style::Style,
     text::{Line, Span},
     widgets::{Clear, Paragraph, Wrap},
@@ -1079,7 +1080,38 @@ impl WalletPanel {
         labels
     }
 
-    pub(super) fn render_composer(&self, frame: &mut Frame, area: Rect) {
+    /// A click inside the open composer moves its row or list selection onto the clicked line.
+    /// It never edits, opens, confirms or submits: Enter / `e` / `s` stay on the keyboard, and
+    /// `DangerConfirm` has neither rows nor a list.
+    pub(super) fn click_composer(&mut self, column: u16, row: u16) {
+        let hits = &self.composer_hits;
+        if !hits.area.contains(Position::new(column, row)) {
+            return;
+        }
+        let field = hits.fields.iter().position(|&y| y == row);
+        let item = hits
+            .items
+            .iter()
+            .position(|&y| y == row)
+            .zip(hits.first_item);
+        match (&mut self.composer, field, item) {
+            (Some(ComposerPhase::AccountSet), Some(k), _) => self.field_row = k,
+            (Some(phase), Some(k), _) => {
+                if let Some(r) = phase.row_mut() {
+                    *r = k;
+                }
+            }
+            // An index past a list that shrank since the draw is safe: lists read it with `get`.
+            (Some(phase), None, Some((k, first))) => {
+                if let Some(s) = phase.selected_mut() {
+                    *s = first + k;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn render_composer(&mut self, frame: &mut Frame, area: Rect) {
         let Some(phase) = &self.composer else {
             return;
         };
@@ -1182,6 +1214,16 @@ impl WalletPanel {
             ComposerPhase::Tx { spec, row, values } => self.tx_body(spec, *row, values),
         };
         frame.render_widget(body, inner);
+        let mut hits = ComposerHits::scan(frame.buffer_mut(), inner);
+        // Pin the list offset to this frame's selection, not the one at click time.
+        hits.first_item = self
+            .composer
+            .as_mut()
+            .and_then(ComposerPhase::selected_mut)
+            .map(|s| *s)
+            .zip(hits.selected_item)
+            .map(|(s, sel)| s - sel);
+        self.composer_hits = hits;
     }
 
     // One body per composer phase; `render_composer` only sizes the popup and dispatches.
@@ -1474,28 +1516,8 @@ impl WalletPanel {
                 theme::secondary_style(),
             )),
             Line::from(""),
-            Line::from(vec![
-                Span::styled(
-                    "Flare recipient ",
-                    if row == 0 {
-                        highlight_style()
-                    } else {
-                        label_style()
-                    },
-                ),
-                Span::styled(flare_recipient.to_string(), value_style()),
-            ]),
-            Line::from(vec![
-                Span::styled(
-                    "Amount XRP ",
-                    if row == 1 {
-                        highlight_style()
-                    } else {
-                        label_style()
-                    },
-                ),
-                Span::styled(amount_xrp.to_string(), value_style()),
-            ]),
+            form_field_w(row == 0, "Flare recipient", 16, flare_recipient),
+            form_field_w(row == 1, "Amount XRP", 16, amount_xrp),
             Line::from(""),
             Line::from(Span::styled(
                 "Memo = DIRECT_MINTING + recipient (32 bytes)",
@@ -1542,13 +1564,6 @@ impl WalletPanel {
         amount: &str,
     ) -> Paragraph<'static> {
         let net_note = self.production_note();
-        let hi = |i: usize| {
-            if row == i {
-                highlight_style()
-            } else {
-                label_style()
-            }
-        };
         let pinned = self
             .config
             .as_ref()
@@ -1607,18 +1622,14 @@ impl WalletPanel {
             Line::from(""),
         ];
         if !redeem {
-            lines.push(Line::from(vec![
-                Span::styled("Flare recipient ", hi(0)),
-                Span::styled(recipient.to_string(), value_style()),
-            ]));
+            lines.push(form_field_w(row == 0, "Flare recipient", 16, recipient));
         }
-        lines.push(Line::from(vec![
-            Span::styled(
-                if redeem { "Lots " } else { "Amount FXRP " },
-                hi(if redeem { 0 } else { 1 }),
-            ),
-            Span::styled(amount.to_string(), value_style()),
-        ]));
+        lines.push(form_field_w(
+            row == usize::from(!redeem),
+            if redeem { "Lots" } else { "Amount FXRP" },
+            16,
+            amount,
+        ));
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             "No DestinationTag · memo = 32-byte instruction",
@@ -1919,6 +1930,47 @@ pub(super) fn proof_json_preview(proof_json: &str) -> String {
         format!("{}…", proof_json.chars().take(72).collect::<String>())
     } else {
         proof_json.to_string()
+    }
+}
+
+/// The composer body's lines read back from the drawn buffer, so a click maps onto exactly what
+/// is on screen (scrolled pickers, wrapped forms, IOU-only rows) without per-form geometry.
+#[derive(Default)]
+pub(super) struct ComposerHits {
+    area: Rect,
+    /// `Label [ ] value` rows (see [`form_field_w`]), top to bottom = row order.
+    pub(super) fields: Vec<u16>,
+    /// Picker / list entries: `⟩ ` for the selected one, a two-space indent otherwise.
+    items: Vec<u16>,
+    selected_item: Option<usize>,
+    /// List index of the first drawn entry, set by `render_composer`.
+    first_item: Option<usize>,
+}
+
+impl ComposerHits {
+    fn scan(buf: &Buffer, inner: Rect) -> Self {
+        let mut hits = Self {
+            area: inner,
+            ..Self::default()
+        };
+        for y in inner.top()..inner.bottom() {
+            let text: String = (inner.left()..inner.right())
+                .map(|x| buf[(x, y)].symbol())
+                .collect();
+            // A label precedes the marker: the Payment hint line itself starts with `[ ] `.
+            let marker = text.find('[').filter(|&i| i > 0).map(|i| &text[i..]);
+            if !text.starts_with(' ')
+                && marker.is_some_and(|m| m.starts_with("[ ] ") || m.starts_with("[*] "))
+            {
+                hits.fields.push(y);
+            } else if text.starts_with("⟩ ") {
+                hits.selected_item = Some(hits.items.len());
+                hits.items.push(y);
+            } else if text.starts_with("  ") && !text[2..].starts_with(' ') {
+                hits.items.push(y);
+            }
+        }
+        hits
     }
 }
 

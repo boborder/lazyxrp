@@ -295,6 +295,33 @@ impl ComposerPhase {
         }
     }
 
+    /// The focused row of a row-navigated form.
+    fn row_mut(&mut self) -> Option<&mut usize> {
+        match self {
+            Self::Payment { row, .. }
+            | Self::OfferCreate { row, .. }
+            | Self::TrustSet { row, .. }
+            | Self::FxrpDirectMint { row, .. }
+            | Self::AmmDeposit { row, .. }
+            | Self::AmmWithdraw { row, .. }
+            | Self::EscrowCreate { row, .. }
+            | Self::SmartAccount { row, .. }
+            | Self::Tx { row, .. } => Some(row),
+            _ => None,
+        }
+    }
+
+    /// The selected entry of a picker or list.
+    fn selected_mut(&mut self) -> Option<&mut usize> {
+        match self {
+            Self::PickKind { selected }
+            | Self::TxPick { selected }
+            | Self::OfferCancel { selected, .. }
+            | Self::Escrows { selected, .. } => Some(selected),
+            _ => None,
+        }
+    }
+
     /// The picker row a form opened from, for Esc to return to. `None` for the picker itself and
     /// for the phases whose Esc goes elsewhere (`DangerConfirm` resumes its form, `Tx` returns to
     /// the type list).
@@ -337,6 +364,8 @@ pub struct WalletPanel {
     network: Network,
     config: Option<Arc<Config>>,
     composer: Option<ComposerPhase>,
+    /// Where the open composer's rows and list items were last drawn, for mouse clicks.
+    composer_hits: composer::ComposerHits,
     /// True while a composer field is in text-input mode (routes typing/paste to the field and disables bare composer hotkeys).
     is_form_editing: bool,
     field_row: usize,
@@ -381,6 +410,7 @@ impl Default for WalletPanel {
             network: Network::Mainnet,
             config: None,
             composer: None,
+            composer_hits: composer::ComposerHits::default(),
             is_form_editing: false,
             field_row: 0,
             set_flag_ix: 0,
@@ -471,6 +501,12 @@ impl Component for WalletPanel {
     }
 
     fn update(&mut self, action: &Action) -> color_eyre::Result<Option<Action>> {
+        if let Action::SelectAt(column, row) = action {
+            if self.is_focused {
+                self.click_composer(*column, *row);
+            }
+            return Ok(None);
+        }
         let success = submit_success(action);
         let err = submit_err(action);
         if success.is_some()
@@ -2448,10 +2484,10 @@ mod tests {
         panel.on_key_event(key('j')).expect("down");
         panel.on_key_event(special(KeyCode::Enter)).expect("open");
         let area = ratatui::layout::Rect::new(0, 0, 110, 24);
-        let draw = |panel: &WalletPanel| {
+        let draw = |panel: &mut WalletPanel| {
             crate::test_support::render_to_string(110, 24, |f| panel.render_composer(f, area))
         };
-        let screen = draw(&panel);
+        let screen = draw(&mut panel);
         for needle in [
             "NFTokenBurn",
             "NFTokenID",
@@ -2462,13 +2498,13 @@ mod tests {
             assert!(screen.contains(needle), "missing {needle:?}:\n{screen}");
         }
         set_tx_field(&mut panel, 0, "abc");
-        let screen = draw(&panel);
+        let screen = draw(&mut panel);
         assert!(
             screen.contains("✗ expected 64 hex characters (got 3)"),
             "inline error missing:\n{screen}"
         );
         set_tx_field(&mut panel, 0, TEST_NFT_ID);
-        let screen = draw(&panel);
+        let screen = draw(&mut panel);
         assert!(
             screen.contains("▸ NFTokenBurn NFTokenID="),
             "valid preview:\n{screen}"
@@ -3078,6 +3114,176 @@ mod tests {
         panel
     }
 
+    /// The drawn composer as `[row][column]` cell symbols.
+    fn drawn_composer(panel: &mut WalletPanel) -> Vec<Vec<String>> {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 50)).unwrap();
+        terminal
+            .draw(|f| panel.render_composer(f, f.area()))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        (0..50)
+            .map(|y| (0..100).map(|x| buf[(x, y)].symbol().to_string()).collect())
+            .collect()
+    }
+
+    /// TC-378: every form's drawn rows are found, one per editable row and none in pickers or
+    /// lists, so a click lands on the row drawn under it.
+    #[test]
+    fn composer_hits_find_every_form_row() {
+        fn assert_rows(panel: &mut WalletPanel, what: &str) {
+            drawn_composer(panel);
+            let want = match &panel.composer {
+                Some(ComposerPhase::AccountSet) => ACCOUNT_SET_ROWS,
+                Some(phase) => phase.row_count(),
+                None => panic!("{what}: composer did not open"),
+            };
+            assert_eq!(panel.composer_hits.fields.len(), want, "{what}");
+        }
+        let mut panel = smart_account_panel();
+        panel.fxrp_direct_mint = Some(crate::xrpl::FxrpDirectMintInfo {
+            core_vault_xrpl: "rVault".into(),
+            asset_manager: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            min_fee_uba: 100_000,
+            fee_bips: 10,
+            executor_fee_uba: 200_000,
+            minting_paused: Some(false),
+            emergency_pause_level: Some(0),
+            limits: None,
+        });
+        for kind in ComposerKind::ALL {
+            panel.composer = None;
+            panel.open_composer_kind(kind);
+            assert_rows(&mut panel, kind.title());
+        }
+        for spec in crate::xrpl::txspec::registry() {
+            panel.open_tx_composer(spec, &[]);
+            assert_rows(&mut panel, spec.tx_type);
+        }
+        panel.composer = Some(ComposerPhase::SmartAccount {
+            row: 0,
+            redeem: true,
+            recipient: String::new(),
+            amount: String::new(),
+        });
+        assert_rows(&mut panel, "Smart Account redeem");
+    }
+
+    /// TC-378: a click on a scrolled list picks the entry drawn under it, even when the
+    /// selection moved after that frame was drawn.
+    #[test]
+    fn list_click_picks_drawn_entry_after_selection_moved() {
+        let mut panel = unfunded_panel();
+        let offers = (0..15)
+            .map(|seq| crate::xrpl::AccountOfferRow {
+                seq,
+                taker_gets: "1".into(),
+                taker_pays: "2".into(),
+            })
+            .collect();
+        panel.composer = Some(ComposerPhase::OfferCancel {
+            offers: Some(Ok(offers)),
+            selected: 12,
+        });
+        let screen = drawn_composer(&mut panel);
+        let (y, line) = screen
+            .iter()
+            .map(|row| row.concat())
+            .enumerate()
+            .find(|(_, l)| l.contains("#3  "))
+            .expect("first drawn offer");
+        let x = line.chars().position(|c| c == '#').unwrap();
+
+        if let Some(ComposerPhase::OfferCancel { selected, .. }) = &mut panel.composer {
+            *selected = 0;
+        }
+        panel.click_composer(x as u16, y as u16);
+
+        assert!(matches!(
+            panel.composer,
+            Some(ComposerPhase::OfferCancel { selected: 3, .. })
+        ));
+    }
+
+    fn line_with(screen: &[Vec<String>], needle: &str) -> String {
+        screen
+            .iter()
+            .map(|row| row.concat())
+            .find(|l| l.contains(needle))
+            .expect(needle)
+    }
+
+    /// Clicks the first cell of `needle` on the drawn composer; returns the redrawn screen.
+    fn click_text(panel: &mut WalletPanel, needle: &str) -> Vec<Vec<String>> {
+        let screen = drawn_composer(panel);
+        let (x, y) = (0..50)
+            .flat_map(|y| (0..100).map(move |x| (x, y)))
+            .find(|&(x, y)| screen[y][x..].concat().starts_with(needle))
+            .expect(needle);
+        assert_eq!(
+            panel.update(&Action::SelectAt(x as u16, y as u16)).unwrap(),
+            None
+        );
+        drawn_composer(panel)
+    }
+
+    /// TC-378: a click on a form row focuses that row, IOU-only rows included.
+    #[test]
+    fn click_focuses_composer_form_row() {
+        let mut panel = unfunded_panel();
+        panel.open_payment_composer();
+        if let Some(ComposerPhase::Payment { is_iou, .. }) = &mut panel.composer {
+            *is_iou = true;
+        }
+        let screen = click_text(&mut panel, "Issuer (r");
+        assert!(
+            line_with(&screen, "Issuer (r").contains("[*]"),
+            "{screen:?}"
+        );
+
+        let screen = click_text(&mut panel, "Send max");
+        assert!(line_with(&screen, "Send max").contains("[*]"), "{screen:?}");
+        assert!(
+            !line_with(&screen, "Issuer (r").contains("[*]"),
+            "{screen:?}"
+        );
+        assert!(
+            !panel.is_form_editing,
+            "a click focuses, it does not start editing"
+        );
+    }
+
+    /// TC-378: a click on a picker entry selects it without opening it.
+    #[test]
+    fn click_selects_picker_entry_without_opening() {
+        let mut panel = unfunded_panel();
+        panel.composer = Some(ComposerPhase::PickKind { selected: 0 });
+        let screen = click_text(&mut panel, "[3]");
+        assert!(line_with(&screen, "[3]").contains("⟩ [3]"), "{screen:?}");
+        assert!(matches!(
+            panel.composer,
+            Some(ComposerPhase::PickKind { selected: 2 })
+        ));
+    }
+
+    /// TC-378: a click on a type-to-confirm prompt, even on its "confirm" hint, does nothing.
+    #[test]
+    fn click_never_confirms_danger_prompt() {
+        let mut panel = unfunded_panel();
+        panel.composer = Some(ComposerPhase::PickKind { selected: 0 });
+        panel.on_key_event(key('x')).expect("open delete");
+        if let Some(ComposerPhase::AccountDelete { destination }) = &mut panel.composer {
+            *destination = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh".into();
+        }
+        panel.on_key_event(key('s')).expect("s");
+        click_text(&mut panel, "confirm");
+        assert!(matches!(
+            &panel.composer,
+            Some(ComposerPhase::DangerConfirm { typed, .. }) if typed.is_empty()
+        ));
+        assert!(panel.pending_submit.is_none());
+    }
+
     /// A terminal narrower than the popup clips instead of panicking.
     ///
     /// TC-362
@@ -3196,18 +3402,18 @@ mod tests {
             ('m', "Transaction", "Transaction"),
         ];
         let area = ratatui::layout::Rect::new(0, 0, 100, 30);
-        let opened_title = |panel: &WalletPanel| {
-            let title = panel.composer.as_ref().map(ComposerPhase::title);
+        let opened_title = |panel: &mut WalletPanel| {
+            let title = panel.composer.as_ref().map(|p| p.title().to_string());
             let out =
                 crate::test_support::render_to_string(100, 30, |f| panel.render_composer(f, area));
-            if let Some(t) = title {
+            if let Some(t) = &title {
                 let framed = format!(" {t} ");
                 assert!(
                     out.contains(&framed),
                     "rendered modal missing title `{framed}`:\n{out}"
                 );
             }
-            title.unwrap_or_default().to_string()
+            title.unwrap_or_default()
         };
 
         let mut panel = smart_account_panel();
@@ -3225,7 +3431,11 @@ mod tests {
         for (row, (shortcut, _, modal_title)) in ENTRIES.iter().enumerate() {
             panel.composer = Some(ComposerPhase::PickKind { selected: 0 });
             panel.on_key_event(key(*shortcut)).expect("shortcut");
-            assert_eq!(opened_title(&panel), *modal_title, "shortcut {shortcut}");
+            assert_eq!(
+                opened_title(&mut panel),
+                *modal_title,
+                "shortcut {shortcut}"
+            );
             panel
                 .on_key_event(special(KeyCode::Esc))
                 .expect("esc from form");
@@ -3239,7 +3449,7 @@ mod tests {
             );
 
             panel.on_key_event(special(KeyCode::Enter)).expect("enter");
-            assert_eq!(opened_title(&panel), *modal_title, "Enter on row {row}");
+            assert_eq!(opened_title(&mut panel), *modal_title, "Enter on row {row}");
         }
 
         // The popup is shorter than the list and scrolls with the selection, so check each row

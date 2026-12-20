@@ -82,7 +82,8 @@ impl TxDetailState {
             | Action::RefreshAccountOffers
             | Action::NftBurnStart
             | Action::TxComposerOpen { .. }
-            | Action::GenerateWalletKeys => true,
+            | Action::GenerateWalletKeys
+            | Action::SelectAt(..) => true,
             _ => false,
         }
     }
