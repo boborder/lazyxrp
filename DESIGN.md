@@ -186,7 +186,7 @@ Defaults: [`config.default.toml`](config.default.toml) `keybindings.Splash`. Use
 
 **Tables** (book, lines, objects, path find): `j`/`k` + `Enter` → overlay.
 
-**TX detail** (also the dUNL `Validator #N` overlay): `j`/`k` scroll; `Enter` closes (`TxDetailToggle`; `Esc` is not bound). Consumes actions so tables underneath stay put.
+**TX detail** (also the dUNL `Validator #N` overlay): `j`/`k` scroll; `Enter` closes (`TxDetailToggle`; `Esc` is not bound). A partial payment shows the delivered amount in the warning colour right below `Amount`. Consumes actions so tables underneath stay put.
 
 New global binding: `config.default.toml` + `Action` + `app.rs` dispatch; document here and in [`docs/test.md`](docs/test.md) when user-visible.
 

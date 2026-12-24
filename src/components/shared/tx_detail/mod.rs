@@ -243,12 +243,19 @@ fn detail_lines_for<'a>(tx: &'a Value, meta: &'a Value) -> Vec<Line<'a>> {
     // Keys a typed parser (registration table in parsers.rs) rendered, read back from its labels;
     // the remaining known fields follow, and "Other fields" skips both.
     let mut rendered: Vec<String> = Vec::new();
-    if let Some(typed_lines) = typed_detail_lines(tx) {
+    if let Some(mut typed_lines) = typed_detail_lines(tx) {
         rendered.push("TransactionType".into());
         rendered.extend(typed_lines.iter().filter_map(|line| {
             let label = line.spans.first()?.content.as_ref();
             Some(parsers::rendered_key(label).to_string())
         }));
+        if let Some(delivered) = partial_payment_line(tx, meta) {
+            let after_amount = typed_lines
+                .iter()
+                .position(|line| line.spans.first().is_some_and(|s| s.content == "Amount"))
+                .map_or(typed_lines.len(), |i| i + 1);
+            typed_lines.insert(after_amount, delivered);
+        }
         lines.extend(typed_lines);
     }
     let is_rendered = |key: &str| rendered.iter().any(|r| r == key);
@@ -260,6 +267,24 @@ fn detail_lines_for<'a>(tx: &'a Value, meta: &'a Value) -> Vec<Line<'a>> {
     lines.extend(other_field_lines(tx_object, is_rendered));
     lines.extend(metadata_lines(meta));
     lines
+}
+
+/// What a Payment with `tfPartialPayment` really delivered: `Amount` is only its upper limit, so a
+/// `tesSUCCESS` alone says nothing about the received amount. `None` for every other transaction
+/// and when the metadata has no `delivered_amount` (failed payment).
+fn partial_payment_line(tx: &Value, meta: &Value) -> Option<Line<'static>> {
+    const TF_PARTIAL_PAYMENT: u64 = 0x0002_0000;
+    let flags = tx.get("Flags").and_then(Value::as_u64)?;
+    if tx.get("TransactionType")?.as_str()? != "Payment" || flags & TF_PARTIAL_PAYMENT == 0 {
+        return None;
+    }
+    let delivered = meta.get("delivered_amount").filter(|v| !v.is_null())?;
+    let style = theme::warning_style();
+    Some(Line::from(vec![
+        Span::styled("Delivered (partial payment)", style),
+        Span::raw(": "),
+        Span::styled(format_value("delivered_amount", delivered), style),
+    ]))
 }
 
 /// Hash, result, ledger and date, followed by a blank line.
@@ -456,6 +481,58 @@ mod tests {
         }));
         assert_eq!(count(&ls, "MaximumAmount"), 1, "{ls:?}");
         assert_eq!(count(&ls, "AssetScale"), 1, "{ls:?}");
+    }
+
+    /// TC-386: a partial payment shows what was delivered right below the requested `Amount`; a
+    /// payment without the flag, one with nothing delivered, and another type get no such line.
+    #[test]
+    fn partial_payment_shows_delivered_below_amount() {
+        let payment = |flags: u32| {
+            json!({
+                "TransactionType": "Payment", "Account": "rA", "Destination": "rB",
+                "Amount": {"currency": "USD", "value": "1000", "issuer": "rI"},
+                "DestinationTag": 5, "Flags": flags, "Fee": "12"
+            })
+        };
+        let texts = |tx: &serde_json::Value, meta: &serde_json::Value| -> Vec<String> {
+            detail_lines_for(tx, meta)
+                .iter()
+                .map(ToString::to_string)
+                .collect()
+        };
+        let has_delivered = |ls: &[String]| ls.iter().any(|l| l.starts_with("Delivered"));
+
+        for (delivered, shown) in [
+            (
+                json!({"currency": "USD", "value": "0.01", "issuer": "rI"}),
+                "0.01 USD (issuer: rI)",
+            ),
+            (json!("2500000"), "2.500000 XRP"),
+            (json!("unavailable"), "unavailable"),
+        ] {
+            let meta = json!({"TransactionResult": "tesSUCCESS", "delivered_amount": delivered});
+            // tfPartialPayment, alone and with tfLimitQuality
+            for flags in [0x0002_0000, 0x0006_0000] {
+                let ls = texts(&payment(flags), &meta);
+                let amount = ls.iter().position(|l| l.starts_with("Amount: 1000 USD"));
+                assert_eq!(
+                    ls[amount.expect("Amount") + 1],
+                    format!("Delivered (partial payment): {shown}")
+                );
+            }
+            assert!(!has_delivered(&texts(&payment(0x8000_0000), &meta)));
+        }
+        let failed = json!({"TransactionResult": "tecPATH_DRY"});
+        assert!(!has_delivered(&texts(&payment(0x0002_0000), &failed)));
+
+        // The same bit is tfClose on a PaymentChannelClaim.
+        let claim = json!({
+            "TransactionType": "PaymentChannelClaim", "Account": "rA", "Amount": "1000000",
+            "Flags": 0x0002_0000, "Fee": "12"
+        });
+        let meta = json!({"TransactionResult": "tesSUCCESS", "delivered_amount": "1000000"});
+        let ls = texts(&claim, &meta);
+        assert!(!ls.iter().any(|l| l.starts_with("Delivered (")), "{ls:?}");
     }
 
     /// TC-238: hostile `date` / time fields never overflow; huge values saturate and
