@@ -255,6 +255,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-150 | P1 | `src/uninstall.rs` | `is_safe_uninstall_dir` の HOME ガード分岐と、`perform_self_uninstall` が安全なディレクトリを削除すること（シンボリックリンクの config/data ディレクトリはリンク先も、config.toml を読んだディレクトリも含む） |
 | TC-151 | P2 | `src/components/panels/ledger_objects.rs` | `LedgerObjectFilter::keep` が PayChannel/Escrow/Misc 行を分類する |
 | TC-152 | P2 | `src/components/shared/tx_detail/format.rs` | `format_value` は長いオブジェクトを文字境界で切り詰める(マルチバイト安全) |
+| TC-386 | P1 | `src/components/shared/tx_detail/mod.rs` | `partial_payment_shows_delivered_below_amount`: `tfPartialPayment` 付きの Payment は、要求額の `Amount` のすぐ下に `meta.delivered_amount` を表示する。フラグが無いとき、または着金額が無いときは表示しない |
 | TC-153 | P2 | `src/components/panels/tx_history.rs` | TxHistoryPanel — フィルタ入力は一致する行のみを描画する |
 | TC-154 | P2 | `src/components/panels/tx_history.rs` | TxHistoryPanel — append はフィルタ済みキャッシュを保持する |
 | TC-155 | P2 | `src/components/panels/tx_history.rs` | TxHistoryPanel — tx 詳細トグルは選択中の tx JSON を表示する |
