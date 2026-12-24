@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -18,6 +18,7 @@ use crate::{
     action::Action,
     components::{
         Component,
+        panels::wallet::{is_submit_success, is_write_submit},
         shared::{
             fps::FpsCounter, help_overlay::draw_help, splash::SplashScreen, status_bar::StatusBar,
             theme,
@@ -112,6 +113,9 @@ fn footer_line(active_tab: usize) -> Line<'static> {
     Line::from(spans)
 }
 
+/// The form a write came from, as its action variant.
+type WriteForm = std::mem::Discriminant<Action>;
+
 pub struct App {
     config: Arc<Config>,
     /// Signing credential and Flare EVM key: kept out of the shared `config`, moved into the poll
@@ -135,6 +139,14 @@ pub struct App {
     /// Submits whose outcome is not known, until the user dismisses each. While one is shown it
     /// owns all input, so nothing can be sent before its hash was on screen.
     unsettled: Vec<UnsettledSubmit>,
+    /// Which form the last write came from: a submit result carries no form of its own, and the
+    /// wallet allows one write in flight.
+    last_write: Option<WriteForm>,
+    /// Last unsettled submit per form, until a write of that form succeeds: the form's next send
+    /// must be confirmed.
+    may_be_applied: HashMap<WriteForm, UnsettledSubmit>,
+    /// A write held back until the user confirms it against the earlier hash. Owns all input.
+    resend: Option<(Action, UnsettledSubmit)>,
     /// Last debounced send per refresh kind (slot order: see `send_debounced_poll` callers).
     last_refresh: [Option<Instant>; 6],
     should_quit: bool,
@@ -304,6 +316,9 @@ impl App {
             startup_done: false,
             show_help: false,
             unsettled: Vec::new(),
+            last_write: None,
+            may_be_applied: HashMap::new(),
+            resend: None,
             last_refresh: [None; 6],
             should_quit: false,
             should_suspend: false,
@@ -448,12 +463,24 @@ impl App {
     /// move selections or fire fetches from input the user typed elsewhere.
     fn route_event(&mut self, event: &Event) -> color_eyre::Result<()> {
         let action_tx = self.action_tx.clone();
-        if !self.unsettled.is_empty() {
+        if !self.unsettled.is_empty() || self.resend.is_some() {
             match event {
                 Event::Key(key) => match key.code {
                     KeyCode::Esc => {
-                        self.unsettled.pop();
+                        if self.unsettled.pop().is_none() && self.resend.take().is_some() {
+                            // The wallet waits for a result of the write it queued.
+                            action_tx.send(Action::SubmitErr {
+                                label: "Resend",
+                                msg: "cancelled, nothing was sent".into(),
+                            })?;
+                        }
                         self.needs_draw = true;
+                    }
+                    KeyCode::Char('y') if key.modifiers.is_empty() && self.unsettled.is_empty() => {
+                        if let Some((action, _)) = self.resend.take() {
+                            self.last_write = Some(std::mem::discriminant(&action));
+                            action_tx.send(action)?;
+                        }
                     }
                     KeyCode::Char('c' | 'd') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                         action_tx.send(Action::Quit)?;
@@ -480,6 +507,15 @@ impl App {
         if let Some(panel) = self.panels.get_mut(self.active_tab)
             && let Some(action) = panel.on_event(Some(event))?
         {
+            if is_write_submit(&action) {
+                let form = std::mem::discriminant(&action);
+                if let Some(earlier) = self.may_be_applied.get(&form) {
+                    self.resend = Some((action, earlier.clone()));
+                    self.needs_draw = true;
+                    return Ok(());
+                }
+                self.last_write = Some(form);
+            }
             action_tx.send(action)?;
         }
         Ok(())
@@ -735,7 +771,17 @@ impl App {
                 self.startup_done = true;
             }
             Action::Help => self.show_help = !self.show_help,
-            Action::SubmitUnsettled(unsettled) => self.unsettled.push(unsettled.clone()),
+            Action::SubmitUnsettled(unsettled) => {
+                self.unsettled.push(unsettled.clone());
+                if let Some(form) = self.last_write {
+                    self.may_be_applied.insert(form, unsettled.clone());
+                }
+            }
+            _ if is_submit_success(action) => {
+                if let Some(form) = self.last_write {
+                    self.may_be_applied.remove(&form);
+                }
+            }
             _ => {
                 if let Some(command) = poll_command_for(action) {
                     self.send_poll(command);
@@ -901,22 +947,41 @@ impl App {
         }
         if let Some(unsettled) = self.unsettled.last() {
             draw_unsettled(frame, unsettled);
+        } else if let Some((_, earlier)) = &self.resend {
+            draw_resend(frame, earlier);
         }
     }
 }
 
-/// Notice for a submit whose outcome is not known, over the whole screen. The hash comes first so
-/// that a small terminal cuts the rest.
+/// Notice for a submit whose outcome is not known.
 fn draw_unsettled(frame: &mut Frame, unsettled: &UnsettledSubmit) {
-    let area = frame.area();
-    let body = Paragraph::new(vec![
-        Line::from(unsettled.hash.as_str()).style(theme::accent_style().bold()),
+    let rest = vec![
         Line::from("The transaction may still be applied. Check this hash before resending.")
             .style(theme::warning_style()),
         Line::from(unsettled.cause.as_str()).style(theme::dim_style()),
         Line::from("Esc dismiss").style(theme::secondary_style()),
-    ])
-    .wrap(Wrap { trim: true });
+    ];
+    draw_hash_notice(frame, "Submit outcome not settled", &unsettled.hash, rest);
+}
+
+/// Question before a form whose last submit is not settled sends again.
+fn draw_resend(frame: &mut Frame, earlier: &UnsettledSubmit) {
+    let rest = vec![
+        Line::from("This earlier transaction may already have been applied.")
+            .style(theme::warning_style()),
+        Line::from("Check its hash first: sending again can apply it twice.")
+            .style(theme::warning_style()),
+        Line::from("y send again   Esc cancel").style(theme::secondary_style()),
+    ];
+    draw_hash_notice(frame, "Send again?", &earlier.hash, rest);
+}
+
+/// Popup over the whole screen. The hash comes first so that a small terminal cuts the rest.
+fn draw_hash_notice(frame: &mut Frame, title: &str, hash: &str, rest: Vec<Line>) {
+    let area = frame.area();
+    let mut lines = vec![Line::from(hash).style(theme::accent_style().bold())];
+    lines.extend(rest);
+    let body = Paragraph::new(lines).wrap(Wrap { trim: true });
     let width = area.width.min(84);
     let rows = body.line_count(width.saturating_sub(2));
     let height = u16::try_from(rows)
@@ -930,10 +995,7 @@ fn draw_unsettled(frame: &mut Frame, unsettled: &UnsettledSubmit) {
         height,
     );
     frame.render_widget(Clear, popup);
-    frame.render_widget(
-        body.block(theme::panel_block("Submit outcome not settled", true)),
-        popup,
-    );
+    frame.render_widget(body.block(theme::panel_block(title, true)), popup);
 }
 
 #[cfg(test)]
@@ -1309,9 +1371,96 @@ mod tests {
         }
     }
 
+    /// The first send after an unsettled one queues nothing: it repeats the hash and waits for
+    /// `y`. Esc cancels it and leaves the form usable, and the next send asks again. Returns what
+    /// `y` queued; `send` is the key that sends the form.
+    fn confirmed_resend(app: &mut App, send: KeyCode) -> Vec<Action> {
+        let asks = |app: &mut App| {
+            assert_eq!(queued_by(app, key_code(send)), [], "sent without asking");
+            let out = screen(app);
+            for text in [HASH, "may already have been applied", "y send again"] {
+                assert!(out.contains(text), "{text} missing:\n{out}");
+            }
+        };
+        asks(app);
+        for event in [
+            key_code(send),
+            char_key('s'),
+            key_code(KeyCode::Enter),
+            Event::Paste("y".into()),
+            Event::Key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL)),
+        ] {
+            let what = format!("{event:?}");
+            assert_eq!(queued_by(app, event), [], "{what}");
+        }
+        route(app, key_code(KeyCode::Esc));
+        let out = screen(app);
+        assert!(!out.contains("y send again"), "{out}");
+        asks(app);
+        queued_by(app, char_key('y'))
+    }
+
+    /// TC-384: once an unsettled submit is followed by a success of the same form, that form sends
+    /// without asking again; another form was never held.
+    #[tokio::test]
+    async fn resend_confirmation_ends_with_a_success() -> color_eyre::Result<()> {
+        let mut app = seeded_app().await?;
+        app.startup_done = true;
+        app.active_tab = TAB_ACCOUNT;
+        let fill = |app: &mut App| {
+            for c in ['1', 'e'] {
+                route(app, char_key(c));
+            }
+            for text in [DEST, "5"] {
+                route(app, Event::Paste(text.into()));
+                route(app, key_code(KeyCode::Enter));
+            }
+            route(app, key_code(KeyCode::Esc));
+        };
+        let is_payment = |a: &[Action]| matches!(a, [Action::PaymentSubmit(_)]);
+        route(&mut app, char_key('t'));
+        fill(&mut app);
+        assert!(is_payment(&queued_by(&mut app, char_key('s'))));
+        unsettled_result(&mut app, "Payment");
+        route(&mut app, key_code(KeyCode::Esc));
+
+        // Another form is not held.
+        route(&mut app, key_code(KeyCode::Esc));
+        route(&mut app, char_key('8'));
+        app.action_tx.send(Action::XrplAccountOffers(vec![
+            crate::xrpl::AccountOfferRow {
+                seq: 4242,
+                taker_gets: "1 XRP".into(),
+                taker_pays: "2 USD".into(),
+            },
+        ]))?;
+        app.drain_and_dispatch_actions(None)?;
+        assert!(matches!(
+            &queued_by(&mut app, char_key('s'))[..],
+            [Action::OfferCancelSubmit(_)]
+        ));
+        app.action_tx.send(Action::SubmitErr {
+            label: "OfferCancel",
+            msg: "refused".into(),
+        })?;
+        app.drain_and_dispatch_actions(None)?;
+
+        // The Payment form, reopened and refilled, still is.
+        route(&mut app, key_code(KeyCode::Esc));
+        fill(&mut app);
+        assert!(is_payment(&confirmed_resend(&mut app, KeyCode::Char('s'))));
+        app.action_tx.send(Action::PaymentSubmitOk("ABC".into()))?;
+        app.drain_and_dispatch_actions(None)?;
+        route(&mut app, char_key('t'));
+        fill(&mut app);
+        assert!(is_payment(&queued_by(&mut app, char_key('s'))));
+        Ok(())
+    }
+
     /// TC-383: an unsettled submit owns the screen and all input at 80x24 until Esc, for a form
     /// that stays open behind it (IOU Payment, OfferCancel, AccountDelete); then every field is
-    /// visible again, the form can send, and a new form opens uncovered.
+    /// visible again, sending the form again needs a confirmation (TC-384), and a new form opens
+    /// uncovered.
     #[tokio::test]
     async fn unsettled_submit_blocks_input_until_dismissed() -> color_eyre::Result<()> {
         // IOU Payment
@@ -1333,7 +1482,7 @@ mod tests {
             &mut app,
             &["Destination", "Currency", "Issuer", "Amount", "Send max"],
         );
-        assert!(is_payment(&queued_by(&mut app, char_key('s'))));
+        assert!(is_payment(&confirmed_resend(&mut app, KeyCode::Char('s'))));
 
         // OfferCancel
         let mut app = seeded_app().await?;
@@ -1354,7 +1503,7 @@ mod tests {
         assert!(is_cancel(&queued_by(&mut app, char_key('s'))));
         unsettled_result(&mut app, "OfferCancel");
         assert_notice_owns_input_until_esc(&mut app, &["4242"]);
-        assert!(is_cancel(&queued_by(&mut app, char_key('s'))));
+        assert!(is_cancel(&confirmed_resend(&mut app, KeyCode::Char('s'))));
 
         // AccountDelete
         let mut app = seeded_app().await?;
@@ -1372,6 +1521,13 @@ mod tests {
         assert!(matches!(&sent[..], [Action::AccountDeleteSubmit(_)]));
         unsettled_result(&mut app, "AccountDelete");
         assert_notice_owns_input_until_esc(&mut app, &[DEST]);
+        for c in "sDELETE".chars() {
+            assert_eq!(queued_by(&mut app, char_key(c)), []);
+        }
+        assert_eq!(queued_by(&mut app, key_code(KeyCode::Enter)), []);
+        let out = screen(&mut app);
+        assert!(out.contains(HASH) && out.contains("y send again"), "{out}");
+        route(&mut app, key_code(KeyCode::Esc));
 
         // A new form after dismissal is not covered.
         route(&mut app, key_code(KeyCode::Esc));
