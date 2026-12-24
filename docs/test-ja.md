@@ -286,6 +286,8 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-180 | P2 | `src/xrpl/parse.rs` | submit エラーテキストと tx ハッシュから制御文字を除去 |
 | TC-181 | P2 | `src/config/mod.rs` | グループ/ワールド読み取り可能な認証情報 config は（stderr に）警告を出す。0600 は出さない |
 | TC-182 | — | `install.sh`, `.github/workflows/cd.yml` | 手動: トークンが argv に出ない（stub-curl で確認）。`cargo package` はトークンなし、その後 `publish --no-verify` |
+| TC-387 | — | `install.sh` | 手動（stub-curl のリリースアーカイブ）: `--version` に失敗するバイナリをダウンロードすると、そのエラーを出して exit 1。インストール済みの `lazyxrp` と `rp` は変わらず、`*.partial.*` も残らない。動くバイナリは従来どおり入る |
+| TC-385 | — | `install.sh` | 手動（pty、ローカルクローン）: インストール方法のメニューが表示され、`2` と答えるとプリビルトバイナリが選ばれる |
 | TC-183 | P2 | `src/xrpl/parse.rs` | `account_offers` 行 — 小文字キーをマップ。u32 の `seq` がないエントリはスキップ |
 | TC-184 | P1 | `src/signing.rs` | OfferCancel の simulate JSON と署名済み blob が `OfferSequence`/`Sequence` を持つ |
 | TC-185 | P1 | `src/components/panels/wallet.rs`, `src/xrpl/submit.rs` | OfferCancel コンポーザ — `8` でオファー取得、`j`/`s` で選択した seq をキューに積む、未選択エラー、取得エラーを表示。`--yes` なしのメインネットは拒否（TC-088 は EscrowCreate / EscrowFinish·Cancel も対象） |

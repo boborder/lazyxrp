@@ -286,6 +286,8 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-180 | P2 | `src/xrpl/parse.rs` | Control characters stripped from submit error text and tx hash |
 | TC-181 | P2 | `src/config/mod.rs` | Group/world-readable credential config yields a (stderr) warning; 0600 does not |
 | TC-182 | — | `install.sh`, `.github/workflows/cd.yml` | Manual: token not in argv (stub-curl check); `cargo package` token-free then `publish --no-verify` |
+| TC-387 | — | `install.sh` | Manual (stub-curl release archive): a downloaded binary whose `--version` fails exits 1 with its error; the installed `lazyxrp` and `rp` are untouched and no `*.partial.*` file is left. A working one installs as before |
+| TC-385 | — | `install.sh` | Manual (pty, local clone): the install method menu is visible and answering `2` selects the prebuilt binary |
 | TC-183 | P2 | `src/xrpl/parse.rs` | `account_offers` rows — lowercase keys mapped; entries without u32 `seq` skipped |
 | TC-184 | P1 | `src/signing.rs` | OfferCancel simulate JSON + signed blob carry `OfferSequence`/`Sequence` |
 | TC-185 | P1 | `src/components/panels/wallet.rs`, `src/xrpl/submit.rs` | OfferCancel composer — `8` fetches offers, `j`/`s` queue selected seq, no-selection error, fetch error rendered; mainnet without `--yes` rejected (TC-088 also covers EscrowCreate / EscrowFinish·Cancel) |

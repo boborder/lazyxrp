@@ -514,6 +514,7 @@ prompt_yn() {
     esac
 }
 
+# Prints the chosen number on stdout (callers capture it); the menu goes to stderr.
 prompt_choice() {
     local title="$1"; shift
     local options=("$@")
@@ -524,17 +525,19 @@ prompt_choice() {
         return
     fi
 
-    printf '\n  %b?%b  %s\n' "$MAGENTA" "$RESET" "$title"
-    local i
-    for ((i = 0; i < count; i++)); do
-        local num=$(( i + 1 ))
-        if [ "$i" -eq 0 ]; then
-            printf '     %b%b▸ %d)%b %s %b(recommended)%b\n' "$BOLD" "$CYAN" "$num" "$RESET" "${options[$i]}" "$DIM" "$RESET"
-        else
-            printf '       %b%d)%b %s\n' "$DIM" "$num" "$RESET" "${options[$i]}"
-        fi
-    done
-    printf '\n     %bChoice [1-%d]:%b ' "$WHITE" "$count" "$RESET"
+    {
+        printf '\n  %b?%b  %s\n' "$MAGENTA" "$RESET" "$title"
+        local i
+        for ((i = 0; i < count; i++)); do
+            local num=$(( i + 1 ))
+            if [ "$i" -eq 0 ]; then
+                printf '     %b%b▸ %d)%b %s %b(recommended)%b\n' "$BOLD" "$CYAN" "$num" "$RESET" "${options[$i]}" "$DIM" "$RESET"
+            else
+                printf '       %b%d)%b %s\n' "$DIM" "$num" "$RESET" "${options[$i]}"
+            fi
+        done
+        printf '\n     %bChoice [1-%d]:%b ' "$WHITE" "$count" "$RESET"
+    } >&2
     read -r choice </dev/tty || choice=""
     case "$choice" in
         [1-9]) echo "$choice" ;;
@@ -772,6 +775,14 @@ Install from source instead:
     PARTIAL_BIN_DEST="${DEST}.partial.$$"
     cp "$EXTRACTED" "$PARTIAL_BIN_DEST"
     chmod 755 "$PARTIAL_BIN_DEST"
+
+    # Start it once before touching the installed binary: a libc too old for the
+    # release build only shows up here.
+    local start_err
+    start_err=$("$PARTIAL_BIN_DEST" --version 2>&1 >/dev/null </dev/null) || die \
+        "The downloaded binary does not start on this system; nothing was replaced.
+${start_err}
+Build from source instead: clone https://github.com/${REPO} and run ./install.sh --method cargo"
 
     if [ -f "$DEST" ]; then
         OLD_VER=$("$DEST" --version 2>/dev/null | head -1 || echo "unknown")
