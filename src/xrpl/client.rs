@@ -19,7 +19,7 @@ use super::parse::{
 use super::types::{
     AccountOfferRow, AccountSummary, AccountTxPage, AggregatePrice, AmmSummary, BookMidPrice,
     BookPair, DunlSummary, EscrowRow, FeeSummary, LedgerObjectRow, NftRow, OfferRow, OracleId,
-    RipplePathFindResult, ServerInfoSummary, SimulateResult, TrustLineRow, TxRow,
+    RipplePathFindResult, ServerInfoSummary, SimulateResult, TrustLineRow, TxRow, UnsettledSubmit,
 };
 use super::util::{json_str, json_u32};
 
@@ -578,10 +578,10 @@ impl RpcClient {
 
     /// Submit a signed blob exactly once; the hash is computed from the blob, not taken from the
     /// node. An engine failure is final only when the node did not keep the transaction
-    /// (`accepted: false`); otherwise the outcome is not settled and the error names the hash. A
-    /// transport failure or an ambiguous node error ([`NodeError::is_submit_ambiguous`]) may hide
-    /// an applied transaction, so the locally computed hash is looked up: found → real outcome, not found →
-    /// an explicit "unknown" error that names the hash. Other node errors are final.
+    /// (`accepted: false`); otherwise the error is an [`UnsettledSubmit`]. A transport failure or an
+    /// ambiguous node error ([`NodeError::is_submit_ambiguous`]) may hide an applied transaction,
+    /// so the locally computed hash is looked up: found → real outcome, not found → an
+    /// [`UnsettledSubmit`] too. Other node errors are final.
     pub async fn submit_signed_tx(
         &self,
         signed_tx_blob: &str,
@@ -595,9 +595,7 @@ impl RpcClient {
                 return match parse_submit_success(&value) {
                     Ok(accepted) => Ok(SubmitOutcome { hash, ..accepted }),
                     Err(e) if value["result"]["accepted"] == json!(false) => Err(e),
-                    Err(e) => Err(color_eyre::eyre::eyre!(
-                        "outcome not settled: check hash {hash} before resending ({e})"
-                    )),
+                    Err(e) => Err(UnsettledSubmit::new(hash, &e.to_string()).into()),
                 };
             }
             Err(e) if node_error(&e).is_some_and(|n| !n.is_submit_ambiguous()) => return Err(e),
@@ -625,9 +623,8 @@ impl RpcClient {
                 }),
             };
         }
-        Err(color_eyre::eyre::eyre!(
-            "outcome unknown: check hash {hash} before resending; not found on the node yet ({cause})"
-        ))
+        let cause = format!("outcome unknown, not found on the node yet; {cause}");
+        Err(UnsettledSubmit::new(hash, &cause).into())
     }
 
     /// Dry-run an unsigned transaction via the `simulate` RPC.
@@ -1563,6 +1560,27 @@ mod submit_tests {
             assert!(err.contains(HASH), "{token}: {err}");
             assert_eq!(seen.iter().filter(|m| *m == "submit").count(), 1);
         }
+
+        // An unusable HTTP reply: the error is typed and carries no part of the body.
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let _ = stream.read(&mut [0_u8; 8192]).await;
+                let _ = stream
+                    .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 14\r\nConnection: close\r\n\r\n<html>gateway<")
+                    .await;
+            }
+        });
+        let rpc = RpcClient::connect(&url).unwrap();
+        let err = rpc.submit_signed_tx("120000").await.unwrap_err();
+        server.abort();
+        let unsettled = err.downcast_ref::<UnsettledSubmit>().expect("typed");
+        assert_eq!(unsettled.hash, HASH);
+        assert!(unsettled.cause.contains("502"), "{err}");
+        assert!(!unsettled.cause.contains("gateway<"), "{err}");
 
         let reply = json!({"error": "invalidTransaction", "error_message": "m"});
         let (out, seen) = submit_against(reply, applied).await;

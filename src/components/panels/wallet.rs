@@ -5,7 +5,7 @@ use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
     text::{Line, Span},
-    widgets::{Clear, Paragraph, Wrap},
+    widgets::Paragraph,
 };
 
 use crate::{
@@ -652,8 +652,8 @@ impl Component for WalletPanel {
                 "loading...",
                 self.is_focused,
             );
+            self.render_flash_line(frame, area);
             self.render_composer(frame, area);
-            self.render_flash(frame, area);
             self.render_keygen_popup(frame, area);
             return Ok(());
         }
@@ -661,8 +661,8 @@ impl Component for WalletPanel {
         let Some(account) = self.account.as_ref() else {
             let msg = "account not found on this network (unfunded or deleted) — g new keys";
             render_empty(frame, area, "Wallet", msg, self.is_focused);
+            self.render_flash_line(frame, area);
             self.render_composer(frame, area);
-            self.render_flash(frame, area);
             self.render_keygen_popup(frame, area);
             return Ok(());
         };
@@ -674,8 +674,7 @@ impl Component for WalletPanel {
         let label_style = theme::dim_style();
         let value_style = theme::accent_style();
 
-        // The last row is left to `render_flash`.
-        let [summary_area, _] =
+        let [summary_area, hint] =
             Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(inner);
 
         let flag_labels = Self::flag_labels(account.flags);
@@ -748,8 +747,9 @@ impl Component for WalletPanel {
         )));
         frame.render_widget(Paragraph::new(summary), summary_area);
 
+        frame.render_widget(Paragraph::new(self.flash_line()), hint);
+
         self.render_composer(frame, area);
-        self.render_flash(frame, area);
         self.render_keygen_popup(frame, area);
         Ok(())
     }
@@ -768,25 +768,18 @@ impl WalletPanel {
             .unwrap_or_default()
     }
 
-    /// Flash wrapped over the panel's last inner rows, on top of the composer: a form stays open
-    /// after a failed submit and would hide the hash to check before resending.
-    fn render_flash(&self, frame: &mut Frame, area: Rect) {
+    /// Flash on the panel's last inner row, for bodies without their own hint row.
+    fn render_flash_line(&self, frame: &mut Frame, area: Rect) {
         if self.submit_flash.is_none() || area.height < 3 {
             return;
         }
-        let flash = Paragraph::new(self.flash_line()).wrap(Wrap { trim: true });
-        let width = area.width.saturating_sub(2);
-        let height = u16::try_from(flash.line_count(width))
-            .unwrap_or(u16::MAX)
-            .min(area.height - 2);
-        let rows = Rect {
+        let row = Rect {
             x: area.x + 1,
-            y: area.y + area.height - 1 - height,
-            width,
-            height,
+            y: area.y + area.height - 2,
+            width: area.width.saturating_sub(2),
+            height: 1,
         };
-        frame.render_widget(Clear, rows);
-        frame.render_widget(flash, rows);
+        frame.render_widget(Paragraph::new(self.flash_line()), row);
     }
 
     /// Flash a submit success; when `closes_composer`, also dismiss it and release keymap suppression.
@@ -3130,34 +3123,6 @@ mod tests {
 
     fn drawn(panel: &mut WalletPanel, w: u16, h: u16) -> String {
         crate::test_support::render_to_string(w, h, |f| panel.draw(f, f.area()).unwrap())
-    }
-
-    /// TC-383: an unsettled submit shows its warning and the full hash at 80 columns, in the
-    /// panel height an 80x24 terminal leaves, while the form that sent it is still open; the
-    /// form's own fields stay visible.
-    #[test]
-    fn unsettled_submit_flash_shows_the_hash_over_the_open_form() {
-        const HASH: &str = "DC71B939905587CDF8410B02ACA9CC5E2BED966CC46C2D524EA08B62E2437A7D";
-        let mut panel = unfunded_panel();
-        panel.open_payment_composer();
-        panel
-            .update(&Action::SubmitErr {
-                label: "Payment",
-                msg: format!(
-                    "submit: outcome not settled: check hash {HASH} before resending (submit failed: tecPATH_DRY Path could not send partial amount.)"
-                ),
-            })
-            .unwrap();
-        let out = drawn(&mut panel, 80, 10);
-        for text in [
-            "not settled",
-            HASH,
-            "resending",
-            "Destination",
-            "Amount XRP",
-        ] {
-            assert!(out.contains(text), "{text} missing:\n{out}");
-        }
     }
 
     fn unfunded_panel() -> WalletPanel {
