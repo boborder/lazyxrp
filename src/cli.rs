@@ -481,28 +481,43 @@ impl Cmd {
         }
     }
 
-    /// Subcommands that sign a transaction (refused under `--watch`).
+    /// Subcommands that sign a transaction (refused under `--watch`, and over a plain-http Flare
+    /// RPC).
     pub fn signs(&self) -> bool {
-        matches!(
-            self,
+        // Exhaustive on purpose: a new subcommand must pick a side.
+        match self {
             Cmd::Send { .. }
-                | Cmd::OfferCancel { .. }
-                | Cmd::OfferCreate { .. }
-                | Cmd::AmmDeposit { .. }
-                | Cmd::AmmWithdraw { .. }
-                | Cmd::AccountDelete { .. }
-                | Cmd::Tx { .. }
-                | Cmd::NftMint { .. }
-                | Cmd::NftBurn { .. }
-                | Cmd::FxrpExecute { .. }
-                | Cmd::FxrpRedeem { .. }
-                | Cmd::FxrpTagReserve
-                | Cmd::FxrpTagSet { .. }
-                | Cmd::FxrpTagTransfer { .. }
-                | Cmd::SaVault { .. }
-                | Cmd::SaMemo { .. }
-                | Cmd::SaCall { .. }
-        )
+            | Cmd::OfferCancel { .. }
+            | Cmd::OfferCreate { .. }
+            | Cmd::AmmDeposit { .. }
+            | Cmd::AmmWithdraw { .. }
+            | Cmd::AccountDelete { .. }
+            | Cmd::Tx { .. }
+            | Cmd::NftMint { .. }
+            | Cmd::NftBurn { .. }
+            | Cmd::FxrpExecute { .. }
+            | Cmd::FxrpRedeem { .. }
+            | Cmd::FxrpTagReserve
+            | Cmd::FxrpTagSet { .. }
+            | Cmd::FxrpTagTransfer { .. }
+            | Cmd::SaVault { .. }
+            | Cmd::SaMemo { .. }
+            | Cmd::SaCall { .. } => true,
+            Cmd::Info
+            | Cmd::Account { .. }
+            | Cmd::Book { .. }
+            | Cmd::Summary { .. }
+            | Cmd::Nfts { .. }
+            | Cmd::Lines { .. }
+            | Cmd::Amm { .. }
+            | Cmd::TxHistory { .. }
+            | Cmd::AccountStatus { .. }
+            | Cmd::Offers { .. }
+            | Cmd::Coverage
+            | Cmd::Faucet { .. }
+            | Cmd::Fxrp { .. }
+            | Cmd::SaStatus { .. } => false,
+        }
     }
 
     /// Flare subcommands (`fxrp*`, `sa-*`): run before the XRPL client is built.

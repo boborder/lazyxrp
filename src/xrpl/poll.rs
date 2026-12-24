@@ -649,7 +649,18 @@ fn stale_write_refusal(cmd: &PollCommand, active: Network) -> Option<Action> {
             label: "TrustSet",
             msg,
         }),
-        _ => return None,
+        // Exhaustive on purpose: a new command must pick a side. These sign nothing.
+        PollCommand::Account
+        | PollCommand::Book
+        | PollCommand::Nfts
+        | PollCommand::Lines
+        | PollCommand::LedgerObjects
+        | PollCommand::TxHistory
+        | PollCommand::TxHistoryMore(_)
+        | PollCommand::AccountOffers
+        | PollCommand::AccountEscrows
+        | PollCommand::PaymentQuote(_)
+        | PollCommand::GenerateWalletKeys => return None,
     };
     (composed != active).then(|| {
         err(format!(
@@ -1203,37 +1214,178 @@ mod tests {
         assert!(rx.try_recv().is_err());
     }
 
-    /// TC-350: stale write refused after network switch. A write composed on one network is
+    /// TC-350: stale write refused after network switch. Every write composed on one network is
     /// refused (nothing signed) when another is active at dequeue; the refusal is the command's
     /// own error action. Reads pass.
     #[test]
     fn stale_write_refusal_on_network_switch() {
-        use crate::xrpl::{FxrpExecuteDirectMintParams, OfferCancelSubmitParams};
-        let cancel = |network| {
-            PollCommand::OfferCancelSubmit(OfferCancelSubmitParams {
-                offer_sequence: 1,
-                skip_mainnet_prompt: true,
-                network,
-            })
-        };
-        assert!(stale_write_refusal(&cancel(Network::Testnet), Network::Testnet).is_none());
-        assert!(matches!(
-            stale_write_refusal(&cancel(Network::Testnet), Network::Mainnet),
-            Some(Action::SubmitErr { label: "OfferCancel", msg: m }) if m.contains("TESTNET") && m.contains("MAINNET")
-        ));
-        let execute = PollCommand::FxrpExecuteDirectMint(FxrpExecuteDirectMintParams {
-            proof_json: "{}".into(),
-            skip_mainnet_prompt: true,
-            network: Network::Mainnet,
-        });
-        assert!(matches!(
-            stale_write_refusal(&execute, Network::Testnet),
-            Some(Action::SubmitErr {
-                label: "FXRP Execute",
-                msg: _
-            })
-        ));
-        assert!(stale_write_refusal(&PollCommand::Account, Network::Testnet).is_none());
+        use crate::xrpl::types::*;
+        let network = Network::Testnet;
+        let skip_mainnet_prompt = true;
+        let s = String::new;
+        let writes = [
+            (
+                "AccountSet",
+                PollCommand::AccountSetSubmit(AccountSetSubmitParams {
+                    set_flag: None,
+                    clear_flag: None,
+                    domain_ascii: s(),
+                    tick_size: s(),
+                    transfer_rate: s(),
+                    skip_mainnet_prompt,
+                    network,
+                }),
+            ),
+            (
+                "Payment",
+                PollCommand::PaymentSubmit(PaymentSubmitParams {
+                    destination: s(),
+                    amount: s(),
+                    iou: None,
+                    send_max: None,
+                    skip_mainnet_prompt,
+                    network,
+                }),
+            ),
+            (
+                "FXRP Mint",
+                PollCommand::FxrpDirectMintPayment(FxrpDirectMintPaymentParams {
+                    core_vault_xrpl: s(),
+                    min_fee_uba: 0,
+                    fee_bips: 0,
+                    executor_fee_uba: 0,
+                    flare_recipient: s(),
+                    amount_xrp: s(),
+                    custom_memo: None,
+                    skip_mainnet_prompt,
+                    network,
+                }),
+            ),
+            (
+                "FXRP Execute",
+                PollCommand::FxrpExecuteDirectMint(FxrpExecuteDirectMintParams {
+                    proof_json: s(),
+                    skip_mainnet_prompt,
+                    network,
+                }),
+            ),
+            (
+                "Smart Account",
+                PollCommand::SmartAccountInstruction(SmartAccountInstructionParams {
+                    op: SmartAccountOp::Redeem { lots: 1 },
+                    operator_xrpl: s(),
+                    fee_drops: 0,
+                    skip_mainnet_prompt,
+                    network,
+                }),
+            ),
+            (
+                "SetRegularKey",
+                PollCommand::SetRegularKeySubmit(SetRegularKeySubmitParams {
+                    regular_key: s(),
+                    skip_mainnet_prompt,
+                    network,
+                }),
+            ),
+            (
+                "EscrowCreate",
+                PollCommand::EscrowCreateSubmit(EscrowCreateSubmitParams {
+                    destination: s(),
+                    amount_xrp: s(),
+                    finish_after: s(),
+                    cancel_after: s(),
+                    skip_mainnet_prompt,
+                    network,
+                }),
+            ),
+            (
+                "Escrow",
+                PollCommand::EscrowCloseSubmit(EscrowCloseSubmitParams {
+                    owner: s(),
+                    offer_sequence: 1,
+                    cancel: false,
+                    skip_mainnet_prompt,
+                    network,
+                }),
+            ),
+            (
+                "AMM",
+                PollCommand::AmmDepositSubmit(AmmDepositSubmitParams {
+                    amount: s(),
+                    amount2: s(),
+                    skip_mainnet_prompt,
+                    network,
+                }),
+            ),
+            (
+                "AMM",
+                PollCommand::AmmWithdrawSubmit(AmmWithdrawSubmitParams {
+                    asset: s(),
+                    asset2: s(),
+                    lp_amount: s(),
+                    skip_mainnet_prompt,
+                    network,
+                }),
+            ),
+            (
+                "AccountDelete",
+                PollCommand::AccountDeleteSubmit(AccountDeleteSubmitParams {
+                    destination: s(),
+                    skip_mainnet_prompt,
+                    network,
+                }),
+            ),
+            (
+                "Transaction",
+                PollCommand::GenericTx(GenericTxSubmitParams {
+                    tx_type: s(),
+                    fields: Default::default(),
+                    skip_mainnet_prompt,
+                    network,
+                }),
+            ),
+            (
+                "OfferCreate",
+                PollCommand::OfferCreateSubmit(OfferCreateSubmitParams {
+                    taker_gets: s(),
+                    taker_pays: s(),
+                    skip_mainnet_prompt,
+                    network,
+                }),
+            ),
+            (
+                "OfferCancel",
+                PollCommand::OfferCancelSubmit(OfferCancelSubmitParams {
+                    offer_sequence: 1,
+                    skip_mainnet_prompt,
+                    network,
+                }),
+            ),
+            (
+                "TrustSet",
+                PollCommand::TrustSetSubmit(TrustSetSubmitParams {
+                    currency: s(),
+                    issuer: s(),
+                    limit: s(),
+                    skip_mainnet_prompt,
+                    network,
+                }),
+            ),
+        ];
+        for (expected, write) in &writes {
+            assert!(
+                stale_write_refusal(write, network).is_none(),
+                "{expected}: same network"
+            );
+            match stale_write_refusal(write, Network::Mainnet) {
+                Some(Action::SubmitErr { label, msg }) => {
+                    assert_eq!(label, *expected);
+                    assert!(msg.contains("TESTNET") && msg.contains("MAINNET"), "{msg}");
+                }
+                other => panic!("{expected} not refused: {other:?}"),
+            }
+        }
+        assert!(stale_write_refusal(&PollCommand::Account, network).is_none());
     }
 
     /// Only `actNotFound` means an unactivated account; another not-found token is an error.

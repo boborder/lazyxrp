@@ -4,6 +4,10 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 
+### Changed
+
+- Internal (no behavior change): the list of writes refused after a network switch and the list of signing `-x` subcommands are exhaustive matches, so a new command cannot skip those refusals silently; TC-350 and TC-234 cover every entry.
+
 ### Fixed
 
 - A `submit` answered with an engine failure the node still keeps (`accepted: true`, e.g. most `tec` / `ter` codes) is reported as not settled and names the transaction hash to check before resending; it can still be applied.

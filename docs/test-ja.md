@@ -99,7 +99,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-231 | P1 | `src/flare.rs` | C3 `executeDirectMinting` のセレクタ = デプロイ済みの `0x78d0299e`（`IXRPPayment.Proof`）。実際の Coston2 DA の `{response, proof}` 応答がデコードできる（`{data, merkleProof}` エイリアスも同一にエンコードされる）。不正な形／旧 hex-`response` の形は拒否される |
 | TC-232 | P1 | `src/xrpl/submit.rs` | AccountDelete（ローカル JSON-RPC）: X-address 宛先のタグが simulate と署名済み blob に届く。blob は基本手数料ではなく simulate が選んだ手数料（owner reserve）を持つ。`--yes` なしの Mainnet は拒否（TC-088 のテーブル） |
 | TC-233 | P1 | `src/components/panels/wallet.rs` | AccountDelete コンポーザー: `s` は直接キューに積まない — 不正な宛先は flash、正しい宛先は `DELETE` の type-to-confirm を開く。Esc で宛先を保持。部分的な単語は拒否。`DELETE` + Enter でトリム済みの宛先をキューに積む |
-| TC-234 | P1 | `src/lib.rs` | `--watch -x <write>`（send / offer-cancel / offer-create / amm-deposit / amm-withdraw / account-delete）は RPC の前に拒否される。read、faucet、TUI 経路は従来通り解決される |
+| TC-234 | P1 | `src/lib.rs` | `--watch -x <write>`（`Cmd::signs` が true のすべてのサブコマンド。Flare を含む）は RPC の前に拒否される。read、faucet、TUI 経路は従来通り解決される |
 | TC-235 | P1 | `src/lib.rs` | `enter_watch_mode` は `Config` から seed、mnemonic（平文 + secret）、Flare EVM キーを取り除き、キーのアドレスを返す（キーがなければ None） |
 | TC-236 | P1 | `src/xrpl/util.rs`, `src/components/panels/server_detail.rs` | `sanitize_text`（TUI のサーバーパネル、バリデータ詳細ポップアップ — domain、TOML テキスト、attestation、エラー、Content-Type — および `sanitize_remote` の CLI/エラーテキスト）は制御文字、bidi オーバーライド（`U+202A–202E`、`U+2066–2069`、`U+061C`）、ゼロ幅の書式文字を除去する。通常の Unicode は残り、上限は文字数で数える |
 | TC-237 | P1 | `src/xrpl/safe_http.rs` | リダイレクトのホップ https → http は拒否される（NFT 画像 + `xrp-ledger.toml`）。スキーム相対／相対のホップは https のまま。http → https は許可。SSRF テーブルに `::a.b.c.d`、NAT64、6to4、`fec0::/10`、`0.0.0.0/8` を追加（公開の NAT64 / 6to4 は引き続き許可） |
@@ -165,7 +165,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-347 | P0 | `src/signing.rs` | `direct_mint_memo_and_eth_address_contract`（チェックサムの部分）: 全小文字はチェックサム検証を省略、大文字を含む場合は EIP-55 に一致必須（全大文字・誤った大小混在は拒否） |
 | TC-348 | P0 | `src/xrpl/submit.rs` | `fxrp_execute_direct_mint_gates`: XRPL の書き込み（C2 / Smart Account / C3）は XRPL ↔ Flare の交差ペアと、`--yes` なしの Flare mainnet を拒否 |
 | TC-349 | P0 | `src/lib.rs` | `direct_mint_payment_refused_when_paused_or_over_cap`: mint が pause 中、または金額が cap の余裕を超える場合、C2 Payment を拒否 |
-| TC-350 | P0 | `src/xrpl/poll.rs` | `stale_write_refusal_on_network_switch`: ネットワーク A で組み立てた書き込みは、アクティブネットワークが変わった後は（送信せず）拒否される（すべての書き込みパラメータに組み立て時の `network` を含む） |
+| TC-350 | P0 | `src/xrpl/poll.rs` | `stale_write_refusal_on_network_switch`: ネットワーク A で組み立てた 15 種の書き込みはどれも、アクティブネットワークが変わった後は（送信せず）拒否される（すべての書き込みパラメータに組み立て時の `network` を含む） |
 | TC-351 | P0 | `src/xrpl/client.rs` | `submit_signed_tx` は単一試行: submit の応答を失った場合は `tx(hash)` の照会で解決（適用成功 / 適用失敗 / 未検出 = 明示的な "unknown"）し、blob は決して再送しない（S-014） |
 | TC-352 | P1 | `src/xrpl/client.rs` | `network_id_is_set_only_above_1024`: 保存された `network_id` が 1024 超の場合のみ、`NetworkID` を tx に注入（simulate と署名）。`NetworkID` 付き `simulate` を Xahau の live が受理するかは**未検証**（problems.md P-007 参照） |
 | TC-353 | P1 | `src/xrpl/parse.rs` | `parse_submit_success_contract`（terQUEUED の部分）: `terQUEUED` はキュー投入成功として扱う |
