@@ -1392,7 +1392,7 @@ fn move_selection<T, E>(
     None
 }
 
-fn is_write_submit(action: &Action) -> bool {
+pub(crate) fn is_write_submit(action: &Action) -> bool {
     matches!(
         action,
         Action::AccountSetSubmit(_)
@@ -1411,6 +1411,10 @@ fn is_write_submit(action: &Action) -> bool {
             | Action::AccountDeleteSubmit(_)
             | Action::GenericTxSubmit(_)
     )
+}
+
+pub(crate) fn is_submit_success(action: &Action) -> bool {
+    submit_success(action).is_some()
 }
 
 /// Tells whether a composer phase is the one that queued a write.

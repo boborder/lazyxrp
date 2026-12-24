@@ -1,13 +1,14 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
+    Frame,
     layout::{Constraint, Layout, Position, Rect},
     style::Style,
     text::{Line, Span},
-    widgets::{Block, Paragraph, Tabs},
+    widgets::{Block, Clear, Paragraph, Tabs, Wrap},
 };
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
@@ -17,6 +18,7 @@ use crate::{
     action::Action,
     components::{
         Component,
+        panels::wallet::{is_submit_success, is_write_submit},
         shared::{
             fps::FpsCounter, help_overlay::draw_help, splash::SplashScreen, status_bar::StatusBar,
             theme,
@@ -31,8 +33,8 @@ use crate::{
     network::Network,
     tui::{Event, Tui},
     xrpl::{
-        BookPair, PollCommand, PollContext, TAB_ACCOUNT, TAB_ASSETS, fetch_xrpl_toml_with_meta,
-        start_poll_task, start_ws_task,
+        BookPair, PollCommand, PollContext, TAB_ACCOUNT, TAB_ASSETS, UnsettledSubmit,
+        fetch_xrpl_toml_with_meta, start_poll_task, start_ws_task,
     },
 };
 
@@ -111,6 +113,9 @@ fn footer_line(active_tab: usize) -> Line<'static> {
     Line::from(spans)
 }
 
+/// The form a write came from, as its action variant.
+type WriteForm = std::mem::Discriminant<Action>;
+
 pub struct App {
     config: Arc<Config>,
     /// Signing credential and Flare EVM key: kept out of the shared `config`, moved into the poll
@@ -131,6 +136,17 @@ pub struct App {
     splash: Box<dyn Component>,
     startup_done: bool,
     show_help: bool,
+    /// Submits whose outcome is not known, until the user dismisses each. While one is shown it
+    /// owns all input, so nothing can be sent before its hash was on screen.
+    unsettled: Vec<UnsettledSubmit>,
+    /// Which form the last write came from: a submit result carries no form of its own, and the
+    /// wallet allows one write in flight.
+    last_write: Option<WriteForm>,
+    /// Last unsettled submit per form, until a write of that form succeeds: the form's next send
+    /// must be confirmed.
+    may_be_applied: HashMap<WriteForm, UnsettledSubmit>,
+    /// A write held back until the user confirms it against the earlier hash. Owns all input.
+    resend: Option<(Action, UnsettledSubmit)>,
     /// Last debounced send per refresh kind (slot order: see `send_debounced_poll` callers).
     last_refresh: [Option<Instant>; 6],
     should_quit: bool,
@@ -299,6 +315,10 @@ impl App {
             splash: Box::new(SplashScreen::new(rpc_server.clone())),
             startup_done: false,
             show_help: false,
+            unsettled: Vec::new(),
+            last_write: None,
+            may_be_applied: HashMap::new(),
+            resend: None,
             last_refresh: [None; 6],
             should_quit: false,
             should_suspend: false,
@@ -443,6 +463,36 @@ impl App {
     /// move selections or fire fetches from input the user typed elsewhere.
     fn route_event(&mut self, event: &Event) -> color_eyre::Result<()> {
         let action_tx = self.action_tx.clone();
+        if !self.unsettled.is_empty() || self.resend.is_some() {
+            match event {
+                Event::Key(key) => match key.code {
+                    KeyCode::Esc => {
+                        if self.unsettled.pop().is_none() && self.resend.take().is_some() {
+                            // The wallet waits for a result of the write it queued.
+                            action_tx.send(Action::SubmitErr {
+                                label: "Resend",
+                                msg: "cancelled, nothing was sent".into(),
+                            })?;
+                        }
+                        self.needs_draw = true;
+                    }
+                    KeyCode::Char('y') if key.modifiers.is_empty() && self.unsettled.is_empty() => {
+                        if let Some((action, _)) = self.resend.take() {
+                            self.last_write = Some(std::mem::discriminant(&action));
+                            action_tx.send(action)?;
+                        }
+                    }
+                    KeyCode::Char('c' | 'd') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        action_tx.send(Action::Quit)?;
+                    }
+                    _ => {}
+                },
+                Event::Tick => action_tx.send(Action::Tick)?,
+                Event::Resize(x, y) => action_tx.send(Action::Resize(*x, *y))?,
+                _ => {}
+            }
+            return Ok(());
+        }
         match event {
             Event::Tick => action_tx.send(Action::Tick)?,
             Event::Resize(x, y) => action_tx.send(Action::Resize(*x, *y))?,
@@ -457,6 +507,15 @@ impl App {
         if let Some(panel) = self.panels.get_mut(self.active_tab)
             && let Some(action) = panel.on_event(Some(event))?
         {
+            if is_write_submit(&action) {
+                let form = std::mem::discriminant(&action);
+                if let Some(earlier) = self.may_be_applied.get(&form) {
+                    self.resend = Some((action, earlier.clone()));
+                    self.needs_draw = true;
+                    return Ok(());
+                }
+                self.last_write = Some(form);
+            }
             action_tx.send(action)?;
         }
         Ok(())
@@ -712,6 +771,17 @@ impl App {
                 self.startup_done = true;
             }
             Action::Help => self.show_help = !self.show_help,
+            Action::SubmitUnsettled(unsettled) => {
+                self.unsettled.push(unsettled.clone());
+                if let Some(form) = self.last_write {
+                    self.may_be_applied.insert(form, unsettled.clone());
+                }
+            }
+            _ if is_submit_success(action) => {
+                if let Some(form) = self.last_write {
+                    self.may_be_applied.remove(&form);
+                }
+            }
             _ => {
                 if let Some(command) = poll_command_for(action) {
                     self.send_poll(command);
@@ -825,65 +895,107 @@ impl App {
     }
 
     fn render(&mut self, tui: &mut Tui) -> color_eyre::Result<()> {
-        if !self.startup_done {
-            let splash = &mut self.splash;
-            tui.terminal.draw(|frame| {
-                if let Err(err) = splash.draw(frame, frame.area()) {
-                    error!(?err, "failed to draw splash");
-                }
-            })?;
-            return Ok(());
-        }
-
-        let show_help = self.show_help;
-        let active_tab = self.active_tab;
-        let panels = &mut self.panels;
-        let status_bar = &mut self.status_bar;
-        let fps = &self.fps;
-        let (tabs_rect, main_rect) = (&mut self.tabs_area, &mut self.main_area);
-
-        tui.terminal.draw(|frame| {
-            let [tabs_area, main_area, hints_area, status_area] = Layout::vertical([
-                Constraint::Length(1),
-                Constraint::Fill(1),
-                Constraint::Length(1),
-                Constraint::Length(1),
-            ])
-            .areas(frame.area());
-            *tabs_rect = tabs_area;
-            *main_rect = main_area;
-
-            frame.render_widget(tab_bar(active_tab), tabs_area);
-
-            let hints = footer_line(active_tab);
-            frame.render_widget(Paragraph::new(hints).style(theme::dim_style()), hints_area);
-
-            if let Some(panel) = panels.get_mut(active_tab)
-                && let Err(err) = panel.draw(frame, main_area)
-            {
-                error!(?err, "failed to draw panel");
-            }
-
-            // "{ticks}/sec, {fps} FPS" is ~24 columns; clamp for narrow terminals
-            let fps_w = main_area.width.min(28);
-            let fps_area = Rect::new(
-                main_area.right().saturating_sub(fps_w),
-                main_area.top(),
-                fps_w,
-                1,
-            );
-            fps.draw(frame, fps_area);
-
-            if let Err(err) = status_bar.draw(frame, status_area) {
-                error!(?err, "failed to draw status");
-            }
-
-            if show_help {
-                draw_help(frame, frame.area());
-            }
-        })?;
+        tui.terminal.draw(|frame| self.draw(frame))?;
         Ok(())
     }
+
+    fn draw(&mut self, frame: &mut Frame) {
+        if !self.startup_done {
+            if let Err(err) = self.splash.draw(frame, frame.area()) {
+                error!(?err, "failed to draw splash");
+            }
+            return;
+        }
+
+        let [tabs_area, main_area, hints_area, status_area] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Fill(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
+        .areas(frame.area());
+        self.tabs_area = tabs_area;
+        self.main_area = main_area;
+
+        frame.render_widget(tab_bar(self.active_tab), tabs_area);
+
+        let hints = footer_line(self.active_tab);
+        frame.render_widget(Paragraph::new(hints).style(theme::dim_style()), hints_area);
+
+        if let Some(panel) = self.panels.get_mut(self.active_tab)
+            && let Err(err) = panel.draw(frame, main_area)
+        {
+            error!(?err, "failed to draw panel");
+        }
+
+        // "{ticks}/sec, {fps} FPS" is ~24 columns; clamp for narrow terminals
+        let fps_w = main_area.width.min(28);
+        let fps_area = Rect::new(
+            main_area.right().saturating_sub(fps_w),
+            main_area.top(),
+            fps_w,
+            1,
+        );
+        self.fps.draw(frame, fps_area);
+
+        if let Err(err) = self.status_bar.draw(frame, status_area) {
+            error!(?err, "failed to draw status");
+        }
+
+        if self.show_help {
+            draw_help(frame, frame.area());
+        }
+        if let Some(unsettled) = self.unsettled.last() {
+            draw_unsettled(frame, unsettled);
+        } else if let Some((_, earlier)) = &self.resend {
+            draw_resend(frame, earlier);
+        }
+    }
+}
+
+/// Notice for a submit whose outcome is not known.
+fn draw_unsettled(frame: &mut Frame, unsettled: &UnsettledSubmit) {
+    let rest = vec![
+        Line::from("The transaction may still be applied. Check this hash before resending.")
+            .style(theme::warning_style()),
+        Line::from(unsettled.cause.as_str()).style(theme::dim_style()),
+        Line::from("Esc dismiss").style(theme::secondary_style()),
+    ];
+    draw_hash_notice(frame, "Submit outcome not settled", &unsettled.hash, rest);
+}
+
+/// Question before a form whose last submit is not settled sends again.
+fn draw_resend(frame: &mut Frame, earlier: &UnsettledSubmit) {
+    let rest = vec![
+        Line::from("This earlier transaction may already have been applied.")
+            .style(theme::warning_style()),
+        Line::from("Check its hash first: sending again can apply it twice.")
+            .style(theme::warning_style()),
+        Line::from("y send again   Esc cancel").style(theme::secondary_style()),
+    ];
+    draw_hash_notice(frame, "Send again?", &earlier.hash, rest);
+}
+
+/// Popup over the whole screen. The hash comes first so that a small terminal cuts the rest.
+fn draw_hash_notice(frame: &mut Frame, title: &str, hash: &str, rest: Vec<Line>) {
+    let area = frame.area();
+    let mut lines = vec![Line::from(hash).style(theme::accent_style().bold())];
+    lines.extend(rest);
+    let body = Paragraph::new(lines).wrap(Wrap { trim: true });
+    let width = area.width.min(84);
+    let rows = body.line_count(width.saturating_sub(2));
+    let height = u16::try_from(rows)
+        .unwrap_or(u16::MAX)
+        .saturating_add(2)
+        .min(area.height);
+    let popup = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, popup);
+    frame.render_widget(body.block(theme::panel_block(title, true)), popup);
 }
 
 #[cfg(test)]
@@ -1170,6 +1282,292 @@ mod tests {
         app.active_tab = TAB_ACCOUNT;
         press(&mut app, 't')?;
         assert!(app.keymap_suppressed, "composer opens on the Account tab");
+        Ok(())
+    }
+
+    const HASH: &str = "DC71B939905587CDF8410B02ACA9CC5E2BED966CC46C2D524EA08B62E2437A7D";
+    const DEST: &str = "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe";
+
+    /// Route `event` and return what it queued, without handing it on.
+    fn queued_by(app: &mut App, event: Event) -> Vec<Action> {
+        app.route_event(&event).unwrap();
+        std::iter::from_fn(|| app.action_rx.try_recv().ok()).collect()
+    }
+
+    fn key_code(code: KeyCode) -> Event {
+        Event::Key(KeyEvent::new(code, KeyModifiers::empty()))
+    }
+
+    fn char_key(c: char) -> Event {
+        key_code(KeyCode::Char(c))
+    }
+
+    fn route(app: &mut App, event: Event) {
+        app.route_event(&event).unwrap();
+        app.drain_and_dispatch_actions(None).unwrap();
+    }
+
+    /// The two actions the poll task sends for one unsettled submit, in its order.
+    fn unsettled_result(app: &mut App, label: &'static str) {
+        let unsettled = UnsettledSubmit::new(
+            HASH.into(),
+            "submit failed: tecPATH_DRY Path could not send partial amount.",
+        );
+        let msg = format!("submit: {unsettled}");
+        for action in [
+            Action::SubmitUnsettled(unsettled),
+            Action::SubmitErr { label, msg },
+        ] {
+            app.action_tx.send(action).unwrap();
+        }
+        app.drain_and_dispatch_actions(None).unwrap();
+    }
+
+    fn screen(app: &mut App) -> String {
+        crate::test_support::render_to_string(80, 24, |f| app.draw(f))
+    }
+
+    /// While the notice is up: the whole hash is on screen and no input queues or changes
+    /// anything. Esc dismisses it and uncovers `form`.
+    fn assert_notice_owns_input_until_esc(app: &mut App, form: &[&str]) {
+        // A later failure (network error, validation) must not replace the hash.
+        for _ in 0..500 {
+            app.action_tx.send(Action::Tick).unwrap();
+        }
+        app.action_tx
+            .send(Action::SubmitErr {
+                label: "AMM",
+                msg: "later failure".into(),
+            })
+            .unwrap();
+        app.drain_and_dispatch_actions(None).unwrap();
+        for event in [
+            char_key('s'),
+            Event::Key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)),
+            key_code(KeyCode::Enter),
+            key_code(KeyCode::Tab),
+            char_key('q'),
+            char_key('?'),
+            Event::Paste("9".into()),
+            Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 3,
+                row: 0,
+                modifiers: KeyModifiers::empty(),
+            }),
+        ] {
+            let what = format!("{event:?}");
+            assert_eq!(queued_by(app, event), [], "{what}");
+        }
+        let out = screen(app);
+        for text in [HASH, "before resending", "tecPATH_DRY", "Esc dismiss"] {
+            assert!(out.contains(text), "{text} missing:\n{out}");
+        }
+        assert_eq!(queued_by(app, key_code(KeyCode::Esc)), []);
+        let out = screen(app);
+        assert!(!out.contains("Esc dismiss"), "{out}");
+        for text in form {
+            assert!(out.contains(text), "{text} hidden:\n{out}");
+        }
+    }
+
+    /// The first send after an unsettled one queues nothing: it repeats the hash and waits for
+    /// `y`. Esc cancels it and leaves the form usable, and the next send asks again. Returns what
+    /// `y` queued; `send` is the key that sends the form.
+    fn confirmed_resend(app: &mut App, send: KeyCode) -> Vec<Action> {
+        let asks = |app: &mut App| {
+            assert_eq!(queued_by(app, key_code(send)), [], "sent without asking");
+            let out = screen(app);
+            for text in [HASH, "may already have been applied", "y send again"] {
+                assert!(out.contains(text), "{text} missing:\n{out}");
+            }
+        };
+        asks(app);
+        for event in [
+            key_code(send),
+            char_key('s'),
+            key_code(KeyCode::Enter),
+            Event::Paste("y".into()),
+            Event::Key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL)),
+        ] {
+            let what = format!("{event:?}");
+            assert_eq!(queued_by(app, event), [], "{what}");
+        }
+        route(app, key_code(KeyCode::Esc));
+        let out = screen(app);
+        assert!(!out.contains("y send again"), "{out}");
+        asks(app);
+        queued_by(app, char_key('y'))
+    }
+
+    /// TC-384: once an unsettled submit is followed by a success of the same form, that form sends
+    /// without asking again; another form was never held.
+    #[tokio::test]
+    async fn resend_confirmation_ends_with_a_success() -> color_eyre::Result<()> {
+        let mut app = seeded_app().await?;
+        app.startup_done = true;
+        app.active_tab = TAB_ACCOUNT;
+        let fill = |app: &mut App| {
+            for c in ['1', 'e'] {
+                route(app, char_key(c));
+            }
+            for text in [DEST, "5"] {
+                route(app, Event::Paste(text.into()));
+                route(app, key_code(KeyCode::Enter));
+            }
+            route(app, key_code(KeyCode::Esc));
+        };
+        let is_payment = |a: &[Action]| matches!(a, [Action::PaymentSubmit(_)]);
+        route(&mut app, char_key('t'));
+        fill(&mut app);
+        assert!(is_payment(&queued_by(&mut app, char_key('s'))));
+        unsettled_result(&mut app, "Payment");
+        route(&mut app, key_code(KeyCode::Esc));
+
+        // Another form is not held.
+        route(&mut app, key_code(KeyCode::Esc));
+        route(&mut app, char_key('8'));
+        app.action_tx.send(Action::XrplAccountOffers(vec![
+            crate::xrpl::AccountOfferRow {
+                seq: 4242,
+                taker_gets: "1 XRP".into(),
+                taker_pays: "2 USD".into(),
+            },
+        ]))?;
+        app.drain_and_dispatch_actions(None)?;
+        assert!(matches!(
+            &queued_by(&mut app, char_key('s'))[..],
+            [Action::OfferCancelSubmit(_)]
+        ));
+        app.action_tx.send(Action::SubmitErr {
+            label: "OfferCancel",
+            msg: "refused".into(),
+        })?;
+        app.drain_and_dispatch_actions(None)?;
+
+        // The Payment form, reopened and refilled, still is.
+        route(&mut app, key_code(KeyCode::Esc));
+        fill(&mut app);
+        assert!(is_payment(&confirmed_resend(&mut app, KeyCode::Char('s'))));
+        app.action_tx.send(Action::PaymentSubmitOk("ABC".into()))?;
+        app.drain_and_dispatch_actions(None)?;
+        route(&mut app, char_key('t'));
+        fill(&mut app);
+        assert!(is_payment(&queued_by(&mut app, char_key('s'))));
+        Ok(())
+    }
+
+    /// TC-383: an unsettled submit owns the screen and all input at 80x24 until Esc, for a form
+    /// that stays open behind it (IOU Payment, OfferCancel, AccountDelete); then every field is
+    /// visible again, sending the form again needs a confirmation (TC-384), and a new form opens
+    /// uncovered.
+    #[tokio::test]
+    async fn unsettled_submit_blocks_input_until_dismissed() -> color_eyre::Result<()> {
+        // IOU Payment
+        let mut app = seeded_app().await?;
+        app.startup_done = true;
+        app.active_tab = TAB_ACCOUNT;
+        for c in ['t', '1', 'i', 'e'] {
+            route(&mut app, char_key(c));
+        }
+        for text in [DEST, "USD", DEST, "5"] {
+            route(&mut app, Event::Paste(text.into()));
+            route(&mut app, key_code(KeyCode::Enter));
+        }
+        route(&mut app, key_code(KeyCode::Esc));
+        let is_payment = |a: &[Action]| matches!(a, [Action::PaymentSubmit(_)]);
+        assert!(is_payment(&queued_by(&mut app, char_key('s'))));
+        unsettled_result(&mut app, "Payment");
+        assert_notice_owns_input_until_esc(
+            &mut app,
+            &["Destination", "Currency", "Issuer", "Amount", "Send max"],
+        );
+        assert!(is_payment(&confirmed_resend(&mut app, KeyCode::Char('s'))));
+
+        // OfferCancel
+        let mut app = seeded_app().await?;
+        app.startup_done = true;
+        app.active_tab = TAB_ACCOUNT;
+        for c in ['t', '8'] {
+            route(&mut app, char_key(c));
+        }
+        app.action_tx.send(Action::XrplAccountOffers(vec![
+            crate::xrpl::AccountOfferRow {
+                seq: 4242,
+                taker_gets: "1 XRP".into(),
+                taker_pays: "2 USD".into(),
+            },
+        ]))?;
+        app.drain_and_dispatch_actions(None)?;
+        let is_cancel = |a: &[Action]| matches!(a, [Action::OfferCancelSubmit(_)]);
+        assert!(is_cancel(&queued_by(&mut app, char_key('s'))));
+        unsettled_result(&mut app, "OfferCancel");
+        assert_notice_owns_input_until_esc(&mut app, &["4242"]);
+        assert!(is_cancel(&confirmed_resend(&mut app, KeyCode::Char('s'))));
+
+        // AccountDelete
+        let mut app = seeded_app().await?;
+        app.startup_done = true;
+        app.active_tab = TAB_ACCOUNT;
+        for c in ['t', 'x', 'e'] {
+            route(&mut app, char_key(c));
+        }
+        route(&mut app, Event::Paste(DEST.into()));
+        route(&mut app, key_code(KeyCode::Esc));
+        for c in "sDELETE".chars() {
+            route(&mut app, char_key(c));
+        }
+        let sent = queued_by(&mut app, key_code(KeyCode::Enter));
+        assert!(matches!(&sent[..], [Action::AccountDeleteSubmit(_)]));
+        unsettled_result(&mut app, "AccountDelete");
+        assert_notice_owns_input_until_esc(&mut app, &[DEST]);
+        for c in "sDELETE".chars() {
+            assert_eq!(queued_by(&mut app, char_key(c)), []);
+        }
+        assert_eq!(queued_by(&mut app, key_code(KeyCode::Enter)), []);
+        let out = screen(&mut app);
+        assert!(out.contains(HASH) && out.contains("y send again"), "{out}");
+        route(&mut app, key_code(KeyCode::Esc));
+
+        // A new form after dismissal is not covered.
+        route(&mut app, key_code(KeyCode::Esc));
+        route(&mut app, char_key('1'));
+        let out = screen(&mut app);
+        for text in ["Payment (XRP)", "Destination", "Amount XRP", "Send max"] {
+            assert!(out.contains(text), "{text} hidden:\n{out}");
+        }
+        Ok(())
+    }
+
+    /// TC-383: the notice survives a tab change and an open help overlay, shows the newest of two
+    /// first, still lets Ctrl+C quit, and draws at any size.
+    #[tokio::test]
+    async fn unsettled_notice_is_independent_of_tab_help_and_size() -> color_eyre::Result<()> {
+        let mut app = seeded_app().await?;
+        app.startup_done = true;
+        app.show_help = true;
+        for hash in ["FIRST", "SECOND"] {
+            app.action_tx
+                .send(Action::SubmitUnsettled(UnsettledSubmit::new(
+                    hash.into(),
+                    "timeout",
+                )))?;
+        }
+        app.action_tx.send(Action::TabJump(2))?;
+        app.action_tx
+            .send(Action::NetworkChange(Network::Testnet))?;
+        app.drain_and_dispatch_actions(None)?;
+        for (w, h) in [(0, 0), (1, 1), (3, 2), (20, 5), (69, 13), (200, 60)] {
+            crate::test_support::render_to_string(w, h, |f| app.draw(f));
+        }
+        assert!(screen(&mut app).contains("SECOND"));
+        route(&mut app, key_code(KeyCode::Esc));
+        assert!(screen(&mut app).contains("FIRST"));
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(queued_by(&mut app, Event::Key(ctrl_c)), [Action::Quit]);
+        route(&mut app, key_code(KeyCode::Esc));
+        assert!(app.unsettled.is_empty());
+        assert!(app.show_help, "Esc went to the notice only");
         Ok(())
     }
 

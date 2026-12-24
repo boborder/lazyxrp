@@ -16,7 +16,7 @@ use super::types::{
     FxrpDirectMintPaymentParams, FxrpExecuteDirectMintParams, GenericTxSubmitParams,
     OfferCancelSubmitParams, OfferCreateSubmitParams, PaymentQuoteParams, PaymentSubmitParams,
     SetRegularKeySubmitParams, SimulateResult, SmartAccountInstructionParams, SmartAccountOp,
-    TrustSetSubmitParams,
+    TrustSetSubmitParams, UnsettledSubmit,
 };
 use serde_json::Value;
 use tracing::warn;
@@ -164,6 +164,11 @@ where
             })
         }
         Err(e) => {
+            // First: the notice must own the keyboard before the failure below lets the wallet
+            // queue another write.
+            if let Some(unsettled) = e.downcast_ref::<UnsettledSubmit>() {
+                send_action(action_tx, Action::SubmitUnsettled(unsettled.clone()));
+            }
             send_submit_failure(action_tx, submit_err, format!("submit: {e}"));
             None
         }
@@ -2113,6 +2118,58 @@ mod tests {
             rpc_mock::methods(&requests),
             ["server_info", "account_info", "simulate"]
         );
+    }
+
+    /// TC-383: an unsettled submit reaches the TUI as `SubmitUnsettled` before its `SubmitErr` (which
+    /// lets the wallet queue the next write); a settled failure sends only `SubmitErr`.
+    #[tokio::test]
+    async fn unsettled_submit_is_announced_before_its_failure() {
+        use crate::test_support::rpc_mock;
+        use serde_json::{Value, json};
+        use tokio::net::TcpListener;
+
+        fn reply(method: &str, accepted: bool) -> Value {
+            match method {
+                "submit" => json!({"engine_result": "tecPATH_DRY", "accepted": accepted}),
+                other => rpc_mock::base_node(other),
+            }
+        }
+        let nodes: [fn(&str) -> Value; 2] = [|m| reply(m, true), |m| reply(m, false)];
+        for (node, unsettled) in nodes.into_iter().zip([true, false]) {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+            let url = format!("http://{}", listener.local_addr().expect("addr"));
+            let server = tokio::spawn(rpc_mock::serve(listener, 4, node));
+            let rpc = RpcClient::connect(&url).expect("rpc client");
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            submit_payment_transaction(
+                &rpc,
+                &Network::Testnet,
+                PaymentSubmitParams {
+                    destination: SA_GENESIS.into(),
+                    amount: "1".into(),
+                    iou: None,
+                    send_max: None,
+                    skip_mainnet_prompt: false,
+                    network: Network::Testnet,
+                },
+                &tx,
+                Some(&crate::test_support::credential()),
+            )
+            .await;
+            server.await.expect("join").expect("serve");
+            let mut got = rx.try_recv();
+            if unsettled {
+                assert!(
+                    matches!(&got, Ok(Action::SubmitUnsettled(u)) if u.hash.len() == 64),
+                    "{got:?}"
+                );
+                got = rx.try_recv();
+            }
+            assert!(
+                matches!(&got, Ok(Action::SubmitErr { msg, .. }) if msg.contains("tecPATH_DRY")),
+                "{got:?}"
+            );
+        }
     }
 
     const SA_GENESIS: &str = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh";

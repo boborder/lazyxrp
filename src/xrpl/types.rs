@@ -224,6 +224,40 @@ pub struct RipplePathFindResult {
     pub destination_amount: serde_json::Value,
 }
 
+/// A signed transaction was sent, but the reply does not say whether it is or will be applied:
+/// resending before the hash is checked could pay twice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsettledSubmit {
+    pub hash: String,
+    /// Short reason; never an HTTP body.
+    pub cause: String,
+}
+
+impl UnsettledSubmit {
+    const CAUSE_MAX_CHARS: usize = 200;
+
+    pub(crate) fn new(hash: String, cause: &str) -> Self {
+        // `RpcClient::rpc_once` appends the start of an unusable HTTP reply as `; body=…`.
+        let cause = cause.split("; body=").next().unwrap_or_default();
+        Self {
+            hash,
+            cause: super::util::sanitize_text(cause, Self::CAUSE_MAX_CHARS),
+        }
+    }
+}
+
+impl std::fmt::Display for UnsettledSubmit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "outcome not settled: check hash {} before resending ({})",
+            self.hash, self.cause
+        )
+    }
+}
+
+impl std::error::Error for UnsettledSubmit {}
+
 /// Key generation result (local via `signing::generate_wallet_keys_local`).
 ///
 /// Security: `Debug` redacts `master_seed` / `master_seed_hex`.

@@ -12,7 +12,7 @@ use crate::{
         NftRow, OfferCancelSubmitParams, OfferCreateSubmitParams, OfferRow, PathFindSnapshot,
         PaymentQuoteParams, PaymentSubmitParams, ServerInfoSummary, SetRegularKeySubmitParams,
         SmartAccountInfo, SmartAccountInstructionParams, TrustLineRow, TrustSetSubmitParams, TxRow,
-        TxSummary, XrplTomlData,
+        TxSummary, UnsettledSubmit, XrplTomlData,
     },
 };
 
@@ -204,6 +204,10 @@ pub enum Action {
         label: &'static str,
         msg: String,
     },
+    /// A submit whose outcome is not known: `App` shows it until dismissed. Sent before the
+    /// `SubmitErr` of the same submit.
+    #[serde(skip)]
+    SubmitUnsettled(UnsettledSubmit),
     /// Toggle transaction detail overlay in TxHistory panel.
     TxDetailToggle,
 }
