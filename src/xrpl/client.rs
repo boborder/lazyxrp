@@ -577,9 +577,11 @@ impl RpcClient {
     }
 
     /// Submit a signed blob exactly once; the hash is computed from the blob, not taken from the
-    /// node. A node-side rejection is final. A transport failure is ambiguous (the node may have
-    /// applied it), so the locally computed hash is looked up: found → real outcome, not found →
-    /// an explicit "unknown" error that names the hash.
+    /// node. An engine failure is final only when the node did not keep the transaction
+    /// (`accepted: false`); otherwise the outcome is not settled and the error names the hash. A
+    /// transport failure or an ambiguous node error ([`NodeError::is_submit_ambiguous`]) may hide
+    /// an applied transaction, so the locally computed hash is looked up: found → real outcome, not found →
+    /// an explicit "unknown" error that names the hash. Other node errors are final.
     pub async fn submit_signed_tx(
         &self,
         signed_tx_blob: &str,
@@ -590,10 +592,15 @@ impl RpcClient {
             .await
         {
             Ok(value) => {
-                let accepted = parse_submit_success(&value)?;
-                return Ok(SubmitOutcome { hash, ..accepted });
+                return match parse_submit_success(&value) {
+                    Ok(accepted) => Ok(SubmitOutcome { hash, ..accepted }),
+                    Err(e) if value["result"]["accepted"] == json!(false) => Err(e),
+                    Err(e) => Err(color_eyre::eyre::eyre!(
+                        "outcome not settled: check hash {hash} before resending ({e})"
+                    )),
+                };
             }
-            Err(e) if node_error(&e).is_some() => return Err(e),
+            Err(e) if node_error(&e).is_some_and(|n| !n.is_submit_ambiguous()) => return Err(e),
             Err(e) => e,
         };
         for attempt in 0..SUBMIT_LOOKUP_TRIES {
@@ -619,7 +626,7 @@ impl RpcClient {
             };
         }
         Err(color_eyre::eyre::eyre!(
-            "submit outcome unknown ({cause}); transaction {hash} not found on the node yet — check hash {hash} before resending"
+            "outcome unknown: check hash {hash} before resending; not found on the node yet ({cause})"
         ))
     }
 
@@ -1466,5 +1473,100 @@ mod submit_tests {
             1
         );
         server.abort();
+    }
+
+    /// Submit `120000` to a node that answers `submit` with `submit_reply` and `tx` with
+    /// `tx_reply`; returns the outcome and the methods it received.
+    async fn submit_against(
+        submit_reply: Value,
+        tx_reply: Value,
+    ) -> (color_eyre::Result<SubmitOutcome>, Vec<String>) {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let server = tokio::spawn(crate::test_support::rpc_mock::serve_raw(
+            listener,
+            16,
+            move |req| {
+                let method = req["method"].as_str().unwrap_or_default();
+                log.lock().unwrap().push(method.to_string());
+                let reply = if method == "submit" {
+                    &submit_reply
+                } else {
+                    &tx_reply
+                };
+                json!({ "result": reply })
+            },
+        ));
+        let out = RpcClient::connect(&url)
+            .unwrap()
+            .submit_signed_tx("120000")
+            .await;
+        server.abort();
+        let seen = seen.lock().unwrap().clone();
+        (out, seen)
+    }
+
+    /// TC-382: a submit reply that does not settle the outcome is not reported as final
+    /// An engine failure the node kept (`accepted`) names the hash and warns before a resend; one
+    /// it dropped stays a plain failure. A forwarding, internal or overload error is resolved like a lost
+    /// reply, through one `tx` lookup of the local hash; other node errors stay final.
+    #[tokio::test]
+    async fn unsettled_submit_reply_is_not_final() {
+        const HASH: &str = "DC71B939905587CDF8410B02ACA9CC5E2BED966CC46C2D524EA08B62E2437A7D";
+        let not_found = json!({"error": "txnNotFound", "error_code": 29,
+            "error_message": "Transaction not found."});
+        let applied = json!({"validated": true, "meta": {"TransactionResult": "tesSUCCESS"}});
+
+        for (code, accepted, warns) in [
+            ("tecPATH_DRY", json!(true), true),
+            ("terPRE_SEQ", json!(true), true),
+            ("tefALREADY", json!(true), true),
+            ("tecPATH_DRY", Value::Null, true),
+            ("temBAD_AMOUNT", json!(false), false),
+        ] {
+            let reply = json!({"engine_result": code, "accepted": accepted});
+            let (out, seen) = submit_against(reply, not_found.clone()).await;
+            let err = out.unwrap_err().to_string();
+            assert!(err.contains(&format!("submit failed: {code}")), "{err}");
+            assert_eq!(err.contains(HASH), warns, "{code}: {err}");
+            assert_eq!(err.contains("before resending"), warns, "{code}: {err}");
+            assert_eq!(seen, ["submit"], "{code}");
+        }
+
+        for token in [
+            "connectionError",
+            "requestError",
+            "timeout",
+            "invalidResponse",
+            "failedToForward",
+            "internalSubmit",
+            "internalJson",
+            "tooBusy",
+            "slowDown",
+            "noNetwork",
+            "noCurrent",
+            "notSynced",
+            "amendmentBlocked",
+        ] {
+            let reply = json!({"error": token, "error_message": "m"});
+            let (out, seen) = submit_against(reply.clone(), applied.clone()).await;
+            assert_eq!(out.expect(token).hash, HASH);
+            assert_eq!(seen, ["submit", "tx"], "{token}");
+
+            let (out, seen) = submit_against(reply, not_found.clone()).await;
+            let err = out.unwrap_err().to_string();
+            assert!(err.contains("outcome unknown"), "{token}: {err}");
+            assert!(err.contains(HASH), "{token}: {err}");
+            assert_eq!(seen.iter().filter(|m| *m == "submit").count(), 1);
+        }
+
+        let reply = json!({"error": "invalidTransaction", "error_message": "m"});
+        let (out, seen) = submit_against(reply, applied).await;
+        assert!(out.is_err());
+        assert_eq!(seen, ["submit"]);
     }
 }

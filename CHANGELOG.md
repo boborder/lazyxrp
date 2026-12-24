@@ -4,6 +4,12 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 
+### Fixed
+
+- A `submit` answered with an engine failure the node still keeps (`accepted: true`, e.g. most `tec` / `ter` codes) is reported as not settled and names the transaction hash to check before resending; it can still be applied.
+- A `submit` answered with a Clio forwarding error (`timeout`, `connectionError`, …), a node overload / out-of-sync error (`tooBusy`, `notSynced`, …) or a rippled internal error is resolved through a `tx` lookup of the hash, like a lost reply, instead of being reported as a failure.
+- The wallet's result line wraps and is drawn over an open form, so a long submit error no longer hides the hash.
+
 ## [0.13.1] - 2026-12-21
 
 ### Changed

@@ -568,6 +568,24 @@ impl NodeError {
     pub(crate) fn is_transient(&self) -> bool {
         is_transient_xrpl_error(&self.token) || is_transient_xrpl_error(&self.message)
     }
+
+    /// As a `submit` reply, this does not say whether the transaction was applied: Clio could not
+    /// complete the forwarded call (it tries every source, so an earlier one may have taken the
+    /// transaction), the source that answered was overloaded or out of sync (it may not be the
+    /// first one tried), or rippled failed while or after processing it.
+    pub(crate) fn is_submit_ambiguous(&self) -> bool {
+        self.is_transient()
+            || self.token.starts_with("internal")
+            || matches!(
+                self.token.as_str(),
+                "connectionError"
+                    | "requestError"
+                    | "timeout"
+                    | "invalidResponse"
+                    | "notSynced"
+                    | "slowDown"
+            )
+    }
 }
 
 impl std::fmt::Display for NodeError {
