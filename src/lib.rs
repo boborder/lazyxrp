@@ -467,6 +467,14 @@ mod command_resolve_tests {
             vec!["tx", "NFTokenBurn", "NFTokenID=00"],
             vec!["nft-mint", "--taxon", "1"],
             vec!["nft-burn", "00"],
+            vec!["fxrp-execute", "00"],
+            vec!["fxrp-redeem", "1", DEST],
+            vec!["fxrp-tag-reserve"],
+            vec!["fxrp-tag-set", "1"],
+            vec!["fxrp-tag-transfer", "1", "0x00"],
+            vec!["sa-vault", "upshift", "deposit", "1", "1"],
+            vec!["sa-memo", "remove-executor", "1"],
+            vec!["sa-call", "1", "--call", "0xab:0x"],
         ] {
             let args =
                 Cli::try_parse_from(["lazyxrp", "--watch", "-x"].into_iter().chain(argv.clone()))
@@ -479,6 +487,8 @@ mod command_resolve_tests {
             vec!["offers", DEST],
             vec!["faucet"],
             vec!["coverage"],
+            vec!["fxrp"],
+            vec!["sa-status", "00"],
         ] {
             let args =
                 Cli::try_parse_from(["lazyxrp", "--watch", "-x"].into_iter().chain(argv.clone()))
