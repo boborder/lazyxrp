@@ -6,10 +6,10 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Fixed
 
+- TX detail: a partial payment (`tfPartialPayment`) shows `Delivered (partial payment)` right below `Amount`. Before, only the requested amount was in view and the received one was at the end of the metadata block (TC-386).
 - A `submit` answered with an engine failure the node still keeps (`accepted: true`, e.g. most `tec` / `ter` codes) is reported as not settled and names the transaction hash to check before resending; it can still be applied.
 - A `submit` answered with a Clio forwarding error (`timeout`, `connectionError`, …), a node overload / out-of-sync error (`tooBusy`, `notSynced`, …) or a rippled internal error is resolved through a `tx` lookup of the hash, like a lost reply, instead of being reported as a failure.
 - In the TUI a submit whose outcome is not settled opens a notice with the full hash; it takes all input until Esc, so the next write cannot be sent before the hash was shown. The next send of that form then needs a `y` confirmation that repeats the hash, until one succeeds.
-- TX detail: a partial payment (`tfPartialPayment`) shows `Delivered (partial payment)` right below `Amount`. Before, only the requested amount was in view and the received one was at the end of the metadata block (TC-386).
 
 ## [0.13.1] - 2026-12-21
 

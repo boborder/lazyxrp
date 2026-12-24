@@ -255,7 +255,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-150 | P1 | `src/uninstall.rs` | `is_safe_uninstall_dir` HOME guard branches + `perform_self_uninstall` removes safe dirs, including the target of a symlinked config/data dir and the dir config.toml was read from |
 | TC-151 | P2 | `src/components/panels/ledger_objects.rs` | `LedgerObjectFilter::keep` classifies PayChannel/Escrow/Misc rows |
 | TC-152 | P2 | `src/components/shared/tx_detail/format.rs` | `format_value` truncates long objects on char boundaries (multibyte safe) |
-| TC-386 | P1 | `src/components/shared/tx_detail/mod.rs` | `partial_payment_shows_delivered_below_amount`: a Payment with `tfPartialPayment` shows `meta.delivered_amount` right below the requested `Amount`; no such line without the flag or without a delivered amount |
+| TC-386 | P1 | `src/components/shared/tx_detail/mod.rs` | `partial_payment_shows_delivered_below_amount`: a Payment with `tfPartialPayment` shows `meta.delivered_amount` right below the requested `Amount`; no such line without the flag, without a delivered amount, or for another transaction type |
 | TC-153 | P2 | `src/components/panels/tx_history.rs` | TxHistoryPanel — filter input renders matching rows only |
 | TC-154 | P2 | `src/components/panels/tx_history.rs` | TxHistoryPanel — append preserves filtered cache |
 | TC-155 | P2 | `src/components/panels/tx_history.rs` | TxHistoryPanel — tx detail toggle shows selected tx JSON |

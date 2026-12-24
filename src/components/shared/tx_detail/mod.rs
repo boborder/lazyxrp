@@ -484,14 +484,14 @@ mod tests {
     }
 
     /// TC-386: a partial payment shows what was delivered right below the requested `Amount`; a
-    /// payment without the flag, and one with nothing delivered, gets no such line.
+    /// payment without the flag, one with nothing delivered, and another type get no such line.
     #[test]
     fn partial_payment_shows_delivered_below_amount() {
         let payment = |flags: u32| {
             json!({
                 "TransactionType": "Payment", "Account": "rA", "Destination": "rB",
                 "Amount": {"currency": "USD", "value": "1000", "issuer": "rI"},
-                "Flags": flags, "Fee": "12"
+                "DestinationTag": 5, "Flags": flags, "Fee": "12"
             })
         };
         let texts = |tx: &serde_json::Value, meta: &serde_json::Value| -> Vec<String> {
@@ -524,6 +524,15 @@ mod tests {
         }
         let failed = json!({"TransactionResult": "tecPATH_DRY"});
         assert!(!has_delivered(&texts(&payment(0x0002_0000), &failed)));
+
+        // The same bit is tfClose on a PaymentChannelClaim.
+        let claim = json!({
+            "TransactionType": "PaymentChannelClaim", "Account": "rA", "Amount": "1000000",
+            "Flags": 0x0002_0000, "Fee": "12"
+        });
+        let meta = json!({"TransactionResult": "tesSUCCESS", "delivered_amount": "1000000"});
+        let ls = texts(&claim, &meta);
+        assert!(!ls.iter().any(|l| l.starts_with("Delivered (")), "{ls:?}");
     }
 
     /// TC-238: hostile `date` / time fields never overflow; huge values saturate and
