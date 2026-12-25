@@ -256,11 +256,12 @@ pub(crate) mod rpc_mock {
 pub(crate) mod flare_mock {
     use std::sync::{Arc, Mutex};
 
-    use alloy::primitives::{Address, U256};
+    use alloy::primitives::{Address, LogData, U256};
     use alloy::sol_types::SolCall;
     use serde_json::{Value, json};
 
     use super::rpc_mock;
+    use crate::fdc::{IFdcRequestFeeConfigurations, IFlareSystemsManager};
     use crate::flare::{
         FlareContractRegistry, IAssetManager as Am, IERC20 as Erc20,
         IMasterAccountController as Controller,
@@ -269,10 +270,46 @@ pub(crate) mod flare_mock {
     /// Core Vault and Smart Account operator the views name: the XRPL genesis address.
     pub(crate) const VAULT: &str = rpc_mock::ACCOUNT;
     pub(crate) const OPERATOR: &str = rpc_mock::ACCOUNT;
+    /// Every name in the contract registry resolves to this address.
+    pub(crate) const ASSET_MANAGER: Address = Address::repeat_byte(0xa1);
     pub(crate) const MIN_FEE_UBA: u64 = 1_000;
     pub(crate) const FEE_BIPS: u64 = 10;
     pub(crate) const EXECUTOR_FEE_UBA: u64 = 100_000;
     pub(crate) const TRANSFER_FEE_DROPS: u64 = 200_000;
+
+    /// Real Coston2 DA layer `proof-by-request-round` answer for an XRPPayment (testnet C2
+    /// payment `FB8556…1A78`, 2026-10-11). Public on-chain data.
+    pub(crate) const DA_PROOF: &str = r#"{"response":{"attestationType":"0x5852505061796d656e7400000000000000000000000000000000000000000000","sourceId":"0x7465737458525000000000000000000000000000000000000000000000000000","votingRound":1480723,"lowestUsedTimestamp":1791695071,"requestBody":{"transactionId":"0xfb8556096c0bf6ae25f858db9af65cc0381e51ff100505672229eaacce5a1a78","proofOwner":"0xed50519368f2a2e0f33b1c94711eb11c82b22c98"},"responseBody":{"blockNumber":21446349,"blockTimestamp":1791695071,"sourceAddress":"rLo2GiHSRivGN17CZhJGFpBbYGXEACpdnJ","sourceAddressHash":"0x952bcd5a19f6a45b7faf59942c00007eeed70d873746f276ca741666045d543f","receivingAddressHash":"0xcf68c86c10983c93617102d84e2f94ea63edf51eaab2c158d8168d0a1f10fb38","intendedReceivingAddressHash":"0xcf68c86c10983c93617102d84e2f94ea63edf51eaab2c158d8168d0a1f10fb38","spentAmount":10000010,"intendedSpentAmount":10000010,"receivedAmount":10000000,"intendedReceivedAmount":10000000,"hasMemoData":true,"firstMemoData":"0x464250526641001800000000ed50519368f2a2e0f33b1c94711eb11c82b22c98","hasDestinationTag":false,"destinationTag":0,"status":0}},"proof":["0xf712dd044a81a3665267c2b93f59e569716ed9cd65d8e9d0be06517f2f9462be","0x7be94cfb7571ab7883f053b2e65671a61018c52efc3d865adf9faea4da7f8e9c","0xd49c694378e96b2dce2ed12996866dc33d0fcf24b21aab64d10fbf141fe4566f"]}"#;
+
+    /// The node took the transaction, but its answer cannot be read.
+    pub(crate) fn lost_reply() -> Value {
+        json!({"unexpected": true})
+    }
+
+    /// The node dropped the transaction.
+    pub(crate) fn refused_reply() -> Value {
+        json!({"error": {"code": -32000, "message": "insufficient funds for gas * price + value"}})
+    }
+
+    /// Receipt with `status` and `logs` (`(address, event data)`).
+    pub(crate) fn receipt(status: bool, logs: &[(Address, LogData)]) -> Value {
+        let zero = format!("0x{}", "0".repeat(64));
+        let logs: Vec<Value> = logs
+            .iter()
+            .map(|(address, data)| {
+                json!({"address": address, "topics": data.topics(), "data": data.data,
+                    "blockNumber": "0x1", "transactionHash": zero, "transactionIndex": "0x0",
+                    "blockHash": zero, "logIndex": "0x0", "removed": false})
+            })
+            .collect();
+        json!({
+            "type": "0x2", "status": if status { "0x1" } else { "0x0" }, "logs": logs,
+            "logsBloom": format!("0x{}", "0".repeat(512)), "transactionHash": zero,
+            "transactionIndex": "0x0", "blockHash": zero, "blockNumber": "0x1",
+            "cumulativeGasUsed": "0x1", "gasUsed": "0x1", "effectiveGasPrice": "0x1",
+            "from": Address::ZERO, "to": Address::ZERO, "contractAddress": null
+        })
+    }
 
     /// What a test changes on the Flare side; the default allows every write.
     #[derive(Clone, Copy)]
@@ -281,6 +318,9 @@ pub(crate) mod flare_mock {
         pub min_fee_uba: u64,
         pub operator: &'static str,
         pub transfer_fee_drops: u64,
+        /// Whole reply to `eth_sendRawTransaction` (`id` is added) and the receipt served after it.
+        pub send_reply: fn() -> Value,
+        pub receipt: fn() -> Value,
     }
 
     impl Default for Views {
@@ -290,6 +330,8 @@ pub(crate) mod flare_mock {
                 min_fee_uba: MIN_FEE_UBA,
                 operator: OPERATOR,
                 transfer_fee_drops: TRANSFER_FEE_DROPS,
+                send_reply: || json!({"result": format!("0x{}", "11".repeat(32))}),
+                receipt: || receipt(true, &[]),
             }
         }
     }
@@ -305,7 +347,7 @@ pub(crate) mod flare_mock {
         }
         type Registry = FlareContractRegistry::getContractAddressByNameCall;
         match selector {
-            Registry::SELECTOR => Registry::abi_encode_returns(&Address::repeat_byte(0xa1)),
+            Registry::SELECTOR => Registry::abi_encode_returns(&ASSET_MANAGER),
             Am::directMintingPaymentAddressCall::SELECTOR => {
                 Am::directMintingPaymentAddressCall::abi_encode_returns(&VAULT.to_string())
             }
@@ -331,7 +373,7 @@ pub(crate) mod flare_mock {
             Am::assetMintingGranularityUBACall::SELECTOR => {
                 Am::assetMintingGranularityUBACall::abi_encode_returns(&U256::from(1))
             }
-            // The four limits share one shape: a uint256 far above any test amount.
+            // These limits share one shape: a uint256 far above any test amount.
             Am::getDirectMintingHourlyLimitUBACall::SELECTOR
             | Am::getDirectMintingDailyLimitUBACall::SELECTOR
             | Am::getDirectMintingLargeMintingThresholdUBACall::SELECTOR => {
@@ -345,6 +387,12 @@ pub(crate) mod flare_mock {
             | Erc20::balanceOfCall::SELECTOR
             | Controller::getNonceCall::SELECTOR
             | Controller::getExecutorCall::SELECTOR => vec![0; 32],
+            // One: attestation fee, start and length of the voting rounds.
+            IFdcRequestFeeConfigurations::getRequestFeeCall::SELECTOR
+            | IFlareSystemsManager::firstVotingRoundStartTsCall::SELECTOR
+            | IFlareSystemsManager::votingEpochDurationSecondsCall::SELECTOR => {
+                Am::assetMintingGranularityUBACall::abi_encode_returns(&U256::from(1))
+            }
             Am::fAssetCall::SELECTOR => {
                 Am::fAssetCall::abi_encode_returns(&Address::repeat_byte(0xf1))
             }
@@ -381,6 +429,18 @@ pub(crate) mod flare_mock {
             m if !m.starts_with("eth_") => return json!({"result": rpc_mock::base_node(m)}),
             "eth_chainId" => json!("0x72"),
             "eth_getCode" => json!("0x6080"),
+            "eth_getTransactionCount" => json!("0x0"),
+            "eth_blockNumber" => json!("0x1"),
+            "eth_estimateGas" => json!("0x5208"),
+            "eth_feeHistory" => json!({"oldestBlock": "0x1", "gasUsedRatio": [0.5],
+                "baseFeePerGas": ["0x2540be400", "0x2540be400"], "reward": [["0x3b9aca00"]]}),
+            "eth_sendRawTransaction" => {
+                let mut reply = (views.send_reply)();
+                reply["jsonrpc"] = json!("2.0");
+                reply["id"] = req["id"].clone();
+                return reply;
+            }
+            "eth_getTransactionReceipt" => (views.receipt)(),
             "eth_getBlockByNumber" => {
                 json!(alloy::rpc::types::Block::<alloy::primitives::B256>::default())
             }
@@ -398,7 +458,8 @@ pub(crate) mod flare_mock {
         json!({"jsonrpc": "2.0", "id": req["id"].clone(), "result": result})
     }
 
-    /// Run `call(url)` against the node; returns its output and the XRPL methods it received.
+    /// Run `call(url)` against the node; returns its output and, in order, the XRPL methods and
+    /// the hashes of the signed Flare transactions the node received.
     pub(crate) async fn run<T>(
         views: Views,
         call: impl AsyncFnOnce(String) -> T,
@@ -411,7 +472,12 @@ pub(crate) mod flare_mock {
         let log = seen.clone();
         let server = tokio::spawn(rpc_mock::serve_raw(listener, 1_000, move |req| {
             let method = req["method"].as_str().unwrap_or_default().to_string();
-            if !method.starts_with("eth_") {
+            if method == "eth_sendRawTransaction" {
+                let raw = req["params"][0].as_str().expect("raw tx");
+                let raw = hex::decode(raw.trim_start_matches("0x")).expect("hex");
+                let hash = alloy::primitives::keccak256(raw);
+                log.lock().expect("log").push(format!("{hash:#x}"));
+            } else if !method.starts_with("eth_") {
                 log.lock().expect("log").push(method);
             }
             respond(&views, req)

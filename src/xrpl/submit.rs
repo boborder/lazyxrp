@@ -1637,7 +1637,13 @@ pub(super) async fn submit_fxrp_execute_direct_mint(
             action_tx,
             Action::FxrpExecuteDirectMintSubmitOk(format!("{hash} · {outcome}")),
         ),
-        Err(e) => send_action(action_tx, submit_err(format!("{e}"))),
+        Err(e) => {
+            // First, as in `finalize_simulate_sign_submit`.
+            if let crate::flare::DirectMintError::Unsettled(unsettled) = &e {
+                send_action(action_tx, Action::SubmitUnsettled(unsettled.clone()));
+            }
+            send_action(action_tx, submit_err(format!("{e}")));
+        }
     };
 }
 
@@ -2169,6 +2175,46 @@ mod tests {
                 matches!(&got, Ok(Action::SubmitErr { msg, .. }) if msg.contains("tecPATH_DRY")),
                 "{got:?}"
             );
+        }
+
+        // The same for a Flare `executeDirectMinting` whose answer is lost.
+        use crate::test_support::flare_mock::{self as mock, Views};
+        for (send_reply, unsettled) in [
+            (mock::lost_reply as fn() -> Value, true),
+            (mock::refused_reply, false),
+        ] {
+            let views = Views {
+                send_reply,
+                ..Views::default()
+            };
+            let (mut rx, sent) = mock::run(views, async |url: String| {
+                let (tx, rx) = mpsc::unbounded_channel();
+                submit_fxrp_execute_direct_mint(
+                    Some(&url),
+                    true,
+                    crate::config::FlareNetwork::Coston2,
+                    crate::config::DEFAULT_FLARE_EVM_KEY_ENV,
+                    Some(&secrecy::SecretString::from("11".repeat(32))),
+                    FxrpExecuteDirectMintParams {
+                        proof_json: mock::DA_PROOF.into(),
+                        skip_mainnet_prompt: false,
+                        network: Network::Testnet,
+                    },
+                    &tx,
+                )
+                .await;
+                rx
+            })
+            .await;
+            let mut got = rx.try_recv();
+            if unsettled {
+                assert!(
+                    matches!(&got, Ok(Action::SubmitUnsettled(u)) if u.hash == sent[0]),
+                    "{got:?}"
+                );
+                got = rx.try_recv();
+            }
+            assert!(matches!(&got, Ok(Action::SubmitErr { .. })), "{got:?}");
         }
     }
 

@@ -8,6 +8,7 @@ use alloy::{
     providers::{PendingTransactionBuilder, Provider, ProviderBuilder},
     signers::local::PrivateKeySigner,
     sol,
+    transports::{RpcError, TransportError, TransportErrorKind},
 };
 use serde_json::Value;
 
@@ -15,7 +16,7 @@ use crate::config::FlareNetwork;
 use crate::network::Network;
 use crate::xrpl::{
     FlareFeedPrice, FlareWalletSummary, FxrpDirectMintInfo, MintCap, MintLimits, SmartAccountInfo,
-    SmartAccountVault,
+    SmartAccountVault, UnsettledSubmit,
 };
 
 pub const DEFAULT_FLARE_RPC: &str = "https://flare-api.flare.network/ext/C/rpc";
@@ -985,8 +986,47 @@ fn gas_limit_with_headroom(estimated: u64) -> u64 {
     estimated.saturating_add(estimated / 5)
 }
 
+/// Whether the node's answer to `eth_sendRawTransaction` proves that it dropped the transaction.
+/// Only the codes nodes use for a rejected transaction or request count. The texts below come with
+/// the same codes, but the transaction may have arrived (a gateway that sent it twice, or gave up
+/// waiting). Everything else, such as a transport failure or an unusable reply, proves nothing.
+fn is_clear_refusal(e: &TransportError) -> bool {
+    let Some(answer) = e.as_error_resp() else {
+        return false;
+    };
+    let text = answer.message.to_ascii_lowercase();
+    matches!(
+        answer.code,
+        -32000 | -32003 | -32600 | -32601 | -32602 | -32700
+    ) && ![
+        "already known",
+        "known transaction",
+        "already imported",
+        "nonce too low",
+        "timeout",
+        "timed out",
+    ]
+    .iter()
+    .any(|t| text.contains(t))
+}
+
+/// Reason text for an unsettled send; never an HTTP body.
+fn send_failure_cause(e: &TransportError) -> String {
+    match e {
+        RpcError::DeserError { err, .. } => format!("unusable reply: {err}"),
+        RpcError::Transport(
+            TransportErrorKind::HttpError(http)
+            | TransportErrorKind::HttpErrorWithRetryAfter { error: http, .. },
+        ) => format!("HTTP {}", http.status),
+        e => e.to_string(),
+    }
+}
+
 /// Simulate (`eth_estimateGas` runs the call, so a revert fails here), add 20% gas headroom,
-/// cap the fee, then send with the exact gas / fee fields that were checked.
+/// cap the fee, then sign and send with the exact gas / fee fields that were checked.
+///
+/// A send whose answer does not settle whether the node took the transaction fails with an
+/// [`UnsettledSubmit`]; every other error means that nothing was sent or the node refused it.
 pub(crate) async fn send_capped<P: Provider, D: CallDecoder>(
     call: CallBuilder<P, D>,
     say: impl Fn(&str),
@@ -996,16 +1036,29 @@ pub(crate) async fn send_capped<P: Provider, D: CallDecoder>(
     let fees = call.provider.estimate_eip1559_fees().await?;
     check_tx_fee(gas_limit, fees.max_fee_per_gas).map_err(|e| color_eyre::eyre::eyre!(e))?;
     say(&format!("simulated ok, gas {gas_limit}"));
-    let pending = call
+    let call = call
         .gas(gas_limit)
         // alloy's GasFiller re-estimates unless BOTH fee fields are set.
         .max_fee_per_gas(fees.max_fee_per_gas)
-        .max_priority_fee_per_gas(fees.max_priority_fee_per_gas)
-        .send()
+        .max_priority_fee_per_gas(fees.max_priority_fee_per_gas);
+    let signed = call
+        .provider
+        .fill_and_sign_transaction(call.as_ref().clone())
         .await?;
-    // Make the hash available before any receipt wait, including a wait that times out.
-    say(&format!("transaction submitted: {:#x}", pending.tx_hash()));
-    Ok(pending)
+    // Make the hash available before the transaction leaves: the answer may be lost.
+    let hash = *signed.tx_hash();
+    say(&format!("sending transaction: {hash:#x}"));
+    if let Err(e) = call.provider.send_tx_envelope(signed).await {
+        if is_clear_refusal(&e) {
+            return Err(e.into());
+        }
+        return Err(UnsettledSubmit::new(format!("{hash:#x}"), &send_failure_cause(&e)).into());
+    }
+    say(&format!("transaction submitted: {hash:#x}"));
+    Ok(PendingTransactionBuilder::new(
+        call.provider.root().clone(),
+        hash,
+    ))
 }
 
 pub(crate) const RECEIPT_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
@@ -1176,7 +1229,7 @@ pub async fn execute_direct_minting(
     private_key_hex: &str,
     gate: EvmGate,
     proof_json: &str,
-) -> color_eyre::Result<(String, DirectMintOutcome)> {
+) -> Result<(String, DirectMintOutcome), DirectMintError> {
     execute_direct_minting_with(rpc_url, private_key_hex, gate, proof_json, None, |m| {
         tracing::info!("{m}")
     })
@@ -1194,6 +1247,33 @@ pub(crate) fn parse_evm_key(private_key_hex: &str) -> color_eyre::Result<Private
         .map_err(|e| color_eyre::eyre::eyre!("invalid Flare EVM private key: {e}"))
 }
 
+/// Why `executeDirectMinting` failed, by what is known about its transaction.
+#[derive(Debug)]
+pub enum DirectMintError {
+    /// Nothing was sent, or the node refused it.
+    NotSent(color_eyre::Report),
+    /// Sent, but the node's answer was lost or does not settle whether it took it.
+    Unsettled(UnsettledSubmit),
+    /// The node took it: no receipt in time, reverted, or an unreadable event.
+    Sent(color_eyre::Report),
+}
+
+impl std::fmt::Display for DirectMintError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotSent(e) | Self::Sent(e) => write!(f, "{e}"),
+            Self::Unsettled(u) => write!(f, "executeDirectMinting {u}"),
+        }
+    }
+}
+
+/// Every failure before the transaction leaves.
+impl From<color_eyre::Report> for DirectMintError {
+    fn from(e: color_eyre::Report) -> Self {
+        Self::NotSent(e)
+    }
+}
+
 /// `executeDirectMinting`, or `executeDirectMintingWithData` when `data` is given (Smart Account
 /// custom instructions whose memo commits to the user operation by hash).
 pub async fn execute_direct_minting_with(
@@ -1203,7 +1283,7 @@ pub async fn execute_direct_minting_with(
     proof_json: &str,
     data: Option<Bytes>,
     say: impl Fn(&str),
-) -> color_eyre::Result<(String, DirectMintOutcome)> {
+) -> Result<(String, DirectMintOutcome), DirectMintError> {
     let wallet = EthereumWallet::from(parse_evm_key(private_key_hex)?);
     let provider = connect(ProviderBuilder::new().wallet(wallet), rpc_url)?;
     // The chain / `--yes` gate comes before anything else is read or signed.
@@ -1218,16 +1298,23 @@ pub async fn execute_direct_minting_with(
         Some(d) => send_capped(am.executeDirectMintingWithData(proof, d), say).await,
     }
     .map_err(|e| {
+        let e = match e.downcast::<UnsettledSubmit>() {
+            Ok(unsettled) => return DirectMintError::Unsettled(unsettled),
+            Err(e) => e,
+        };
         let hint = if e.to_string().contains("0x18dce79f") {
             " (PaymentAlreadyConfirmed: another executor already finalized this payment; check the recipient balance)"
         } else {
             ""
         };
-        color_eyre::eyre::eyre!("executeDirectMinting send failed: {e}{hint}")
+        color_eyre::eyre::eyre!("executeDirectMinting send failed: {e}{hint}").into()
     })?;
     let tx_hash = *pending.tx_hash();
-    let receipt = confirm_receipt(pending, "executeDirectMinting").await?;
-    let outcome = decode_direct_minting_outcome(receipt.inner.logs(), asset_manager_addr)?;
+    let receipt = confirm_receipt(pending, "executeDirectMinting")
+        .await
+        .map_err(DirectMintError::Sent)?;
+    let outcome = decode_direct_minting_outcome(receipt.inner.logs(), asset_manager_addr)
+        .map_err(DirectMintError::Sent)?;
     Ok((format!("{tx_hash:#x}"), outcome))
 }
 
@@ -1780,6 +1867,7 @@ fn settings_minting_cap_amg(raw: &[u8]) -> color_eyre::Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::flare_mock::DA_PROOF;
 
     /// The Core Vault and the Smart Account operator must match their pinned values.
     ///
@@ -2195,10 +2283,6 @@ mod tests {
         );
     }
 
-    /// Real Coston2 DA layer `proof-by-request-round` answer for an XRPPayment (testnet C2
-    /// payment `FB8556…1A78`, 2026-10-11). Public on-chain data.
-    const REAL_DA_PROOF: &str = r#"{"response":{"attestationType":"0x5852505061796d656e7400000000000000000000000000000000000000000000","sourceId":"0x7465737458525000000000000000000000000000000000000000000000000000","votingRound":1480723,"lowestUsedTimestamp":1791695071,"requestBody":{"transactionId":"0xfb8556096c0bf6ae25f858db9af65cc0381e51ff100505672229eaacce5a1a78","proofOwner":"0xed50519368f2a2e0f33b1c94711eb11c82b22c98"},"responseBody":{"blockNumber":21446349,"blockTimestamp":1791695071,"sourceAddress":"rLo2GiHSRivGN17CZhJGFpBbYGXEACpdnJ","sourceAddressHash":"0x952bcd5a19f6a45b7faf59942c00007eeed70d873746f276ca741666045d543f","receivingAddressHash":"0xcf68c86c10983c93617102d84e2f94ea63edf51eaab2c158d8168d0a1f10fb38","intendedReceivingAddressHash":"0xcf68c86c10983c93617102d84e2f94ea63edf51eaab2c158d8168d0a1f10fb38","spentAmount":10000010,"intendedSpentAmount":10000010,"receivedAmount":10000000,"intendedReceivedAmount":10000000,"hasMemoData":true,"firstMemoData":"0x464250526641001800000000ed50519368f2a2e0f33b1c94711eb11c82b22c98","hasDestinationTag":false,"destinationTag":0,"status":0}},"proof":["0xf712dd044a81a3665267c2b93f59e569716ed9cd65d8e9d0be06517f2f9462be","0x7be94cfb7571ab7883f053b2e65671a61018c52efc3d865adf9faea4da7f8e9c","0xd49c694378e96b2dce2ed12996866dc33d0fcf24b21aab64d10fbf141fe4566f"]}"#;
-
     /// `send_capped` signs with the fee it checked: a later, much higher fee estimate (the
     /// GasFiller re-estimating when only the priority fee is set) never reaches the raw tx.
     #[tokio::test]
@@ -2259,6 +2343,141 @@ mod tests {
         );
     }
 
+    /// TC-390: once a signed Flare transaction left, every answer that does not clearly refuse it
+    /// ends in an error with the hash and a warning, never in a plain failure; a clear refusal has
+    /// no such warning. The hash is printed before the transaction is sent.
+    #[tokio::test]
+    async fn send_capped_names_the_hash_unless_the_node_refused() {
+        use crate::test_support::flare_mock::{self as mock, Views};
+        use serde_json::json;
+
+        let cases: [(fn() -> Value, bool); 9] = [
+            (mock::lost_reply, true),
+            (|| json!({"result": null}), true),
+            (
+                || json!({"error": {"code": -32000, "message": "already known"}}),
+                true,
+            ),
+            (
+                || json!({"error": {"code": -32000, "message": "nonce too low: next nonce 1"}}),
+                true,
+            ),
+            (
+                || json!({"error": {"code": -32000, "message": "upstream request timed out"}}),
+                true,
+            ),
+            (
+                || json!({"error": {"code": -32603, "message": "internal error"}}),
+                true,
+            ),
+            (mock::refused_reply, false),
+            (
+                || json!({"error": {"code": -32000, "message": "replacement transaction underpriced"}}),
+                false,
+            ),
+            (
+                || json!({"error": {"code": -32602, "message": "invalid argument 0"}}),
+                false,
+            ),
+        ];
+        for (send_reply, may_be_sent) in cases {
+            let views = Views {
+                send_reply,
+                ..Views::default()
+            };
+            let said = Mutex::new(Vec::new());
+            let (err, sent) = mock::run(views, async |url: String| {
+                let wallet = EthereumWallet::from(PrivateKeySigner::random());
+                let provider =
+                    connect(ProviderBuilder::new().wallet(wallet), &url).expect("provider");
+                let am = IAssetManager::new(mock::ASSET_MANAGER, &provider);
+                send_capped(am.getMintingTagManager(), |m| {
+                    said.lock().unwrap().push(m.to_string())
+                })
+                .await
+                .expect_err("no usable answer")
+                .to_string()
+            })
+            .await;
+            let reply = send_reply();
+            let [hash] = &sent[..] else {
+                panic!("{reply}: sent once, got {sent:?}");
+            };
+            let warned = err.contains(hash) && err.contains("before resending");
+            assert_eq!(warned, may_be_sent, "{reply}: {err}");
+            assert_eq!(err.contains("resending"), may_be_sent, "{reply}: {err}");
+            let said = said.into_inner().unwrap();
+            assert!(said.iter().any(|m| m.contains(hash)), "{reply}: {said:?}");
+        }
+    }
+
+    /// TC-391: `execute_direct_minting_with` types what is known about its transaction: a lost
+    /// answer is unsettled (with the hash), a refusal was not sent, and a reverted receipt or an
+    /// unreadable event was sent. A receipt without a DirectMinting event is an outcome with the
+    /// hash, not an error.
+    #[tokio::test]
+    async fn execute_direct_minting_types_what_is_known_about_its_tx() {
+        use crate::test_support::flare_mock::{self as mock, Views};
+
+        let run = async |views: Views| {
+            mock::run(views, async |url: String| {
+                let gate = EvmGate {
+                    network: FlareNetwork::Coston2,
+                    yes: false,
+                };
+                execute_direct_minting(&url, &"11".repeat(32), gate, DA_PROOF).await
+            })
+            .await
+        };
+        let open = Views::default();
+
+        let (out, sent) = run(Views {
+            send_reply: mock::lost_reply,
+            ..open
+        })
+        .await;
+        let Err(DirectMintError::Unsettled(unsettled)) = out else {
+            panic!("lost reply: {out:?}");
+        };
+        assert_eq!(sent, [unsettled.hash]);
+
+        let (out, _) = run(Views {
+            send_reply: mock::refused_reply,
+            ..open
+        })
+        .await;
+        assert!(
+            matches!(&out, Err(DirectMintError::NotSent(e)) if e.to_string().contains("insufficient funds")),
+            "{out:?}"
+        );
+
+        let reverted = || mock::receipt(false, &[]);
+        let out_of_range = || {
+            let event = IAssetManager::DirectMintingDelayed {
+                transactionId: FixedBytes::ZERO,
+                amount: U256::from(5),
+                executionAllowedAt: U256::MAX,
+            };
+            let data = alloy::sol_types::SolEvent::encode_log_data(&event);
+            mock::receipt(true, &[(mock::ASSET_MANAGER, data)])
+        };
+        for (receipt, text) in [
+            (reverted as fn() -> Value, "reverted"),
+            (out_of_range, "out-of-range"),
+        ] {
+            let (out, _) = run(Views { receipt, ..open }).await;
+            assert!(
+                matches!(&out, Err(DirectMintError::Sent(e)) if e.to_string().contains(text)),
+                "{text}: {out:?}"
+            );
+        }
+
+        let (out, sent) = run(open).await;
+        let (hash, outcome) = out.expect("mined");
+        assert_eq!(outcome, DirectMintOutcome::Unknown);
+        assert_eq!(sent, [hash]);
+    }
+
     /// TC-231: C3 targets the deployed `executeDirectMinting(IXRPPayment.Proof)` (selector
     /// 0x78d0299e from the Flare periphery `IDirectMinting`) and decodes the real DA answer.
     #[test]
@@ -2268,7 +2487,7 @@ mod tests {
             IAssetManager::executeDirectMintingCall::SELECTOR,
             [0x78, 0xd0, 0x29, 0x9e]
         );
-        let proof = parse_fdc_payment_proof_json(REAL_DA_PROOF).expect("real DA proof");
+        let proof = parse_fdc_payment_proof_json(DA_PROOF).expect("real DA proof");
         assert_eq!(proof.merkleProof.len(), 3);
         let (data, body) = (&proof.data, &proof.data.responseBody);
         assert_eq!(data.votingRound, 1_480_723);
@@ -2282,7 +2501,7 @@ mod tests {
             "0x464250526641001800000000ed50519368f2a2e0f33b1c94711eb11c82b22c98"
         );
         // Contract-shaped alias carries the same proof.
-        let aliased = REAL_DA_PROOF
+        let aliased = DA_PROOF
             .replace(r#""response":"#, r#""data":"#)
             .replace(r#""proof":"#, r#""merkleProof":"#);
         use alloy::sol_types::SolValue;
@@ -2298,10 +2517,10 @@ mod tests {
     fn parse_fdc_payment_proof_json_rejects_malformed() {
         assert!(parse_fdc_payment_proof_json("{}").is_err());
         assert!(parse_fdc_payment_proof_json("not-json").is_err());
-        let empty_proof = REAL_DA_PROOF.replace(r#""proof":["#, r#""proof":[],"x":["#);
+        let empty_proof = DA_PROOF.replace(r#""proof":["#, r#""proof":[],"x":["#);
         assert!(parse_fdc_payment_proof_json(&empty_proof).is_err());
         // Only the response is wrong (valid 32-byte proof entry): ABI bytes instead of decoded JSON.
-        let mut old_shape: serde_json::Value = serde_json::from_str(REAL_DA_PROOF).unwrap();
+        let mut old_shape: serde_json::Value = serde_json::from_str(DA_PROOF).unwrap();
         old_shape["response"] = serde_json::json!("0xbb");
         assert!(parse_fdc_payment_proof_json(&old_shape.to_string()).is_err());
     }
@@ -2485,7 +2704,7 @@ mod tests {
             network: FlareNetwork::Coston2,
             yes: true,
         };
-        let err = execute_direct_minting(&url, &"11".repeat(32), gate, REAL_DA_PROOF)
+        let err = execute_direct_minting(&url, &"11".repeat(32), gate, DA_PROOF)
             .await
             .unwrap_err();
         assert!(err.to_string().contains("chain id 14"), "{err}");
