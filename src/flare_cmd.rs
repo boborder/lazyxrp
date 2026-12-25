@@ -861,16 +861,7 @@ async fn flare_fxrp_execute(
     say("proof ready; submitting executeDirectMinting…");
     let (hash, outcome) = flare::execute_direct_minting_with(url, key, gate, &proof, data, say)
         .await
-        .map_err(|e| {
-            let msg = e.to_string();
-            if direct_mint_was_sent(&msg) {
-                color_eyre::eyre::eyre!(
-                    "{msg} (the transaction was sent; rerun only if it did not mint: {rerun})"
-                )
-            } else {
-                color_eyre::eyre::eyre!("{msg} (retry without paying again: {rerun})")
-            }
-        })?;
+        .map_err(|e| fxrp_execute_error(&e, &rerun))?;
     match outcome {
         flare::DirectMintOutcome::PaymentTooSmall { .. } => {
             color_eyre::eyre::bail!("{hash} · {outcome}")
@@ -904,16 +895,19 @@ fn fxrp_execute_rerun(args: &Cli, tx_hash: &str, round: u64, data: Option<&[u8]>
     s
 }
 
-/// Errors `execute_direct_minting_with` raises only after the tx left (`confirm_receipt`,
-/// event decode): rerunning then could double-submit, so the user must check the hash first.
-fn direct_mint_was_sent(msg: &str) -> bool {
-    [
-        "executeDirectMinting receipt",
-        "executeDirectMinting reverted",
-        "Direct Mint event",
-    ]
-    .iter()
-    .any(|m| msg.contains(m))
+/// A failed `executeDirectMinting` with the rerun line that fits: a plain retry is offered only
+/// when the transaction is known not to be on its way.
+fn fxrp_execute_error(e: &flare::DirectMintError, rerun: &str) -> color_eyre::Report {
+    use flare::DirectMintError::{NotSent, Sent, Unsettled};
+    match e {
+        NotSent(_) => color_eyre::eyre::eyre!("{e} (retry without paying again: {rerun})"),
+        Unsettled(_) => color_eyre::eyre::eyre!(
+            "{e} (the transaction may have been sent; rerun only if it did not mint: {rerun})"
+        ),
+        Sent(_) => color_eyre::eyre::eyre!(
+            "{e} (the transaction was sent; rerun only if it did not mint: {rerun})"
+        ),
+    }
 }
 
 /// `-x fxrp-tag-set`: point a tag at a recipient and/or executor.
@@ -1490,7 +1484,7 @@ mod flare_command_tests {
 
     /// The fxrp-execute rerun hint keeps the flags that chose the network, accepted the Flare
     /// RPC and passed the mainnet prompt, but not the XRPL endpoints (they may carry API keys);
-    /// once the tx was sent the error says to check the hash instead of "retry".
+    /// once the tx was or may have been sent the error does not offer a plain "retry" (TC-391).
     #[test]
     fn fxrp_execute_rerun_keeps_network_flags() {
         let args = Cli::try_parse_from([
@@ -1512,36 +1506,24 @@ mod flare_command_tests {
             "lazyxrp --network mainnet --allow-insecure-rpc --yes -x fxrp-execute AB --round 7 --data 0x0102"
         );
 
-        // The after-send errors as `flare::confirm_receipt` / the event decoder format them.
-        let timeout = format!(
-            "executeDirectMinting receipt was not confirmed within {} seconds (0x1)",
-            flare::RECEIPT_WAIT_TIMEOUT.as_secs()
-        );
-        let am = alloy::primitives::Address::ZERO;
-        let out_of_range = alloy::rpc::types::Log {
-            inner: alloy::primitives::Log {
-                address: am,
-                data: alloy::sol_types::SolEvent::encode_log_data(
-                    &flare::IAssetManager::DirectMintingDelayed {
-                        transactionId: alloy::primitives::B256::ZERO,
-                        amount: alloy::primitives::U256::from(5),
-                        executionAllowedAt: alloy::primitives::U256::MAX,
-                    },
-                ),
-            },
-            ..Default::default()
-        };
-        let decode = flare::decode_direct_minting_outcome(&[out_of_range], am)
-            .expect_err("out-of-range event")
-            .to_string();
-        for msg in [
-            timeout.as_str(),
-            "executeDirectMinting reverted: 0x1",
-            &decode,
+        use flare::DirectMintError::{NotSent, Sent, Unsettled};
+        let report = || color_eyre::eyre::eyre!("cause");
+        let unsettled = xrpl::UnsettledSubmit::new("0xabc".into(), "cause");
+        for (e, retry) in [
+            (NotSent(report()), true),
+            (Unsettled(unsettled), false),
+            (Sent(report()), false),
         ] {
-            assert!(direct_mint_was_sent(msg), "{msg}");
+            let msg = fxrp_execute_error(&e, "RERUN").to_string();
+            assert!(msg.contains("cause") && msg.contains("RERUN"), "{msg}");
+            assert_eq!(msg.contains("retry without paying again"), retry, "{msg}");
+            assert_eq!(
+                msg.contains("rerun only if it did not mint"),
+                !retry,
+                "{msg}"
+            );
+            assert_eq!(msg.contains("0xabc"), matches!(e, Unsettled(_)), "{msg}");
         }
-        assert!(!direct_mint_was_sent("executeDirectMinting send failed: x"));
     }
 
     /// TC-374: a Flare subcommand refuses, in order, an XRPL / Flare network that do not pair, a
@@ -1600,5 +1582,67 @@ mod flare_command_tests {
         env.set("FLARE_RPC_URL", "http://127.0.0.1:9");
         let msg = run(&redeem, Network::Mainnet).await;
         assert!(msg.contains("insecure"), "{msg}");
+    }
+
+    /// TC-389: `sa-memo` and `sa-call` refuse while minting is paused on Flare, before the XRPL
+    /// node is asked anything; with minting open they get as far as `simulate`.
+    #[tokio::test]
+    async fn direct_mint_memo_commands_refuse_a_paused_mint() {
+        use crate::test_support::flare_mock::{self as mock, Views};
+
+        let mut config = Config::default();
+        config.flare.network = crate::config::FlareNetwork::Coston2;
+        config.flare.fassets.expected_core_vault = Some(mock::VAULT.into());
+        let args = Cli::try_parse_from(["lazyxrp", "-x", "info"]).expect("argv");
+        let credential = crate::test_support::credential();
+        let run = async |views: Views, call: bool| {
+            mock::run(views, async |url: String| {
+                let run = FlareRun {
+                    url: &url,
+                    key: "",
+                    gate: flare::EvmGate {
+                        network: config.flare.network,
+                        yes: false,
+                    },
+                    config: &config,
+                    args: &args,
+                    xrpl_rpc_url: &url,
+                    xrpl_network: &Network::Testnet,
+                    credential: Some(&credential),
+                };
+                let amount = "5".to_string();
+                let fee = mock::EXECUTOR_FEE_UBA;
+                let out = if call {
+                    let calls = vec![format!("0x{}:0x", "11".repeat(20))];
+                    flare_sa_call(&run, amount, calls, fee).await
+                } else {
+                    let params = MemoParams {
+                        op: cli::MemoOp::RemoveExecutor,
+                        fee,
+                        target: None,
+                        nonce: None,
+                        new_fee: None,
+                        executor: None,
+                    };
+                    flare_sa_memo(&run, params, amount).await
+                };
+                out.expect_err("must stop before signing").to_string()
+            })
+            .await
+        };
+
+        for call in [false, true] {
+            let (msg, xrpl) = run(Views::default(), call).await;
+            assert!(msg.contains("stoppedAtSimulate"), "{msg}");
+            assert_eq!(xrpl.last().map(String::as_str), Some("simulate"));
+
+            let paused = Views {
+                paused: true,
+                ..Views::default()
+            };
+            let (msg, xrpl) = run(paused, call).await;
+            assert!(msg.contains("minting is paused"), "{msg}");
+            assert!(xrpl.is_empty(), "XRPL node got {xrpl:?}");
+        }
     }
 }

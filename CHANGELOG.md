@@ -10,6 +10,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Fixed
 
+- A Flare write (`fxrp-execute` with its attestation fee, `fxrp-redeem`, `fxrp-tag-*`, composer `7`) prints its transaction hash before sending. When the node's answer is lost or does not settle the outcome, the error names the hash to check before resending instead of showing only a connection error, `fxrp-execute` no longer suggests a plain retry, and the TUI opens the same notice as for an XRPL submit.
+- A CLI write whose wait for validation ends on a failed `server_info` says that the outcome is unknown and names the transaction hash to check before resending, instead of showing only the node error.
 - TX detail: a partial payment (`tfPartialPayment`) shows `Delivered (partial payment)` right below `Amount`. Before, only the requested amount was in view and the received one was at the end of the metadata block (TC-386).
 - A `submit` answered with an engine failure the node still keeps (`accepted: true`, e.g. most `tec` / `ter` codes) is reported as not settled and names the transaction hash to check before resending; it can still be applied.
 - A `submit` answered with a Clio forwarding error (`timeout`, `connectionError`, …), a node overload / out-of-sync error (`tooBusy`, `notSynced`, …) or a rippled internal error is resolved through a `tx` lookup of the hash, like a lost reply, instead of being reported as a failure.

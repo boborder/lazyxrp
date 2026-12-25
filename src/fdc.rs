@@ -16,7 +16,7 @@ use alloy::{
 };
 use serde_json::{Value, json};
 
-use crate::{config::FlareNetwork, flare};
+use crate::{config::FlareNetwork, flare, xrpl::UnsettledSubmit};
 
 /// FDC protocol id inside the Flare system protocols (`Relay.isFinalized`).
 const FDC_PROTOCOL_ID: u64 = 200;
@@ -333,17 +333,23 @@ async fn pay_attestation<P: Provider + Clone>(
         color_eyre::eyre::bail!("attestation fee {fee} wei is implausibly high; refusing to pay");
     }
     progress(&format!("requesting the attestation (fee {fee} wei)…"));
+    let resume = format!(
+        "resume with --round <round>, round = (attestation block timestamp - {first}) / {epoch}"
+    );
     let hub = IFdcHub::new(hub, provider.clone());
     let pending = flare::send_capped(hub.requestAttestation(request_bytes).value(fee), progress)
         .await
-        .map_err(|e| color_eyre::eyre::eyre!("requestAttestation failed: {e}"))?;
+        .map_err(|e| match e.downcast_ref::<UnsettledSubmit>() {
+            // The fee may be spent: say how to resume if it is.
+            Some(unsettled) => {
+                color_eyre::eyre::eyre!("requestAttestation {unsettled}; if it was mined, {resume}")
+            }
+            None => color_eyre::eyre::eyre!("requestAttestation failed: {e}"),
+        })?;
     let tx_hash = *pending.tx_hash();
     // Past this point the fee may be spent: every error names the hash and how to resume.
-    let after_payment = |what: String| {
-        color_eyre::eyre::eyre!(
-            "{what} (attestation tx {tx_hash:#x}; resume with --round <round>, round = (attestation block timestamp - {first}) / {epoch})"
-        )
-    };
+    let after_payment =
+        |what: String| color_eyre::eyre::eyre!("{what} (attestation tx {tx_hash:#x}; {resume})");
     let receipt = tokio::time::timeout(flare::RECEIPT_WAIT_TIMEOUT, pending.get_receipt())
         .await
         .map_err(|_| {
@@ -583,6 +589,39 @@ mod tests {
             check_da_proof_response(&missing_round.to_string(), "XRP", &tx_id, owner, round)
                 .is_err()
         );
+    }
+
+    /// TC-392: when the answer to the paid attestation request is lost, the error names the hash
+    /// and how to resume with the paid round; a refusal says neither.
+    #[tokio::test]
+    async fn lost_attestation_reply_names_hash_and_how_to_resume() {
+        use crate::test_support::flare_mock::{self as mock, Views};
+
+        for (send_reply, may_be_paid) in [
+            (mock::lost_reply as fn() -> Value, true),
+            (mock::refused_reply, false),
+        ] {
+            let views = Views {
+                send_reply,
+                ..Views::default()
+            };
+            let (err, sent) = mock::run(views, async |url: String| {
+                let signer = flare::parse_evm_key(&"11".repeat(32)).expect("key");
+                let provider = flare::connect(
+                    ProviderBuilder::new().wallet(EthereumWallet::from(signer)),
+                    &url,
+                )
+                .expect("provider");
+                let any = Address::repeat_byte(1);
+                pay_attestation(&provider, any, any, any, &[1], &|_: &str| {})
+                    .await
+                    .expect_err("no usable answer")
+                    .to_string()
+            })
+            .await;
+            assert_eq!(err.contains(&sent[0]), may_be_paid, "{err}");
+            assert_eq!(err.contains("resume with --round"), may_be_paid, "{err}");
+        }
     }
 
     /// TC-340: the verifier's encoded request must match the asked transaction and proof owner;
