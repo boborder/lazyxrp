@@ -1604,6 +1604,38 @@ mod tests {
         }
     }
 
+    /// TC-228 (list part): the guard holds every write the wallet can queue, not only the ones
+    /// other tests happen to send twice.
+    #[test]
+    fn double_submit_guard_covers_every_write() {
+        use crate::xrpl::PollCommand as C;
+        for (label, command) in crate::xrpl::every_write(Network::Testnet) {
+            let action = match command {
+                C::AccountSetSubmit(p) => Action::AccountSetSubmit(p),
+                C::PaymentSubmit(p) => Action::PaymentSubmit(p),
+                C::FxrpDirectMintPayment(p) => Action::FxrpDirectMintPaymentSubmit(p),
+                C::FxrpExecuteDirectMint(p) => Action::FxrpExecuteDirectMintSubmit(p),
+                C::SmartAccountInstruction(p) => Action::SmartAccountInstructionSubmit(p),
+                C::SetRegularKeySubmit(p) => Action::SetRegularKeySubmit(p),
+                C::EscrowCreateSubmit(p) => Action::EscrowCreateSubmit(p),
+                C::EscrowCloseSubmit(p) => Action::EscrowCloseSubmit(p),
+                C::AmmDepositSubmit(p) => Action::AmmDepositSubmit(p),
+                C::AmmWithdrawSubmit(p) => Action::AmmWithdrawSubmit(p),
+                C::AccountDeleteSubmit(p) => Action::AccountDeleteSubmit(p),
+                C::GenericTx(p) => Action::GenericTxSubmit(p),
+                C::OfferCreateSubmit(p) => Action::OfferCreateSubmit(p),
+                C::OfferCancelSubmit(p) => Action::OfferCancelSubmit(p),
+                C::TrustSetSubmit(p) => Action::TrustSetSubmit(p),
+                other => panic!("{label}: no action for {other:?}"),
+            };
+            let mut panel = WalletPanel::new(true);
+            let first = panel.guard_double_submit(Some(action.clone()));
+            assert_eq!(first.as_ref(), Some(&action), "{label}: first");
+            let second = panel.guard_double_submit(Some(action.clone()));
+            assert!(second.is_none(), "{action:?} went out twice");
+        }
+    }
+
     /// Key generation works for an unfunded seed, its result clears on Esc / regenerate, and the
     /// composer is gated on a funded account.
     ///
@@ -2020,11 +2052,11 @@ mod tests {
         ));
     }
 
-    /// Identical writes are refused until their result arrives (local errors and stale results keep
+    /// New writes are refused until the pending one's result arrives (local errors and stale results keep
     /// the guard), and stale or foreign-network snapshots refuse to submit.
     ///
-    /// TC-228: double-submit guard — the same write with identical params is refused (flash)
-    /// until its Ok/Err arrives; different params, or the same after the result, go through.
+    /// TC-228: double-submit guard — while a write awaits its Ok/Err, any new write (same or
+    /// different params) is refused (flash); a retry after the result goes through.
     ///
     /// A local validation error must not release the guard of a write still in flight, and a
     /// result only closes the composer that queued the write.

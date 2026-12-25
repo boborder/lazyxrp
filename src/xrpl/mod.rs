@@ -25,6 +25,8 @@ pub(crate) use format::{JsonAmount, format_ripple_time_utc, hex_to_ascii, json_a
 pub use format::{drops_to_xrp, xrp_to_drops};
 pub(crate) use nft_image::{display_uri, fetch_nft_image};
 pub use poll::start_poll_task;
+#[cfg(test)]
+pub(crate) use poll::tests::every_write;
 pub(crate) use poll::{TAB_ACCOUNT, TAB_ASSETS};
 pub use submit::Submitted;
 pub use submit::{run_direct_mint_payment, run_smart_account_instruction};

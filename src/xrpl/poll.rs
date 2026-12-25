@@ -1195,7 +1195,7 @@ async fn poll_smart_account_instruction(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::time::{Duration, Instant};
 
     use tokio::sync::mpsc;
@@ -1214,16 +1214,12 @@ mod tests {
         assert!(rx.try_recv().is_err());
     }
 
-    /// TC-350: stale write refused after network switch. Every write composed on one network is
-    /// refused (nothing signed) when another is active at dequeue; the refusal is the command's
-    /// own error action. Reads pass.
-    #[test]
-    fn stale_write_refusal_on_network_switch() {
+    /// Every command that signs, with the label of its error action.
+    pub(crate) fn every_write(network: Network) -> [(&'static str, PollCommand); 15] {
         use crate::xrpl::types::*;
-        let network = Network::Testnet;
         let skip_mainnet_prompt = true;
         let s = String::new;
-        let writes = [
+        [
             (
                 "AccountSet",
                 PollCommand::AccountSetSubmit(AccountSetSubmitParams {
@@ -1371,8 +1367,16 @@ mod tests {
                     network,
                 }),
             ),
-        ];
-        for (expected, write) in &writes {
+        ]
+    }
+
+    /// TC-350: stale write refused after network switch. Every write composed on one network is
+    /// refused (nothing signed) when another is active at dequeue; the refusal is the command's
+    /// own error action. Reads pass.
+    #[test]
+    fn stale_write_refusal_on_network_switch() {
+        let network = Network::Testnet;
+        for (expected, write) in &every_write(network) {
             assert!(
                 stale_write_refusal(write, network).is_none(),
                 "{expected}: same network"

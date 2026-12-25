@@ -93,7 +93,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-102 | P1 | `src/xrpl/client.rs` | レート制限された RPC エラーは再試行可能。恒久的な XRPL エラーは再試行しない。一時的なノードエラーは、実際のノードの言い回しのまま `error` トークンで再試行する（`tooBusy`、`noNetwork`、`noCurrent`、`noClosed`、`failedToForward`、`amendmentBlocked`）。メッセージ文面では判定しない |
 | TC-103 | P2 | `src/xrpl/ws.rs`, `src/components/shared/fps.rs` | 重複した ledger-close は 1 回だけトリガーを出す。FPS は tick ではなく描画を数える |
 | TC-227 | P1 | `src/xrpl/ws.rs` | ローカル WebSocket フィクスチャ（実際の rippled フレーム形状）: subscribe は account + `ledger` ストリームを含む。ledger close → `XrplLedgerClose` + poll トリガー 1 回（重複は破棄）。account tx → `XrplAccountTx`。サーバーによる close → 再接続 + 再 subscribe。cancel でタスクが止まる |
-| TC-228 | P1 | `src/components/panels/wallet.rs` | 二重 submit ガード: 書き込みが Ok/Err を待っている間は、パラメータが同じでも異なっても新しい書き込みは拒否される（flash）。結果後の再試行は通る |
+| TC-228 | P1 | `src/components/panels/wallet.rs` | 二重 submit ガード: 書き込みが Ok/Err を待っている間は、パラメータが同じでも異なっても新しい書き込みは拒否される（flash）。結果後の再試行は通る。`double_submit_guard_covers_every_write` は 15 種の書き込みアクションをそれぞれ 2 回送る |
 | TC-229 | P2 | `src/xrpl/client.rs` | `account_offers` は `marker` が返らなくなるまでページをまたいで追跡する（ローカル JSON-RPC） |
 | TC-230 | P1 | `src/xrpl/client.rs` | `simulate` リクエストに JSON null を含めない（xrpl-rust が作る Direct Mint の memo は `MemoFormat: null` を持ち、rippled に拒否される） |
 | TC-231 | P1 | `src/flare.rs` | C3 `executeDirectMinting` のセレクタ = デプロイ済みの `0x78d0299e`（`IXRPPayment.Proof`）。実際の Coston2 DA の `{response, proof}` 応答がデコードできる（`{data, merkleProof}` エイリアスも同一にエンコードされる）。不正な形／旧 hex-`response` の形は拒否される |
