@@ -1601,4 +1601,66 @@ mod flare_command_tests {
         let msg = run(&redeem, Network::Mainnet).await;
         assert!(msg.contains("insecure"), "{msg}");
     }
+
+    /// TC-389: `sa-memo` and `sa-call` refuse while minting is paused on Flare, before the XRPL
+    /// node is asked anything; with minting open they get as far as `simulate`.
+    #[tokio::test]
+    async fn direct_mint_memo_commands_refuse_a_paused_mint() {
+        use crate::test_support::flare_mock::{self as mock, Views};
+
+        let mut config = Config::default();
+        config.flare.network = crate::config::FlareNetwork::Coston2;
+        config.flare.fassets.expected_core_vault = Some(mock::VAULT.into());
+        let args = Cli::try_parse_from(["lazyxrp", "-x", "info"]).expect("argv");
+        let credential = crate::test_support::credential();
+        let run = async |views: Views, call: bool| {
+            mock::run(views, async |url: String| {
+                let run = FlareRun {
+                    url: &url,
+                    key: "",
+                    gate: flare::EvmGate {
+                        network: config.flare.network,
+                        yes: false,
+                    },
+                    config: &config,
+                    args: &args,
+                    xrpl_rpc_url: &url,
+                    xrpl_network: &Network::Testnet,
+                    credential: Some(&credential),
+                };
+                let amount = "5".to_string();
+                let fee = mock::EXECUTOR_FEE_UBA;
+                let out = if call {
+                    let calls = vec![format!("0x{}:0x", "11".repeat(20))];
+                    flare_sa_call(&run, amount, calls, fee).await
+                } else {
+                    let params = MemoParams {
+                        op: cli::MemoOp::RemoveExecutor,
+                        fee,
+                        target: None,
+                        nonce: None,
+                        new_fee: None,
+                        executor: None,
+                    };
+                    flare_sa_memo(&run, params, amount).await
+                };
+                out.expect_err("must stop before signing").to_string()
+            })
+            .await
+        };
+
+        for call in [false, true] {
+            let (msg, xrpl) = run(Views::default(), call).await;
+            assert!(msg.contains("stoppedAtSimulate"), "{msg}");
+            assert_eq!(xrpl.last().map(String::as_str), Some("simulate"));
+
+            let paused = Views {
+                paused: true,
+                ..Views::default()
+            };
+            let (msg, xrpl) = run(paused, call).await;
+            assert!(msg.contains("minting is paused"), "{msg}");
+            assert!(xrpl.is_empty(), "XRPL node got {xrpl:?}");
+        }
+    }
 }

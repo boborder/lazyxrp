@@ -250,3 +250,175 @@ pub(crate) mod rpc_mock {
             .collect()
     }
 }
+
+/// One local node for both sides of a Direct Mint / Smart Account write: the Flare views the
+/// commands read (`eth_*`) and an XRPL node ([`rpc_mock::base_node`]).
+pub(crate) mod flare_mock {
+    use std::sync::{Arc, Mutex};
+
+    use alloy::primitives::{Address, U256};
+    use alloy::sol_types::SolCall;
+    use serde_json::{Value, json};
+
+    use super::rpc_mock;
+    use crate::flare::{
+        FlareContractRegistry, IAssetManager as Am, IERC20 as Erc20,
+        IMasterAccountController as Controller,
+    };
+
+    /// Core Vault and Smart Account operator the views name: the XRPL genesis address.
+    pub(crate) const VAULT: &str = rpc_mock::ACCOUNT;
+    pub(crate) const OPERATOR: &str = rpc_mock::ACCOUNT;
+    pub(crate) const MIN_FEE_UBA: u64 = 1_000;
+    pub(crate) const FEE_BIPS: u64 = 10;
+    pub(crate) const EXECUTOR_FEE_UBA: u64 = 100_000;
+    pub(crate) const TRANSFER_FEE_DROPS: u64 = 200_000;
+
+    /// What a test changes on the Flare side; the default allows every write.
+    #[derive(Clone, Copy)]
+    pub(crate) struct Views {
+        pub paused: bool,
+        pub min_fee_uba: u64,
+        pub operator: &'static str,
+        pub transfer_fee_drops: u64,
+    }
+
+    impl Default for Views {
+        fn default() -> Self {
+            Self {
+                paused: false,
+                min_fee_uba: MIN_FEE_UBA,
+                operator: OPERATOR,
+                transfer_fee_drops: TRANSFER_FEE_DROPS,
+            }
+        }
+    }
+
+    fn eth_call(views: &Views, input: &[u8]) -> Vec<u8> {
+        let max = U256::from(u64::MAX);
+        let selector: [u8; 4] = input[..4].try_into().expect("selector");
+        // `getSettings()`: 58 static words behind the struct offset; all zero = no minting cap.
+        if selector == alloy::primitives::keccak256("getSettings()")[..4] {
+            let mut raw = vec![0_u8; 32 * 59];
+            raw[31] = 32;
+            return raw;
+        }
+        type Registry = FlareContractRegistry::getContractAddressByNameCall;
+        match selector {
+            Registry::SELECTOR => Registry::abi_encode_returns(&Address::repeat_byte(0xa1)),
+            Am::directMintingPaymentAddressCall::SELECTOR => {
+                Am::directMintingPaymentAddressCall::abi_encode_returns(&VAULT.to_string())
+            }
+            Am::getDirectMintingMinimumFeeUBACall::SELECTOR => {
+                Am::getDirectMintingMinimumFeeUBACall::abi_encode_returns(&U256::from(
+                    views.min_fee_uba,
+                ))
+            }
+            Am::getDirectMintingFeeBIPSCall::SELECTOR => {
+                Am::getDirectMintingFeeBIPSCall::abi_encode_returns(&U256::from(FEE_BIPS))
+            }
+            Am::getDirectMintingExecutorFeeUBACall::SELECTOR => {
+                Am::getDirectMintingExecutorFeeUBACall::abi_encode_returns(&U256::from(
+                    EXECUTOR_FEE_UBA,
+                ))
+            }
+            Am::mintingPausedCall::SELECTOR => {
+                Am::mintingPausedCall::abi_encode_returns(&views.paused)
+            }
+            Am::emergencyPauseLevelCall::SELECTOR => {
+                Am::emergencyPauseLevelCall::abi_encode_returns(&0)
+            }
+            Am::assetMintingGranularityUBACall::SELECTOR => {
+                Am::assetMintingGranularityUBACall::abi_encode_returns(&U256::from(1))
+            }
+            // The four limits share one shape: a uint256 far above any test amount.
+            Am::getDirectMintingHourlyLimitUBACall::SELECTOR
+            | Am::getDirectMintingDailyLimitUBACall::SELECTOR
+            | Am::getDirectMintingLargeMintingThresholdUBACall::SELECTOR => {
+                Am::getDirectMintingHourlyLimitUBACall::abi_encode_returns(&max)
+            }
+            // Zero words: limiter windows, supply, delay, nonce, executor pin, FXRP balance.
+            Am::getDirectMintingHourlyLimiterStateCall::SELECTOR
+            | Am::getDirectMintingDailyLimiterStateCall::SELECTOR => vec![0; 64],
+            Am::getDirectMintingLargeMintingDelaySecondsCall::SELECTOR
+            | Erc20::totalSupplyCall::SELECTOR
+            | Erc20::balanceOfCall::SELECTOR
+            | Controller::getNonceCall::SELECTOR
+            | Controller::getExecutorCall::SELECTOR => vec![0; 32],
+            Am::fAssetCall::SELECTOR => {
+                Am::fAssetCall::abi_encode_returns(&Address::repeat_byte(0xf1))
+            }
+            Erc20::decimalsCall::SELECTOR => Erc20::decimalsCall::abi_encode_returns(&6),
+            Controller::getPersonalAccountCall::SELECTOR => {
+                Controller::getPersonalAccountCall::abi_encode_returns(&Address::repeat_byte(0xe1))
+            }
+            Controller::getXrplProviderWalletsCall::SELECTOR => {
+                Controller::getXrplProviderWalletsCall::abi_encode_returns(&vec![
+                    views.operator.to_string(),
+                ])
+            }
+            Controller::getInstructionFeeCall::SELECTOR => {
+                Controller::getInstructionFeeCall::abi_encode_returns(&U256::from(
+                    views.transfer_fee_drops,
+                ))
+            }
+            Controller::getVaultsCall::SELECTOR => {
+                Controller::getVaultsCall::abi_encode_returns(&Controller::getVaultsReturn {
+                    vaultIds: vec![],
+                    vaultAddresses: vec![],
+                    vaultTypes: vec![],
+                })
+            }
+            other => panic!("unexpected eth_call selector {}", hex::encode(other)),
+        }
+    }
+
+    fn respond(views: &Views, req: &Value) -> Value {
+        let method = req["method"].as_str().unwrap_or_default();
+        let result = match method {
+            // XRPL JSON-RPC: refuse at `simulate`, so a test that gets that far signs nothing.
+            "simulate" => return json!({"result": {"error": "stoppedAtSimulate"}}),
+            m if !m.starts_with("eth_") => return json!({"result": rpc_mock::base_node(m)}),
+            "eth_chainId" => json!("0x72"),
+            "eth_getCode" => json!("0x6080"),
+            "eth_getBlockByNumber" => {
+                json!(alloy::rpc::types::Block::<alloy::primitives::B256>::default())
+            }
+            "eth_call" => {
+                let call = &req["params"][0];
+                let input = call["input"].as_str().or(call["data"].as_str());
+                let input = hex::decode(input.expect("calldata").trim_start_matches("0x"));
+                json!(format!(
+                    "0x{}",
+                    hex::encode(eth_call(views, &input.expect("hex")))
+                ))
+            }
+            other => panic!("unexpected local RPC method: {other}"),
+        };
+        json!({"jsonrpc": "2.0", "id": req["id"].clone(), "result": result})
+    }
+
+    /// Run `call(url)` against the node; returns its output and the XRPL methods it received.
+    pub(crate) async fn run<T>(
+        views: Views,
+        call: impl AsyncFnOnce(String) -> T,
+    ) -> (T, Vec<String>) {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("addr"));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let server = tokio::spawn(rpc_mock::serve_raw(listener, 1_000, move |req| {
+            let method = req["method"].as_str().unwrap_or_default().to_string();
+            if !method.starts_with("eth_") {
+                log.lock().expect("log").push(method);
+            }
+            respond(&views, req)
+        }));
+        let out = call(url).await;
+        server.abort();
+        let xrpl = std::mem::take(&mut *seen.lock().expect("log"));
+        (out, xrpl)
+    }
+}

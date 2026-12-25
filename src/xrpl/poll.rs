@@ -1859,4 +1859,118 @@ mod tests {
         .await;
         assert!(matches!(rx.try_recv(), Ok(Action::GenerateWalletKeysOk(_))));
     }
+
+    /// TC-388: right before signing, the TUI's Direct Mint Payment and Smart Account instruction
+    /// re-read their terms on Flare. A pause, a fee change or another operator is refused before
+    /// the XRPL node is asked anything; unchanged terms get as far as `simulate`.
+    #[tokio::test]
+    async fn queued_flare_writes_recheck_terms_before_xrpl() {
+        use crate::test_support::flare_mock::{self as mock, Views};
+        use crate::xrpl::types::{
+            FxrpDirectMintPaymentParams, SmartAccountInstructionParams, SmartAccountOp,
+        };
+
+        async fn run(views: Views, cmd: PollCommand) -> (String, Vec<String>) {
+            let (msg, xrpl) = mock::run(views, async |url: String| {
+                let (_net_tx, network_watch) = tokio::sync::watch::channel(Network::Testnet);
+                let (_tab_tx, tab_watch) = tokio::sync::watch::channel(0_usize);
+                let ctx = PollContext {
+                    rpc_url: url.clone(),
+                    custom_rpc: true,
+                    watch_address: "rWatch".into(),
+                    book_pair: BookPair {
+                        quote: "rIss".into(),
+                        quote_code: "USD".into(),
+                        issuer: "rIss".into(),
+                        limit: 10,
+                    },
+                    poll_interval: Duration::from_secs(3600),
+                    seed_address: None,
+                    signing_credential: Some(crate::test_support::credential()),
+                    network_watch,
+                    tab_watch,
+                    oracles: vec![],
+                    oracle_pairs: vec![],
+                    flare_rpc_url: Some(url.clone()),
+                    flare_feeds: vec![],
+                    flare_expected_core_vault: Some(mock::VAULT.into()),
+                    flare_fassets_execute: false,
+                    flare_network: crate::config::FlareNetwork::Coston2,
+                    flare_expected_operator: Some(mock::OPERATOR.into()),
+                    flare_display: Default::default(),
+                    flare_evm_key_env: crate::config::DEFAULT_FLARE_EVM_KEY_ENV.into(),
+                    flare_evm_key: None,
+                    flare_wallet_address: None,
+                    submit_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+                };
+                let rpc_cell =
+                    tokio::sync::RwLock::new(RpcClient::connect(&url).expect("rpc client"));
+                let (tx, mut rx) = mpsc::unbounded_channel();
+                run_command(cmd, Network::Testnet, &ctx, &rpc_cell, &tx).await;
+                match rx.try_recv() {
+                    Ok(Action::SubmitErr { msg, .. }) => msg,
+                    other => panic!("expected a refusal, got {other:?}"),
+                }
+            })
+            .await;
+            (msg, xrpl)
+        }
+
+        const FLARE_RECIPIENT: &str = "0x1111111111111111111111111111111111111111";
+        let mint = PollCommand::FxrpDirectMintPayment(FxrpDirectMintPaymentParams {
+            core_vault_xrpl: mock::VAULT.into(),
+            min_fee_uba: mock::MIN_FEE_UBA.into(),
+            fee_bips: mock::FEE_BIPS,
+            executor_fee_uba: mock::EXECUTOR_FEE_UBA.into(),
+            flare_recipient: FLARE_RECIPIENT.into(),
+            amount_xrp: "5".into(),
+            custom_memo: None,
+            skip_mainnet_prompt: false,
+            network: Network::Testnet,
+        });
+        let instruction = PollCommand::SmartAccountInstruction(SmartAccountInstructionParams {
+            op: SmartAccountOp::Transfer {
+                units: 1,
+                recipient: FLARE_RECIPIENT.into(),
+            },
+            operator_xrpl: mock::OPERATOR.into(),
+            fee_drops: mock::TRANSFER_FEE_DROPS,
+            skip_mainnet_prompt: false,
+            network: Network::Testnet,
+        });
+
+        let open = Views::default();
+        for cmd in [&mint, &instruction] {
+            let (msg, xrpl) = run(open, cmd.clone()).await;
+            assert!(msg.contains("stoppedAtSimulate"), "{msg}");
+            assert_eq!(xrpl.last().map(String::as_str), Some("simulate"));
+        }
+
+        let paused = Views {
+            paused: true,
+            ..open
+        };
+        let min_fee = Views {
+            min_fee_uba: 9_000_000,
+            ..open
+        };
+        let operator = Views {
+            operator: "rrrrrrrrrrrrrrrrrrrrrhoLvTp",
+            ..open
+        };
+        let instruction_fee = Views {
+            transfer_fee_drops: mock::TRANSFER_FEE_DROPS + 1,
+            ..open
+        };
+        for (views, cmd, reason) in [
+            (paused, &mint, "minting is paused"),
+            (min_fee, &mint, "fees changed on Flare"),
+            (operator, &instruction, "operator changed on Flare"),
+            (instruction_fee, &instruction, "fee changed on Flare"),
+        ] {
+            let (msg, xrpl) = run(views, cmd.clone()).await;
+            assert!(msg.contains(reason), "{reason}: {msg}");
+            assert!(xrpl.is_empty(), "{reason}: XRPL node got {xrpl:?}");
+        }
+    }
 }
