@@ -986,28 +986,34 @@ fn gas_limit_with_headroom(estimated: u64) -> u64 {
     estimated.saturating_add(estimated / 5)
 }
 
-/// Whether the node's answer to `eth_sendRawTransaction` proves that it dropped the transaction.
-/// Only the codes nodes use for a rejected transaction or request count. The texts below come with
-/// the same codes, but the transaction may have arrived (a gateway that sent it twice, or gave up
-/// waiting). Everything else, such as a transport failure or an unusable reply, proves nothing.
+/// Whether the node's answer to `eth_sendRawTransaction` says that it did not take the transaction:
+/// a call it could not process, or one of the known txpool rejections. Go nodes and gateways use
+/// the same `-32000` for their own trouble (`context deadline exceeded`), after which the
+/// transaction may be on its way, so any other text or code, a transport failure and an unusable
+/// reply prove nothing.
 fn is_clear_refusal(e: &TransportError) -> bool {
     let Some(answer) = e.as_error_resp() else {
         return false;
     };
-    let text = answer.message.to_ascii_lowercase();
-    matches!(
-        answer.code,
-        -32000 | -32003 | -32600 | -32601 | -32602 | -32700
-    ) && ![
-        "already known",
-        "known transaction",
-        "already imported",
-        "nonce too low",
-        "timeout",
-        "timed out",
-    ]
-    .iter()
-    .any(|t| text.contains(t))
+    match answer.code {
+        // JSON-RPC: parse error, method not found, invalid params.
+        -32700 | -32601 | -32602 => true,
+        -32000 | -32003 => {
+            let text = answer.message.to_ascii_lowercase();
+            [
+                "insufficient funds",
+                "transaction underpriced",
+                "replacement transaction underpriced",
+                "intrinsic gas too low",
+                "exceeds block gas limit",
+                "nonce too high",
+                "max fee per gas less than block base fee",
+            ]
+            .iter()
+            .any(|t| text.starts_with(t))
+        }
+        _ => false,
+    }
 }
 
 /// Reason text for an unsettled send; never an HTTP body.
@@ -2351,7 +2357,7 @@ mod tests {
         use crate::test_support::flare_mock::{self as mock, Views};
         use serde_json::json;
 
-        let cases: [(fn() -> Value, bool); 9] = [
+        let cases: [(fn() -> Value, bool); 13] = [
             (mock::lost_reply, true),
             (|| json!({"result": null}), true),
             (
@@ -2367,12 +2373,29 @@ mod tests {
                 true,
             ),
             (
+                || json!({"error": {"code": -32000, "message": "context deadline exceeded"}}),
+                true,
+            ),
+            // A text nobody listed is no proof of a refusal.
+            (
+                || json!({"error": {"code": -32000, "message": "some new gateway trouble"}}),
+                true,
+            ),
+            (
+                || json!({"error": {"code": -32003, "message": "transaction rejected"}}),
+                true,
+            ),
+            (
                 || json!({"error": {"code": -32603, "message": "internal error"}}),
                 true,
             ),
             (mock::refused_reply, false),
             (
                 || json!({"error": {"code": -32000, "message": "replacement transaction underpriced"}}),
+                false,
+            ),
+            (
+                || json!({"error": {"code": -32000, "message": "max fee per gas less than block base fee: address 0x1"}}),
                 false,
             ),
             (
