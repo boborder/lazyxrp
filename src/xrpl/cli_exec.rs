@@ -223,7 +223,7 @@ pub(crate) const WAIT_LIMIT: std::time::Duration =
 /// check (it may have validated between the two reads), then `Err`: expired when that check said
 /// `txnNotFound`, "outcome unknown" when it failed otherwise. Still pending after `limit` →
 /// `Err` (stuck node or no `validated_ledger`).
-/// Transport errors from `server_info` propagate.
+/// Errors from `server_info` end the wait as "outcome unknown", naming the hash.
 pub(crate) async fn wait_validated(
     rpc: &RpcClient,
     hash: &str,
@@ -263,7 +263,15 @@ pub(crate) async fn wait_validated(
                 "transaction {hash} expired: not validated by LastLedgerSequence {last_ledger_sequence} (validated ledger {validated})"
             );
         }
-        let validated = rpc.server_info().await?.ledger_index;
+        let validated = rpc
+            .server_info()
+            .await
+            .map_err(|e| {
+                color_eyre::eyre::eyre!(
+                    "transaction {hash} outcome unknown: {e}; check hash {hash} before resending"
+                )
+            })?
+            .ledger_index;
         if validated > last_ledger_sequence {
             past_lls = Some(validated);
             continue;
@@ -1844,7 +1852,8 @@ mod tests {
         /// TC-209: validated after LLS passes is re-checked → Ok
         /// TC-202: write wait — polls `tx` until validated (tes → Ok, tec → Err naming the code);
         /// not found once the validated ledger passes LastLedgerSequence → Err (expired);
-        /// a node that never advances (or omits `validated_ledger`) hits the time limit → Err.
+        /// a node that never advances (or omits `validated_ledger`) hits the time limit → Err;
+        /// a failed `server_info` → Err that names the hash and warns before a resend.
         #[tokio::test]
         async fn wait_validated_reports_final_result() -> color_eyre::Result<()> {
             use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1929,6 +1938,16 @@ mod tests {
             .await?;
             let unknown = unknown.expect_err("lookup failed").to_string();
             assert!(unknown.contains("outcome unknown"), "{unknown}");
+
+            // A failed `server_info` ends the wait, but the transaction may still validate.
+            let node_trouble = json!({"result": {"error": "internal", "error_code": 73,
+                "error_message": "node trouble", "status": "error"}});
+            let (unknown, methods) = run(120, minute, vec![pending.clone(), node_trouble]).await?;
+            let unknown = unknown.expect_err("server_info failed").to_string();
+            for part in ["ABC outcome unknown", "node trouble", "before resending"] {
+                assert!(unknown.contains(part), "{unknown}");
+            }
+            assert_eq!(methods, ["tx", "server_info"]);
 
             let no_ledger = json!({"result": {"info": {}}});
             let (stuck, methods) = run(120, Duration::ZERO, vec![pending, no_ledger]).await?;

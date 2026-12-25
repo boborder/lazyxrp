@@ -308,7 +308,7 @@ mise run gates            # lint + test + doc; CI gates: .github/workflows/ci.ym
 | TC-199 | P1 | `src/xrpl/submit.rs`, `src/test_support.rs` | ローカル JSON-RPC に対する poll 書き込み経路 — Payment / OfferCancel は `server_info → account_info → simulate → submit` → Ok。quote は `source_currencies` を送り、スリッページ指定を返す |
 | TC-200 | P0 | `src/xrpl/parse.rs` | `LastLedgerSequence` なしの `simulate`（rippled 3.4.1 の形）→ `ledger_index + 20` で補完し署名を続行。サーバー値は保持 |
 | TC-201 | P1 | `src/xrpl/cli_exec.rs` | `faucet` — testnet/devnet の URL のみ（mainnet/xahau は拒否）。`destination` を POST し、金額 + ハッシュを報告。別アドレスを示すレスポンス → Err |
-| TC-202 | P1 | `src/xrpl/cli_exec.rs` | CLI 書き込み待機 — validated になるまで `tx` をポーリング（`tes` → Ok、`tec` → コード付き Err）。validated ledger が LLS を超えても見つからない → Err（期限切れ）。進まない / `validated_ledger` を返さないノード → Err（タイムアウト、上限 5 分） |
+| TC-202 | P1 | `src/xrpl/cli_exec.rs` | CLI 書き込み待機 — validated になるまで `tx` をポーリング（`tes` → Ok、`tec` → コード付き Err）。validated ledger が LLS を超えても見つからない → Err（期限切れ）。進まない / `validated_ledger` を返さないノード → Err（タイムアウト、上限 5 分）。`server_info` の失敗 → Err（結果不明。ハッシュを示し、再送前の確認を促す） |
 | TC-203 | P0 | `src/network.rs`, `src/xrpl/cli_exec.rs`, `src/xrpl/submit.rs` | エンドポイントの `network_id` は署名前に選択ネットワークと一致必須（メインネットは省略 = 0）。`--network testnet` 下のメインネットノードは `server_info` のみで拒否（CLI）。testnet ノード上の devnet セッションは拒否（TUI） |
 | TC-204 | P0 | `src/xrpl/parse.rs`, `src/xrpl/submit.rs` | simulate の `Sequence` がリクエストと不一致、または `LastLedgerSequence` が `ledger_index` 以下または `ledger_index + 100` 超 → 署名前に拒否（全書き込み経路） |
 | TC-205 | P0 | `src/flare.rs` | FXRP C2 Core Vault: `expected_core_vault` と完全一致の場合のみ署名。不一致 / 未設定 → 拒否 |
